@@ -3,7 +3,7 @@ name: airi-memory-systems
 description: >-
   Map native memory ownership across the Rune page and anima-runtime, including
   journal, summaries, echo chips, recall, scope transitions and cancellation.
-  Trace Story event history and rebuilds separately from chat grounding.
+  Distinguish Legacy daily actions, Story rebuilds and events from chat grounding.
 ---
 
 # Native memory systems map
@@ -17,8 +17,8 @@ internal IPC or Flutter fallback is involved. Follow
 
 | Pillar | Native owner | Rune surface | Current status |
 | --- | --- | --- | --- |
-| Journal | `crates/anima-runtime/src/memory.rs`: `append_journal`, `search_journal`, `delete_journal` | `append_journal`, `journal_view`, `delete_confirmed` in `apps/anima/src/memory.rs` | Active, append-only storage with explicit deletion |
-| Summaries | `summaries`, `upsert_summaries`, `delete_summary` in `crates/anima-runtime/src/memory.rs`; `rebuild_summaries` in `crates/anima-runtime/src/story.rs` | Memory edits rows; Story explicitly requests generation | Rebuild validates source and scope before commit |
+| Journal | `crates/anima-runtime/src/memory.rs`: `append_journal`, `search_journal`, `delete_journal` | `append_journal`, `journal_view`, `confirm` for `Confirmation::Delete` in `apps/anima/src/memory.rs` | Active, append-only storage with explicit deletion |
+| Summaries | `summaries`, `upsert_summaries`, `delete_summary` in `crates/anima-runtime/src/memory.rs`; `rebuild_summaries` in `crates/anima-runtime/src/story.rs` | Memory edits rows; Legacy → Summaries confirms daily generation; Story rebuilds its selected scope | Rebuild validates source and scope before commit |
 | Echo chips | `echo_chips`, `upsert_echo_chip`, `delete_echo_chip` | `chips_view`, `save_chip` | Active manual opaque chips |
 | Recall | `retrieve_memories` and `RetrievalResult` | `recall_view` | Typed seam active; current page supplies no backend, so it reports unavailable |
 | Events | `EventLogService` via `crates/anima-runtime/src/story.rs` | Story event history, confirmed clear | In memory, newest first, profile-wide, 500 entries |
@@ -39,6 +39,9 @@ an unavailable Recall tab nor an empty journal rules out scoped chat grounding.
   absent, so journal and summary reads cover that character's universes.
 - `Legacy`: no character or universe is selected. Journal search matches
   NULL-character rows across universes; do not infer the same filter for recall.
+  Rebuild Today and Ensure Yesterday instead require **both** dimensions to be
+  unassigned. A global summary can inform other chats without granting the
+  rebuild access to their history.
 
 `MemoryScope` trims identifiers, turns empty values into NULL, and rejects
 identifiers over 128 characters. Null is a deliberate owner/filter state; it
@@ -71,8 +74,9 @@ NULL-global behavior. Mutations require exact ownership.
   reconstruct ownership from the active selection.
 - Journal content is immutable after append. Summary and chip writes are
   explicit user mutations with exact-owner checks.
-- Manual echo edits and explicit Story rebuilds do not establish background
-  synthesis. Event history is not durable storage. Verify chat grounding with
+- Daily actions use `StoryCancellation`, not the snapshot's `MemoryCancellation`.
+  Neither Legacy nor Story schedules background generation. Event history is
+  not durable storage. Verify chat grounding with
   a captured provider request, not a list of rows visible in Memory.
 
 ## Focused checks for the coordinator

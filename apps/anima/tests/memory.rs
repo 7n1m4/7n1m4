@@ -4,16 +4,22 @@
 #[path = "support/capture.rs"]
 mod capture;
 
-use anima_core::memory::JournalKind;
+use anima_core::memory::{JournalKind, format_local_day_key};
 use anima_core::settings::{CardsSettings, ThemeSettings};
+use anima_llm::{ChatChunk, ChatProvider, ChatRequest, ChatStream, LlmError, ModelInfo};
 use anima_runtime::cards::CardFlag;
 use anima_runtime::memory::{MemoryCancellation, MemoryScope};
 use anima_runtime::{ProfilePaths, Runtime as MemoryRuntime, RuntimeHandle};
-use anima_store::{Database, StoredEchoChip, StoredSummary};
+use anima_store::{
+    Database, MessageRepo, SessionRepo, StoredEchoChip, StoredMessage, StoredSummary,
+};
 use rune::rune_json::Value;
-use rune::{Env, Key, KeyEvent, Runtime};
+use rune::{BackGestureEvent, Env, Key, KeyEvent, Runtime};
 use serde_json::json;
-use std::time::{Duration, Instant};
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use tokio::sync::mpsc;
 
 const SIZE: (f32, f32) = (980.0, 2400.0);
 const DT: f64 = 1.0 / 60.0;
@@ -31,6 +37,10 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
+        Self::with_provider(None)
+    }
+
+    fn with_provider(provider: Option<Arc<dyn ChatProvider>>) -> Self {
         let directory = tempfile::tempdir().unwrap();
         let paths = ProfilePaths::preview(directory.path()).unwrap();
         let executor = tokio::runtime::Builder::new_multi_thread()
@@ -38,7 +48,14 @@ impl Fixture {
             .enable_all()
             .build()
             .unwrap();
-        let runtime = MemoryRuntime::open(paths.clone()).unwrap();
+        let runtime = match provider {
+            Some(provider) => MemoryRuntime::open_with_providers(
+                paths.clone(),
+                HashMap::from([("controlled".into(), provider)]),
+            ),
+            None => MemoryRuntime::open(paths.clone()),
+        }
+        .unwrap();
         let handle = runtime.handle();
         let scope = executor.block_on(async {
             let card = handle
@@ -256,6 +273,382 @@ fn activate(ui: &mut Runtime<anima_app::State>, key: &str) {
     ui.frame(DT);
     ui.key(KeyEvent::from(Key::Enter));
     ui.frame(DT);
+}
+
+const TODAY: &str = "memory-rebuild-today";
+const YESTERDAY: &str = "memory-rebuild-yesterday";
+const REVIEW: &str = "memory-rebuild-dialog";
+const CONFIRM: &str = "memory-rebuild-confirm";
+const DISMISS: &str = "memory-rebuild-dismiss";
+const STOP: &str = "memory-rebuild-cancel";
+
+struct SummaryCall {
+    request: ChatRequest,
+    chunks: mpsc::UnboundedSender<Result<ChatChunk, LlmError>>,
+}
+
+impl SummaryCall {
+    fn finish(self, summary: &str) {
+        self.chunks.send(Ok(ChatChunk::text(summary))).unwrap();
+        self.chunks.send(Ok(ChatChunk::finish("stop"))).unwrap();
+    }
+}
+
+struct SummaryProvider(mpsc::UnboundedSender<SummaryCall>);
+
+#[async_trait::async_trait]
+impl ChatProvider for SummaryProvider {
+    fn id(&self) -> &str {
+        "controlled"
+    }
+
+    async fn models(&self) -> Result<Vec<ModelInfo>, LlmError> {
+        Ok(Vec::new())
+    }
+
+    async fn stream(&self, request: ChatRequest) -> Result<ChatStream, LlmError> {
+        let (chunks, receiver) = mpsc::unbounded_channel();
+        self.0
+            .send(SummaryCall { request, chunks })
+            .map_err(|_| LlmError::Provider("unexpected summary request".into()))?;
+        Ok(Box::pin(futures_util::stream::unfold(
+            receiver,
+            |mut receiver| async move { receiver.recv().await.map(|chunk| (chunk, receiver)) },
+        )))
+    }
+}
+
+fn summary_provider() -> (Fixture, mpsc::UnboundedReceiver<SummaryCall>) {
+    let (sender, calls) = mpsc::unbounded_channel();
+    let fixture = Fixture::with_provider(Some(Arc::new(SummaryProvider(sender))));
+    fixture
+        .executor
+        .block_on(
+            fixture
+                .handle
+                .select_provider("controlled", "summary-model"),
+        )
+        .unwrap();
+    (fixture, calls)
+}
+
+// Each session spans both local-day buckets. A partial owner is not Legacy.
+fn seed_summary_history(fixture: &Fixture) -> [String; 2] {
+    let db = Database::open(&fixture.paths.data.join("airi.sqlite")).unwrap();
+    let sessions = SessionRepo::new(db.clone());
+    let messages = MessageRepo::new(db);
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+    // The preceding local date may be less or more than 24 hours away at a DST change.
+    let today = format_local_day_key(now);
+    let (yesterday, previous_day) = (1..=48)
+        .find_map(|hours| {
+            let instant = now - hours * 3_600_000;
+            let day = format_local_day_key(instant);
+            (day != today).then_some((instant, day))
+        })
+        .expect("an instant on the previous local day");
+    let days = [now, yesterday];
+    let card = fixture.scope.character_id().unwrap();
+    for (id, metadata) in [
+        ("legacy", json!({})),
+        ("private-card", json!({"characterId": card})),
+        ("private-universe", json!({"universeId": "observatory"})),
+        (
+            "private-both",
+            json!({"characterId": card, "universeId": "observatory"}),
+        ),
+    ] {
+        sessions.create(id, id).unwrap();
+        sessions.update(id, None, Some(&metadata)).unwrap();
+        for (created_at, marker) in days.into_iter().zip(["sunrise", "moonrise"]) {
+            messages
+                .insert(&StoredMessage {
+                    id: format!("{id}-{marker}"),
+                    session_id: id.into(),
+                    role: "user".into(),
+                    content: format!("{id} at {marker}"),
+                    created_at,
+                    metadata: json!({}),
+                })
+                .unwrap();
+        }
+    }
+    [today, previous_day]
+}
+
+fn legacy_summaries(fixture: &mut Fixture, size: (f32, f32)) -> Runtime<anima_app::State> {
+    let mut ui = fixture.app_at(size);
+    wait_for(&mut ui, |tree| node(tree, "memory-journal-body").is_some());
+    activate(&mut ui, "memory-tab-summaries");
+    for scope in ["memory-scope-character", "memory-scope-legacy"] {
+        let tree = wait_for(&mut ui, |tree| {
+            node(tree, "memory-summaries-body").is_some()
+        });
+        assert!(node(&tree, TODAY).is_none() && node(&tree, YESTERDAY).is_none());
+        activate(&mut ui, scope);
+    }
+    let tree = wait_for(&mut ui, |tree| {
+        node(tree, "memory-summaries-body").is_some()
+    });
+    assert!(named(node(&tree, TODAY).unwrap(), "Rebuild Today"));
+    assert!(named(node(&tree, YESTERDAY).unwrap(), "Ensure Yesterday"));
+    ui
+}
+
+fn confirm_rebuild(ui: &mut Runtime<anima_app::State>, action: &str) {
+    activate(ui, action);
+    let tree = ui.accessibility_json();
+    let review = node(&tree, REVIEW).expect("confirmation before provider use");
+    let (title, retention) = if action == TODAY {
+        (
+            "Rebuild Today?",
+            "Retention may remove older global summaries.",
+        )
+    } else {
+        ("Ensure Yesterday?", "No older summaries are removed.")
+    };
+    assert!(named(review, title));
+    let disclosure = review.to_string();
+    for detail in [
+        "selected chat provider",
+        "no character and no universe",
+        "visible to all characters",
+        retention,
+    ] {
+        assert!(
+            disclosure.contains(detail),
+            "missing review detail: {detail}"
+        );
+    }
+    activate(ui, CONFIRM);
+}
+
+fn pending_summary(
+    ui: &mut Runtime<anima_app::State>,
+    calls: &mut mpsc::UnboundedReceiver<SummaryCall>,
+) -> SummaryCall {
+    let tree = wait_for(ui, |_| !calls.is_empty());
+    assert!(node(&tree, "memory-rebuild-progress").is_some());
+    assert!(named(node(&tree, STOP).unwrap(), "Stop"));
+    calls.try_recv().unwrap()
+}
+
+#[test]
+fn legacy_rebuild_today_and_ensure_yesterday_use_only_untagged_history() {
+    let (mut fixture, mut calls) = summary_provider();
+    let [today, yesterday] = seed_summary_history(&fixture);
+    fixture.summary("private", &yesterday, "Character-only summary");
+    let mut ui = legacy_summaries(&mut fixture, SIZE);
+    for (action, day, included, excluded, result) in [
+        (TODAY, today, "sunrise", "moonrise", "A bright morning."),
+        (
+            YESTERDAY,
+            yesterday,
+            "moonrise",
+            "sunrise",
+            "A clear evening.",
+        ),
+    ] {
+        confirm_rebuild(&mut ui, action);
+        let call = pending_summary(&mut ui, &mut calls);
+        let messages = &call.request.messages;
+        assert!(
+            messages
+                .iter()
+                .any(|m| m.content.contains(&format!("legacy at {included}")))
+        );
+        assert!(
+            messages
+                .iter()
+                .all(|m| !m.content.contains("private-") && !m.content.contains(excluded))
+        );
+        call.finish(result);
+        let tree = wait_for(&mut ui, |tree| {
+            named(tree, result) && node(tree, "memory-status").is_some()
+        });
+        assert!(!named(&tree, "Character-only summary"));
+        assert!(node(&tree, STOP).is_none());
+        let rows = fixture.summaries(&MemoryScope::default());
+        let row = rows.iter().find(|row| row.day == day).unwrap();
+        assert_eq!(row.content, result);
+        assert_eq!(row.source_session_ids, ["legacy"]);
+        assert!(row.character_id.is_none() && row.universe_id.is_none());
+    }
+    let before = fixture.summaries(&MemoryScope::default());
+    assert_eq!(before.len(), 2);
+    confirm_rebuild(&mut ui, YESTERDAY);
+    let tree = wait_for(&mut ui, |tree| named(tree, "No new yesterday summary."));
+    assert!(named(&tree, "A bright morning.") && named(&tree, "A clear evening."));
+    assert!(calls.is_empty());
+    assert_eq!(fixture.summaries(&MemoryScope::default()), before);
+    assert!(
+        fixture
+            .summaries(&fixture.scope)
+            .iter()
+            .any(|row| row.id == "private" && row.content == "Character-only summary")
+    );
+}
+
+fn capture_rebuild(ui: &mut Runtime<anima_app::State>, layout: &str, review: bool) {
+    let (scene, bounds, keys) = if review {
+        ("confirmation", "memory-page", [DISMISS, CONFIRM])
+    } else {
+        ui.update(|_, tx| tx.scroll_into_view(YESTERDAY));
+        ui.frame(DT);
+        ("actions", "memory-scroll", [TODAY, YESTERDAY])
+    };
+    ui.settle_all();
+    ui.frame(0.);
+    let elements = ui.elements();
+    let live = |key: &str| {
+        elements
+            .iter()
+            .find(|el| !el.exiting && el.key.as_deref() == Some(key))
+            .unwrap()
+    };
+    let [left, top, width, height] = live(bounds).rect;
+    let [first, second] = keys.map(|key| {
+        let button = live(key);
+        let [x, y, w, h] = button.rect;
+        assert!(
+            w >= 48.
+                && h >= 48.
+                && x >= left
+                && y >= top
+                && x + w <= left + width
+                && y + h <= top + height,
+            "{layout}: clipped {key}"
+        );
+        for (visible, raw) in button.visible.into_iter().zip(button.rect) {
+            assert!((visible - raw).abs() < 0.5, "{layout}: clipped {key}");
+        }
+        button.rect
+    });
+    assert!(first[0] + first[2] <= second[0] || first[1] + first[3] <= second[1]);
+    capture::save(
+        ui,
+        "ANIMA_CN_CAPTURE_DIR",
+        "memory-page",
+        &format!("memory-rebuild-{layout}-{scene}"),
+    );
+}
+
+#[test]
+fn legacy_rebuild_review_requires_fresh_consent_on_phone_and_desktop() {
+    for (layout, size) in [("phone", (390., 844.)), ("desktop", (900., 900.))] {
+        let (mut fixture, mut calls) = summary_provider();
+        seed_summary_history(&fixture);
+        let mut ui = legacy_summaries(&mut fixture, size);
+        capture_rebuild(&mut ui, layout, false);
+        for exit in [Some(Key::Escape), Some(Key::BrowserBack), None] {
+            activate(&mut ui, YESTERDAY);
+            assert!(node(&ui.accessibility_json(), REVIEW).is_some());
+            if let Some(key) = exit {
+                ui.key(KeyEvent::from(key));
+            } else {
+                assert!(ui.back_gesture(BackGestureEvent::Cancelled));
+                ui.frame(DT);
+                assert!(node(&ui.accessibility_json(), REVIEW).is_some());
+                assert!(ui.back_gesture(BackGestureEvent::Committed));
+            }
+            ui.frame(DT);
+            assert_eq!(ui.state.screen, anima_app::Screen::Memory);
+            assert!(has_state(&ui.accessibility_json(), YESTERDAY, "focused"));
+        }
+        activate(&mut ui, TODAY);
+        capture_rebuild(&mut ui, layout, true);
+        let (x, y) = ui.find(CONFIRM).unwrap();
+        ui.pointer_move(x, y);
+        ui.pointer_down(x, y);
+        ui.frame(DT);
+        assert!(ui.pressing());
+        activate(&mut ui, DISMISS);
+        assert!(has_state(&ui.accessibility_json(), TODAY, "focused"));
+        activate(&mut ui, TODAY);
+        ui.settle_all();
+        ui.frame(0.);
+        assert_eq!(ui.find(CONFIRM), Some((x, y)));
+        ui.pointer_up(x, y);
+        ui.frame(DT);
+        assert!(node(&ui.accessibility_json(), REVIEW).is_some());
+        assert!(calls.is_empty());
+        assert!(fixture.summaries(&MemoryScope::default()).is_empty());
+        activate(&mut ui, CONFIRM);
+        pending_summary(&mut ui, &mut calls).finish("Deliberately confirmed.");
+        wait_for(&mut ui, |tree| named(tree, "Deliberately confirmed."));
+        assert!(calls.is_empty());
+        ui.key(KeyEvent::from(Key::BrowserBack));
+        ui.frame(DT);
+        assert_ne!(ui.state.screen, anima_app::Screen::Memory);
+    }
+}
+
+#[test]
+fn legacy_rebuild_cancellation_retires_the_provider_stream() {
+    let (mut fixture, mut calls) = summary_provider();
+    seed_summary_history(&fixture);
+    let mut ui = legacy_summaries(&mut fixture, SIZE);
+    confirm_rebuild(&mut ui, TODAY);
+    let first = pending_summary(&mut ui, &mut calls);
+    let (x, y) = ui.find(STOP).unwrap();
+    ui.pointer_move(x, y);
+    ui.pointer_down(x, y);
+    ui.frame(DT);
+    assert!(ui.pressing());
+    activate(&mut ui, STOP);
+    wait_for(&mut ui, |tree| {
+        first.chunks.is_closed() && named(tree, "Rebuild stopped.")
+    });
+    assert!(
+        first
+            .chunks
+            .send(Ok(ChatChunk::text("Late result")))
+            .is_err()
+    );
+    assert!(fixture.summaries(&MemoryScope::default()).is_empty());
+    confirm_rebuild(&mut ui, TODAY);
+    let next = pending_summary(&mut ui, &mut calls);
+    assert_eq!(ui.find(STOP), Some((x, y)));
+    ui.pointer_up(x, y);
+    ui.frame(DT);
+    assert!(node(&ui.accessibility_json(), STOP).is_some());
+    next.finish("Replacement summary.");
+    wait_for(&mut ui, |tree| named(tree, "Replacement summary."));
+    let saved = fixture.summaries(&MemoryScope::default());
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].content, "Replacement summary.");
+    confirm_rebuild(&mut ui, YESTERDAY);
+    let outgoing = pending_summary(&mut ui, &mut calls);
+    activate(&mut ui, "memory-scope-character");
+    let tree = wait_for(&mut ui, |tree| {
+        outgoing.chunks.is_closed() && node(tree, "memory-summaries-body").is_some()
+    });
+    assert!(node(&tree, TODAY).is_none() && node(&tree, STOP).is_none());
+    assert!(node(&tree, "memory-status").is_none());
+    assert_eq!(fixture.summaries(&MemoryScope::default()), saved);
+}
+
+#[test]
+fn legacy_rebuild_unavailable_keeps_saved_summaries() {
+    let mut fixture = Fixture::new();
+    let [today, _] = seed_summary_history(&fixture);
+    let scope = MemoryScope::default();
+    fixture.put_summary(&scope, "existing", &today, "Keep this summary", 4);
+    let before = fixture.summaries(&scope);
+    let mut ui = legacy_summaries(&mut fixture, SIZE);
+    confirm_rebuild(&mut ui, TODAY);
+    let tree = wait_for(&mut ui, |tree| {
+        named(
+            tree,
+            "Select a chat provider and model before rebuilding summaries.",
+        )
+    });
+    assert!(named(&tree, "Keep this summary"));
+    assert!(node(&tree, STOP).is_none() && node(&tree, "memory-status").is_none());
+    assert_eq!(fixture.summaries(&scope), before);
 }
 
 #[test]

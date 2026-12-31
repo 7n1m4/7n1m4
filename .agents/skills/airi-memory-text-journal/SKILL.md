@@ -19,8 +19,10 @@ surfaces.
   `search_journal`, and `delete_journal`; `MemoryScope`, `MemoryCancellation`,
   `JournalSearch`, and `MemoryError` define the typed contract.
 - `apps/anima/src/memory.rs`: `load`, `journal_view`, `append_journal`,
-  `visible_journal`, `ask_delete`, and `delete_confirmed` trace the actual Rune
-  actions. Kind filtering is presentation-only.
+  `visible_journal`, `ask_delete`, and `confirm` trace the actual Rune actions.
+  `confirm` checks the confirmation generation. For `Confirmation::Delete`,
+  it calls `delete_journal` for `RowKind::Journal` only if the source and scope
+  revision still match. Kind filtering is presentation-only.
 - `apps/anima/tests/memory.rs`: `journal_search_clear_append_and_confirmed_delete_use_the_conversation_scope`,
   `character_search_clears_the_conversation_universe_and_blank_query_restores_its_entries`,
   `scope_changes_clear_loaded_rows_confirmation_and_unsent_memory_text`, and

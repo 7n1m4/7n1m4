@@ -42,9 +42,11 @@ enum LoadFailure {
     Scene,
 }
 
-#[derive(Clone, Copy)]
 enum Confirmation {
-    Rebuild(SummaryRange),
+    Rebuild {
+        scope: MemoryScope,
+        range: SummaryRange,
+    },
     ClearEvents,
 }
 
@@ -123,6 +125,7 @@ pub struct Story {
     events_error: bool,
     events_clearing: bool,
     confirmation: Option<Confirmation>,
+    confirmation_generation: u64,
 }
 
 impl Drop for Story {
@@ -144,6 +147,12 @@ impl Story {
                     && !state.subtitle.is_empty()
                     && state.choices.len() == 2
             })
+    }
+
+    fn ask(&mut self, confirmation: Confirmation) {
+        // Even reopening the same range in the same scope needs a fresh press.
+        self.confirmation_generation = self.confirmation_generation.wrapping_add(1);
+        self.confirmation = Some(confirmation);
     }
 
     fn cancel(&mut self) {
@@ -228,6 +237,10 @@ fn story_scope(s: &State) -> Option<MemoryScope> {
 pub(crate) fn refresh(s: &mut State) {
     if !s.ready() || s.story.pending.is_some() || s.story.loading {
         return;
+    }
+    // Retire consent before resolving a possibly different owner or universe.
+    if matches!(s.story.confirmation, Some(Confirmation::Rebuild { .. })) {
+        s.story.confirmation = None;
     }
     let selected = s.story.selected.clone();
     s.story.revision = s.story.revision.wrapping_add(1);
@@ -620,13 +633,15 @@ fn load_summaries(s: &mut State) {
     );
 }
 
-fn rebuild(s: &mut State, range: SummaryRange) {
-    if !s.ready() || s.story.pending.is_some() {
+fn rebuild(s: &mut State, scope: MemoryScope, range: SummaryRange) {
+    if !s.ready()
+        || s.screen != Screen::Story
+        || s.story.tab != Tab::Summaries
+        || s.story.pending.is_some()
+        || story_scope(s).as_ref() != Some(&scope)
+    {
         return;
     }
-    let Some(scope) = story_scope(s) else {
-        return;
-    };
     let character = scope.character_id().unwrap_or_default().to_owned();
     s.story.next_work = s.story.next_work.wrapping_add(1);
     let id = s.story.next_work;
@@ -637,7 +652,6 @@ fn rebuild(s: &mut State, range: SummaryRange) {
         cancellation: cancellation.clone(),
         story_changed: false,
     });
-    s.story.confirmation = None;
     s.story.summaries_error = None;
     s.story.status = None;
     s.task(move |handle| async move { (character, id, handle.rebuild_summaries(scope, range, cancellation).await) },
@@ -734,7 +748,6 @@ fn clear_events(s: &mut State) {
     if !s.ready() || s.story.events_clearing {
         return;
     }
-    s.story.confirmation = None;
     s.story.events_revision = s.story.events_revision.wrapping_add(1);
     let revision = s.story.events_revision;
     s.story.events_loading = false;
@@ -1233,10 +1246,18 @@ fn settings_view(s: &State) -> El {
     )
 }
 
+fn rebuild_action(range: SummaryRange) -> (&'static str, &'static str) {
+    match range {
+        SummaryRange::Today => ("story-rebuild-today", "Rebuild today"),
+        SummaryRange::Yesterday => ("story-rebuild-yesterday", "Fill yesterday if missing"),
+        SummaryRange::All => ("story-rebuild-all", "Rebuild all days"),
+    }
+}
+
 fn summaries_view(s: &State) -> El {
     let t = &s.theme;
     let mut body = col().w_full().gap(16.0).child(heading(t, "Daily summaries"))
-        .child(theme::hint(t, "Shows this character and story universe, including shared global summaries. Rebuilding uses your saved provider to fill daily blocks while keeping existing blocks and applying retention rules."))
+        .child(theme::hint(t, "Shared summaries are shown too. Rebuilding uses your saved provider only for this character and story universe. New blocks are added without replacing existing ones."))
         .child(theme::hint(t, "Showing up to 500 newest daily summaries."));
     if story_scope(s).is_none() {
         return body.child(theme::hint(t, "Load a character’s story to see summaries."));
@@ -1283,14 +1304,17 @@ fn summaries_view(s: &State) -> El {
                 ),
         );
     }
-    for (range, key, label) in [
-        (SummaryRange::Today, "today", "Rebuild today"),
-        (SummaryRange::Yesterday, "yesterday", "Rebuild yesterday"),
-        (SummaryRange::All, "all", "Rebuild all days"),
+    for range in [
+        SummaryRange::Today,
+        SummaryRange::Yesterday,
+        SummaryRange::All,
     ] {
+        let (key, label) = rebuild_action(range);
         body = body.child(
-            theme::button(t, &format!("story-rebuild-{key}"), label, move |s| {
-                s.story.confirmation = Some(Confirmation::Rebuild(range))
+            theme::button(t, key, label, move |s| {
+                if let Some(scope) = story_scope(s) {
+                    s.story.ask(Confirmation::Rebuild { scope, range });
+                }
             })
             .disabled(s.story.pending.is_some()),
         );
@@ -1412,7 +1436,7 @@ fn events_view(s: &State) -> El {
     if !s.story.events.is_empty() {
         body = body.child(
             theme::button(t, "story-events-clear", "Clear event history", |s| {
-                s.story.confirmation = Some(Confirmation::ClearEvents)
+                s.story.ask(Confirmation::ClearEvents)
             })
             .disabled(s.story.events_clearing),
         );
@@ -1423,30 +1447,64 @@ fn events_view(s: &State) -> El {
     body
 }
 
-fn close_confirmation(s: &mut State, _tx: &mut Tx) {
-    s.story.confirmation = None;
-}
-
-fn confirmation(s: &State, confirmation: Confirmation) -> El {
+fn confirmation(s: &State, confirmation: &Confirmation, height: f32) -> El {
     let t = &s.theme;
-    let (key, title, detail, cancel_key, confirm_key, confirm_label) = match confirmation {
-        Confirmation::Rebuild(_) => (
-            "story-rebuild-confirmation",
-            "Rebuild daily summaries?",
-            "This uses your saved provider for the selected character and story universe. Existing daily blocks are kept; retention rules may prune older scoped blocks. Other characters’ summaries aren’t rebuilt.",
-            "story-rebuild-cancel",
-            "story-rebuild-confirm",
-            "Rebuild summaries",
-        ),
+    let generation = s.story.confirmation_generation;
+    let (key, title, detail, cancel_key, confirm_key, (opener, confirm_label)) = match confirmation
+    {
+        Confirmation::Rebuild { range, .. } => {
+            let (title, detail) = match range {
+                SummaryRange::Today => (
+                    "Rebuild today’s summary?",
+                    "The provider and model selected when the job starts may receive today’s chats for this character and story universe. Adding a summary may remove older summaries in this scope.",
+                ),
+                SummaryRange::Yesterday => (
+                    "Fill yesterday’s missing summary?",
+                    "The provider and model selected when the job starts may receive yesterday’s chats for this character and story universe only if yesterday’s summary is missing. No summaries will be removed.",
+                ),
+                SummaryRange::All => (
+                    "Rebuild summaries for all days?",
+                    "The provider and model selected when the job starts may receive chats from all days for this character and story universe. Retention may remove older summaries in this scope even without new chats.",
+                ),
+            };
+            (
+                "story-rebuild-confirmation",
+                title,
+                detail,
+                "story-rebuild-cancel",
+                "story-rebuild-confirm",
+                rebuild_action(*range),
+            )
+        }
         Confirmation::ClearEvents => (
             "story-clear-confirmation",
             "Clear event history?",
             "This clears recent events for every character in the open profile. Saved conversations, memories, and stories won’t be deleted.",
             "story-events-clear-cancel",
             "story-events-clear-confirm",
-            "Clear event history",
+            ("story-events-clear", "Clear event history"),
         ),
     };
+    let dismiss = move |s: &mut State, _tx: &mut Tx| {
+        if s.story.confirmation_generation == generation {
+            s.story.confirmation = None;
+        }
+    };
+    let actions = col()
+        .key(format!("story-confirm-actions-{generation}"))
+        .w_full()
+        .gap(16.0)
+        .child(theme::tx_button(t, cancel_key, "Cancel", dismiss))
+        .child(theme::primary(t, confirm_key, confirm_label, move |s| {
+            if s.story.confirmation_generation != generation {
+                return;
+            }
+            match s.story.confirmation.take() {
+                Some(Confirmation::Rebuild { scope, range }) => rebuild(s, scope, range),
+                Some(Confirmation::ClearEvents) => clear_events(s),
+                None => {}
+            }
+        }));
     el().key("story-confirm-backdrop")
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
         .center()
@@ -1463,26 +1521,35 @@ fn confirmation(s: &State, confirmation: Confirmation) -> El {
                 .gap(16.0)
                 .radius(16.0)
                 .fill(t.surface)
-                .modal_tx(true, close_confirmation)
-                .on_escape(close_confirmation)
-                .child(heading(t, title))
-                .child(theme::hint(t, detail))
-                .child(theme::button(t, cancel_key, "Cancel", |s| {
-                    s.story.confirmation = None
-                }))
-                .child(theme::primary(
-                    t,
-                    confirm_key,
-                    confirm_label,
-                    move |s| match confirmation {
-                        Confirmation::Rebuild(range) => rebuild(s, range),
-                        Confirmation::ClearEvents => clear_events(s),
-                    },
-                )),
+                .max_h((height - 32.0).max(0.0))
+                .scroll(ScrollSpec {
+                    stick_bottom: false,
+                })
+                .modal_tx(true, dismiss)
+                .focus_return(opener)
+                .on_escape(dismiss)
+                .key_layer(move |s: &mut State, event, tx| {
+                    if !matches!(event.key, rune::Key::BrowserBack) {
+                        return false;
+                    }
+                    if !tx.key_repeat() {
+                        dismiss(s, tx);
+                    }
+                    true
+                })
+                .on_back_gesture(move |s: &mut State, event, tx| {
+                    if matches!(event, rune::BackGestureEvent::Committed) {
+                        dismiss(s, tx);
+                    }
+                    true
+                })
+                .child(heading(t, title).w_full().min_w(0.0).wrap_anywhere())
+                .child(theme::hint(t, detail).w_full().min_w(0.0).wrap_anywhere())
+                .child(actions),
         )
 }
 
-pub(crate) fn view(s: &State, _cx: &mut Cx<State>) -> El {
+pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let t = &s.theme;
     let mut tabs = row().w_full().flex_wrap().gap(8.0);
     for (tab_kind, key, label) in [
@@ -1599,8 +1666,8 @@ pub(crate) fn view(s: &State, _cx: &mut Cx<State>) -> El {
                     .child(body),
             ),
     );
-    if let Some(value) = s.story.confirmation {
-        page = page.child(confirmation(s, value));
+    if let Some(value) = &s.story.confirmation {
+        page = page.child(confirmation(s, value, cx.window_size().1));
     }
     page
 }

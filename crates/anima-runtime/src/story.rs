@@ -12,6 +12,7 @@ use anima_core::dating_sim::{MoodState, Variables};
 use anima_core::dating_sim_choices::{
     NARRATIVE_MAX_CHOICES, NARRATIVE_MAX_CHOICE_BYTES, NARRATIVE_MAX_SUBTITLE_BYTES,
 };
+use anima_core::memory::short_term::previous_local_day_key;
 use anima_core::memory::{
     bucket_sessions_by_day, format_local_day_key, session_matches_scope, SessionBucket,
     ShortTermMemoryConfig, ShortTermMemoryService,
@@ -427,6 +428,8 @@ impl RuntimeHandle {
     /// commit together, after verifying that source history and existing
     /// summaries are unchanged. Provider absence/failure never prunes data.
     /// Distinct existing blocks for the same day are retained, as in core.
+    /// An idle daily action does not run retention. Ensuring yesterday never
+    /// prunes, even when it creates a block; a full rebuild always runs retention.
     pub async fn rebuild_summaries(
         &self,
         scope: MemoryScope,
@@ -439,13 +442,17 @@ impl RuntimeHandle {
         let prepared = self
             .read(move |services| prepare_rebuild(services, scope, range))
             .await?;
-        let mut generated = Vec::with_capacity(prepared.buckets.len());
         let mut result = SummaryRebuild {
             created: 0,
             updated: 0,
             skipped: 0,
             pruned: 0,
         };
+        if range != SummaryRange::All && prepared.buckets.is_empty() {
+            lifecycle.check(&cancellation)?;
+            return Ok(result);
+        }
+        let mut generated = Vec::with_capacity(prepared.buckets.len());
         for (day, bucket) in prepared.buckets {
             lifecycle.check(&cancellation)?;
             let providers = prepared.providers.clone();
@@ -488,27 +495,20 @@ impl RuntimeHandle {
                     return Err(StoryError::Stale.into());
                 }
                 for summary in &state.generated {
-                    tx.execute(
+                    let written = tx.execute(
                         "insert into summaries (id,day,content,source_session_ids,token_estimate,created_at,character_id,universe_id)
                          values (?1,?2,?3,?4,?5,?6,?7,?8)",
                         params![summary.id, summary.day, summary.content,
                             serde_json::to_string(&summary.source_session_ids)?, summary.token_estimate,
                             summary.created_at, summary.character_id, summary.universe_id],
                     )?;
+                    anyhow::ensure!(written == 1, "summary write refused");
                 }
-                tx.execute(
-                    "delete from memory_embeddings where kind = 'summary' and id in (
-                        select 'summary:' || id from summaries where character_id is ?1 and universe_id is ?2
-                        and day not in (select distinct day from summaries where character_id is ?1
-                            and universe_id is ?2 order by day desc limit ?3))",
-                    params![state.scope.character_id, state.scope.universe_id, state.max_days],
-                )?;
-                let pruned = tx.execute(
-                    "delete from summaries where character_id is ?1 and universe_id is ?2 and day not in (
-                        select distinct day from summaries where character_id is ?1 and universe_id is ?2
-                        order by day desc limit ?3)",
-                    params![state.scope.character_id, state.scope.universe_id, state.max_days],
-                )?;
+                let pruned = if range == SummaryRange::Yesterday {
+                    0
+                } else {
+                    prune_summaries(&tx, &state)?
+                };
                 lifecycle.check(&cancellation)?;
                 tx.commit()?;
                 Ok(u32::try_from(pruned).unwrap_or(u32::MAX))
@@ -925,6 +925,45 @@ struct RebuildCommit {
     max_days: u32,
 }
 
+fn prune_summaries(connection: &Connection, state: &RebuildCommit) -> anyhow::Result<usize> {
+    let scope = &state.scope;
+    let Some(cutoff) = connection
+        .query_row(
+            "select distinct day from summaries where character_id is ?1 and universe_id is ?2
+             order by day desc limit 1 offset ?3",
+            params![scope.character_id, scope.universe_id, state.max_days],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()?
+    else {
+        return Ok(0);
+    };
+    let expired = params![scope.character_id, scope.universe_id, cutoff];
+    connection.execute(
+        "delete from memory_embeddings where kind = 'summary' and id in (
+            select 'summary:' || id from summaries
+            where character_id is ?1 and universe_id is ?2 and day <= ?3)",
+        expired,
+    )?;
+    let pruned = connection.execute(
+        "delete from summaries where character_id is ?1 and universe_id is ?2 and day <= ?3",
+        expired,
+    )?;
+    // Either DELETE can be silently ignored. Check the exact pre-delete IDs
+    // from the validated snapshot, including newly generated expired blocks.
+    // An embedding need not have existed, but neither row may survive.
+    let mut remains = connection.prepare(
+        "select 1 from summaries where id = ?1 union all
+         select 1 from memory_embeddings where kind = 'summary' and id = 'summary:' || ?1",
+    )?;
+    for summary in state.summaries.iter().chain(&state.generated) {
+        if summary.day <= cutoff {
+            anyhow::ensure!(!remains.exists([&summary.id])?, "summary retention refused");
+        }
+    }
+    Ok(pruned)
+}
+
 fn prepare_rebuild(
     services: &Services,
     scope: MemoryScope,
@@ -933,6 +972,11 @@ fn prepare_rebuild(
     let provider = crate::providers::selection(&services.core)
         .map_err(|_| StoryError::ProviderUnavailable)?
         .ok_or(StoryError::ProviderUnavailable)?;
+    let day = match range {
+        SummaryRange::All => None,
+        SummaryRange::Today => Some(format_local_day_key(now_ms())),
+        SummaryRange::Yesterday => Some(previous_local_day_key(now_ms())),
+    };
     let scope = SummaryScope {
         character_id: scope.character_id().map(str::to_owned),
         universe_id: scope.universe_id().map(str::to_owned),
@@ -955,11 +999,6 @@ fn prepare_rebuild(
             .map(|messages| (*messages).clone())
             .unwrap_or_default()
     });
-    let day = match range {
-        SummaryRange::All => None,
-        SummaryRange::Today => Some(format_local_day_key(now_ms())),
-        SummaryRange::Yesterday => Some(format_local_day_key(now_ms() - 86_400_000)),
-    };
     if let Some(day) = day {
         buckets.retain(|(bucket_day, _)| {
             bucket_day == &day
@@ -1023,7 +1062,15 @@ fn read_inputs(connection: &Connection, scope: &SummaryScope) -> anyhow::Result<
     for row in rows {
         let (mut session, metadata) = row?;
         session.metadata = serde_json::from_str(&metadata)?;
-        if !session_matches_scope(&session, scope) {
+        // Core treats unreadable stamps as absent for compatibility. For provider
+        // disclosure, an unassigned dimension requires an actually absent key.
+        let Some(stamps) = session.metadata.as_object() else {
+            continue;
+        };
+        if stamps.contains_key("characterId") != scope.character_id.is_some()
+            || stamps.contains_key("universeId") != scope.universe_id.is_some()
+            || !session_matches_scope(&session, scope)
+        {
             continue;
         }
         let history = messages.query_map(params![session.id], |row| {

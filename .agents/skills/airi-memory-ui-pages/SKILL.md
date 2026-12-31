@@ -2,7 +2,7 @@
 name: airi-memory-ui-pages
 description: >-
   Build and debug the native Rune Memory page: explicit scope modes, coherent
-  snapshots, journal search, summary and echo mutations, recall states,
+  snapshots, journal search, Legacy daily rebuilds, summary and echo edits, recall,
   cancellation, stale-result rejection, and user-safe failure rendering.
 ---
 
@@ -22,7 +22,7 @@ those widgets into the native page.
   recall. `refresh`, `leave`, `request`, `set_scope`, and `Memory::complete`
   control lifecycle and stale-result handling.
 - `mutation`, `append_journal`, `save_summary`, `save_chip`, `ask_delete`, and
-  `delete_confirmed` are the user mutation paths.
+  `confirm` for `Confirmation::Delete` are the user mutation paths.
 - `journal_view`, `summaries_view`, `chips_view`, `recall_view`, and `view`
   render the four current sections and their empty/unavailable states.
 - `apps/anima/tests/memory.rs` is the focused UI target. Key cases are
@@ -66,7 +66,7 @@ those widgets into the native page.
   apply a completion after the page closes, scope changes, or another write
   supersedes it. Success refreshes the complete snapshot; failure keeps the
   editor draft and uses a static user-safe error.
-- Delete confirmation stores the row owner and source. `delete_confirmed`
+- Delete confirmation stores the row owner and source. `confirm` for `Confirmation::Delete`
   rechecks both before calling the runtime and reports a false result as
   already removed.
 - `view` suppresses the snapshot whenever the current shell selection differs
@@ -85,8 +85,18 @@ those widgets into the native page.
 - Recall has three meaningful states: no snapshot, `Unavailable` because no
   backend was supplied, and `Available` with zero or more hits. Do not render
   unavailable recall as an empty successful search.
-- Story owns [event history](../airi-memory-event-log/SKILL.md) and explicit
-  summary rebuilds. Neither action lives in a hidden Memory section.
+- Legacy → Summaries offers **Rebuild Today** and **Ensure Yesterday**.
+  Only chats with neither character nor universe qualify, unlike Legacy journal
+  search. Explain the selected provider and global visibility before Confirm.
+  Cancel, Escape, BrowserBack or a committed Back gesture dismisses the modal
+  without starting work or leaving Memory. A held press must not approve a
+  replacement review. Stop requests cancellation of running generation via
+  `StoryCancellation`; it cannot recall history already sent to a provider or
+  undo a committed write. Leaving Memory or changing scope retires the job.
+  Refreshing the same scope invalidates an open review, not a running job.
+- Story keeps its own scoped rebuilds and [event history](../airi-memory-event-log/SKILL.md).
+  For the shared runtime's date, retention and no-change rules, see
+  [short-term memory](../airi-memory-short-term/SKILL.md#generation-and-continuity).
 
 ## Failure checks
 
@@ -111,6 +121,9 @@ For scope isolation, use
 `failed_journal_search_retry_does_not_carry_the_query_across_scope_changes`.
 `failed_journal_search_preserves_query_hides_details_and_refresh_recovers`
 checks the separate Refresh path.
+Filter the Rune Memory target to `legacy_rebuild_` for exact-owner writes,
+repeat Ensure Yesterday, fresh consent on narrow and wide desktop fixtures, stopping a
+provider stream and keeping saved rows when the provider is unavailable.
 
 ## Related native guides
 

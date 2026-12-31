@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MIT
 #![cfg(feature = "ui-test")]
 
+#[path = "support/capture.rs"]
+mod capture;
+
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -15,7 +18,7 @@ use anima_runtime::story::StoryState;
 use anima_runtime::{ProfilePaths, Runtime as Companion, RuntimeHandle};
 use anima_store::{CardMetadata, Database, DatingSimStateRepo, StoredSummary};
 use rune::rune_json::Value;
-use rune::{Env, Key, KeyEvent, Runtime};
+use rune::{BackGestureEvent, Env, Key, KeyEvent, Runtime};
 use serde_json::json;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
@@ -1048,16 +1051,17 @@ fn choosing_another_response_discards_the_failed_choice_without_replaying_it() {
     assert_eq!(provider.requests.lock().unwrap().len(), 2);
 }
 
+fn hold(ui: &mut Runtime<State>, key: &str) -> (f32, f32) {
+    let (x, y) = ui.find(key).unwrap();
+    ui.pointer_move(x, y);
+    ui.pointer_down(x, y);
+    ui.frame(DT);
+    assert!(ui.pressing());
+    (x, y)
+}
+
 #[test]
 fn held_retry_and_cancel_cannot_act_on_a_replacement_attempt() {
-    fn hold(ui: &mut Runtime<State>, key: &str) -> (f32, f32) {
-        let (x, y) = ui.find(key).unwrap();
-        ui.pointer_move(x, y);
-        ui.pointer_down(x, y);
-        ui.frame(DT);
-        assert!(ui.pressing());
-        (x, y)
-    }
     fn retry_by_keyboard(ui: &mut Runtime<State>) {
         ui.update(|_, tx| tx.focus("story-retry", true));
         ui.frame(DT);
@@ -1557,12 +1561,7 @@ fn a_story_read_failure_is_not_narrative_failure_and_never_displays_raw_storage_
     assert!(!format!("{tree:?}").contains("dating_sim_state"));
 }
 
-#[test]
-fn rebuilding_uses_the_selected_story_universe_and_renders_the_saved_real_summary() {
-    let (provider, inputs) = ControlledProvider::new(1);
-    let mut fixture = Fixture::new(Some(provider.clone()), true);
-    fixture.select_provider();
-    let story = fixture.seed(&fixture.first, &["Opening story"], "", &[]);
+fn seed_summary_source(fixture: &Fixture) -> String {
     let session = fixture
         .executor
         .block_on(fixture.handle.create_session_with_metadata(
@@ -1594,6 +1593,202 @@ fn rebuilding_uses_the_selected_story_universe_and_renders_the_saved_real_summar
             })
             .unwrap();
     }
+    session.id
+}
+
+fn summary_row(scope: &MemoryScope, id: &str, content: &str) -> StoredSummary {
+    StoredSummary {
+        id: id.into(),
+        day: "2026-12-20".into(),
+        content: content.into(),
+        source_session_ids: Vec::new(),
+        token_estimate: 3,
+        created_at: 1,
+        character_id: scope.character_id().map(str::to_owned),
+        universe_id: scope.universe_id().map(str::to_owned),
+    }
+}
+
+#[test]
+fn held_confirm_cannot_rebuild_a_remounted_summary_range() {
+    fn activate(ui: &mut Runtime<State>, key: &'static str) {
+        ui.update(move |_, tx| {
+            tx.scroll_into_view(key);
+            tx.focus(key, true);
+        });
+        ui.frame(DT);
+        ui.key(KeyEvent::from(Key::Enter));
+        ui.frame(DT);
+    }
+
+    for (tag, size) in [
+        ("story-rebuild-narrow", (390., 844.)),
+        ("story-rebuild-desktop", (1280., 800.)),
+    ] {
+        let (provider, inputs) = ControlledProvider::new(1);
+        let mut fixture = Fixture::new(Some(provider.clone()), true);
+        fixture.select_provider();
+        fixture.seed(&fixture.first, &["Opening story"], "", &[]);
+        let session = seed_summary_source(&fixture);
+        let scope = MemoryScope::new(Some(&fixture.first), Some("univ-tokyo")).unwrap();
+        let prior = summary_row(&scope, "earlier", "Our first rooftop visit.");
+        fixture
+            .executor
+            .block_on(
+                fixture
+                    .handle
+                    .upsert_summaries(scope.clone(), vec![prior.clone()]),
+            )
+            .unwrap();
+        let mut ui = fixture.open("story", size);
+        let summaries = || {
+            fixture
+                .executor
+                .block_on(fixture.handle.summaries(scope.clone(), None))
+                .unwrap()
+        };
+        wait_for(&mut ui, |tree| named(tree, "Opening story"));
+        activate(&mut ui, "story-tab-summaries");
+        wait_for(&mut ui, |tree| named(tree, &prior.content));
+        activate(&mut ui, "story-rebuild-all");
+        ui.settle_all();
+        ui.frame(0.);
+        capture::save(&mut ui, "ANIMA_CN_CAPTURE_DIR", "story-page", tag);
+
+        // Do not synthesize a second pointer click: this Down must span both dialogs.
+        let (x, y) = hold(&mut ui, "story-rebuild-confirm");
+        activate(&mut ui, "story-rebuild-cancel");
+        assert!(node(&ui.accessibility_json(), "story-rebuild-confirmation").is_none());
+        activate(&mut ui, "story-rebuild-all");
+        assert_eq!(ui.find("story-rebuild-confirm"), Some((x, y)));
+        ui.pointer_up(x, y);
+        ui.frame(DT);
+        let tree = ui.accessibility_json();
+        let dialog =
+            node(&tree, "story-rebuild-confirmation").expect("old Up accepted new consent");
+        assert!(named(dialog, "Rebuild summaries for all days?"));
+        assert!(named(
+            node(dialog, "story-rebuild-confirm").unwrap(),
+            "Rebuild all days"
+        ));
+        assert!(provider.requests.lock().unwrap().is_empty());
+        assert_eq!(summaries(), std::slice::from_ref(&prior));
+
+        ui.click("story-rebuild-confirm");
+        wait_for(&mut ui, |_| provider.requests.lock().unwrap().len() == 1);
+        assert!(
+            provider.requests.lock().unwrap()[0]
+                .messages
+                .iter()
+                .any(|m| m.content.contains("We watched a meteor shower."))
+        );
+        let text = "We spotted a blue meteor together.";
+        inputs[0].send(Ok(ChatChunk::text(text))).unwrap();
+        inputs[0].send(Ok(ChatChunk::finish("stop"))).unwrap();
+        wait_for(&mut ui, |tree| named(tree, text));
+        let rows = summaries();
+        assert_eq!(rows.len(), 2);
+        assert!(rows.contains(&prior));
+        let saved = rows.iter().find(|row| row.content == text).unwrap();
+        assert_eq!(saved.character_id.as_deref(), Some(fixture.first.as_str()));
+        assert_eq!(saved.universe_id.as_deref(), Some("univ-tokyo"));
+        assert_eq!(saved.source_session_ids, [session]);
+        assert_eq!(provider.requests.lock().unwrap().len(), 1);
+    }
+}
+
+#[test]
+fn refreshing_the_story_disarms_summary_consent() {
+    let (provider, _inputs) = ControlledProvider::new(1);
+    let mut fixture = Fixture::new(Some(provider.clone()), true);
+    fixture.select_provider();
+    let mut story = fixture.seed(&fixture.first, &["Opening story"], "", &[]);
+    let next = MemoryScope::new(Some(&fixture.first), Some("univ-kyoto")).unwrap();
+    let prior = summary_row(&next, "lanterns", "Lanterns in Kyoto.");
+    fixture
+        .executor
+        .block_on(
+            fixture
+                .handle
+                .upsert_summaries(next.clone(), vec![prior.clone()]),
+        )
+        .unwrap();
+    let mut ui = fixture.app();
+    wait_for(&mut ui, |tree| named(tree, "Opening story"));
+    ui.click("story-tab-summaries");
+    wait_for(&mut ui, |tree| {
+        node(tree, "story-summaries-empty").is_some()
+    });
+    for exit in [Some(Key::Escape), Some(Key::BrowserBack), None] {
+        ui.click("story-rebuild-today");
+        let (x, y) = hold(&mut ui, "story-rebuild-confirm");
+        if let Some(key) = exit {
+            ui.key(KeyEvent::from(key));
+        } else {
+            assert!(ui.back_gesture(BackGestureEvent::Cancelled));
+            ui.frame(DT);
+            assert!(node(&ui.accessibility_json(), "story-rebuild-confirmation").is_some());
+            assert!(ui.back_gesture(BackGestureEvent::Committed));
+        }
+        ui.frame(DT);
+        assert_eq!(ui.state.screen, Screen::Story);
+        assert!(node(&ui.accessibility_json(), "story-rebuild-confirmation").is_none());
+
+        // Enter alone must reopen Today via the focus returned to its opener.
+        ui.key(KeyEvent::from(Key::Enter));
+        ui.frame(DT);
+        assert_eq!(ui.find("story-rebuild-confirm"), Some((x, y)));
+        ui.pointer_up(x, y);
+        ui.frame(DT);
+        let tree = ui.accessibility_json();
+        let dialog = node(&tree, "story-rebuild-confirmation").unwrap();
+        assert!(named(dialog, "Rebuild today’s summary?"));
+        assert!(named(
+            node(dialog, "story-rebuild-confirm").unwrap(),
+            "Rebuild today"
+        ));
+        assert!(provider.requests.lock().unwrap().is_empty());
+        ui.click("story-rebuild-cancel");
+    }
+    ui.click("story-rebuild-yesterday");
+    let tree = ui.accessibility_json();
+    let dialog = node(&tree, "story-rebuild-confirmation").unwrap();
+    assert!(named(dialog, "Fill yesterday’s missing summary?"));
+    assert!(named(
+        node(dialog, "story-rebuild-confirm").unwrap(),
+        "Fill yesterday if missing"
+    ));
+    let (x, y) = hold(&mut ui, "story-rebuild-confirm");
+    let revision = story.revision;
+    story.universe_id = Some("univ-kyoto".into());
+    fixture
+        .executor
+        .block_on(fixture.handle.save_story(story, revision))
+        .unwrap();
+    let tree = wait_for(&mut ui, |tree| named(tree, &prior.content));
+    assert!(node(&tree, "story-rebuild-confirmation").is_none());
+    ui.pointer_up(x, y);
+    ui.frame(DT);
+    let tree = ui.accessibility_json();
+    assert!(named(&tree, &prior.content));
+    assert!(node(&tree, "story-rebuilding").is_none());
+    assert!(provider.requests.lock().unwrap().is_empty());
+    assert_eq!(
+        fixture
+            .executor
+            .block_on(fixture.handle.summaries(next, None))
+            .unwrap(),
+        [prior]
+    );
+}
+
+#[test]
+fn rebuilding_uses_the_selected_story_universe_and_renders_the_saved_real_summary() {
+    let (provider, inputs) = ControlledProvider::new(1);
+    let mut fixture = Fixture::new(Some(provider.clone()), true);
+    fixture.select_provider();
+    let story = fixture.seed(&fixture.first, &["Opening story"], "", &[]);
+    seed_summary_source(&fixture);
     let mut ui = fixture.app();
     wait_for(&mut ui, |tree| named(tree, "Opening story"));
     ui.click("story-tab-summaries");
@@ -1727,19 +1922,7 @@ fn summaries_and_journal_retrieval_stay_in_the_selected_story_scope_and_recall_i
         ] {
             fixture
                 .handle
-                .upsert_summaries(
-                    scope.clone(),
-                    vec![StoredSummary {
-                        id: id.into(),
-                        day: "2026-12-20".into(),
-                        content: content.into(),
-                        source_session_ids: Vec::new(),
-                        token_estimate: 3,
-                        created_at: 1,
-                        character_id: scope.character_id().map(str::to_owned),
-                        universe_id: scope.universe_id().map(str::to_owned),
-                    }],
-                )
+                .upsert_summaries(scope.clone(), vec![summary_row(scope, id, content)])
                 .await
                 .unwrap();
         }

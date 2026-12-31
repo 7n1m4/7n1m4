@@ -169,6 +169,29 @@ pub struct SessionBucket {
 /// Format a millisecond timestamp as a local-calendar `YYYY-MM-DD` day key,
 /// matching the TypeScript `formatLocalDayKey`.
 pub fn format_local_day_key(timestamp_ms: i64) -> DayKey {
+    let (year, month, day) = local_date_parts(timestamp_ms);
+    day_key(year, month, day)
+}
+
+/// The calendar date immediately before the timestamp's local date, even
+/// when a daylight-saving transition makes the day shorter or longer.
+pub fn previous_local_day_key(timestamp_ms: i64) -> DayKey {
+    let (year, month, day) = local_date_parts(timestamp_ms);
+    if day > 1 {
+        return day_key(year, month, day - 1);
+    }
+    // Keep the full year range of localtime_r, including years outside
+    // time::Date's narrower range. Month supplies Gregorian leap-year rules.
+    let year = year - i32::from(month == time::Month::January);
+    let month = month.previous();
+    day_key(year, month, month.length(year))
+}
+
+fn day_key(year: i32, month: time::Month, day: u8) -> DayKey {
+    format!("{year:04}-{:02}-{day:02}", u8::from(month))
+}
+
+fn local_date_parts(timestamp_ms: i64) -> (i32, time::Month, u8) {
     // SAFETY: `localtime_r` is reentrant and writes into our stack buffer;
     // `tzset` refreshes the process timezone cache so a runtime change of
     // `TZ` (as done by tests) is honoured.
@@ -208,21 +231,14 @@ pub fn format_local_day_key(timestamp_ms: i64) -> DayKey {
     }
     let res = unsafe { localtime_r(&secs, &mut tm) };
     if res.is_null() {
-        if let Ok(odt) = time::OffsetDateTime::from_unix_timestamp(secs) {
-            return format!(
-                "{:04}-{:02}-{:02}",
-                odt.year(),
-                u8::from(odt.month()),
-                odt.day()
-            );
-        }
-        return "1970-01-01".to_string();
+        return time::OffsetDateTime::from_unix_timestamp(secs)
+            .unwrap_or(time::OffsetDateTime::UNIX_EPOCH)
+            .to_calendar_date();
     }
-    format!(
-        "{:04}-{:02}-{:02}",
+    (
         tm.tm_year + 1900,
-        tm.tm_mon + 1,
-        tm.tm_mday
+        time::Month::try_from((tm.tm_mon + 1) as u8).expect("localtime_r month in 1..=12"),
+        tm.tm_mday as u8,
     )
 }
 
@@ -705,7 +721,7 @@ impl ShortTermMemoryService {
         model: &str,
         scope: &SummaryScope,
     ) -> bool {
-        let yesterday = format_local_day_key(now_ms() - 24 * 60 * 60 * 1000);
+        let yesterday = previous_local_day_key(now_ms());
         let existing = self
             .summaries
             .list_by_day(&yesterday)
@@ -2331,31 +2347,57 @@ mod tdd_w076_tests {
         assert!(only_ghost.is_empty());
     }
 
+    // Launch with TZ already set: mutating it in a multithreaded test process
+    // would also move the day boundary for unrelated tests.
+    fn isolated_timezone(test: &str, timezone: &str) -> Option<TzGuard> {
+        const CHILD: &str = "ANIMA_TEST_LOCAL_DAY_CHILD";
+        if std::env::var(CHILD).as_deref() == Ok(test) {
+            return Some(TzGuard::hold());
+        }
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", test, "--format=terse", "--color=never"])
+            .env(CHILD, test)
+            .env("TZ", timezone)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("test result: ok. 1 passed;"),
+            "{timezone} child: {stdout}\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        None
+    }
+
+    #[test]
+    fn previous_local_day_key_tracks_short_and_long_days() {
+        let Some(_tz) = isolated_timezone(
+            "memory::short_term::tdd_w076_tests::previous_local_day_key_tracks_short_and_long_days",
+            "EST5EDT,M3.2.0/2,M11.1.0/2",
+        ) else {
+            return;
+        };
+        for (instant, today, yesterday) in [
+            // 00:30 after a 23-hour Sunday; 23:30 on a 25-hour Sunday.
+            (1_710_131_400_000, "2024-03-11", "2024-03-10"),
+            (1_730_694_600_000, "2024-11-03", "2024-11-02"),
+            // Local midnight at the start of March and of a new year.
+            (1_709_269_200_000, "2024-03-01", "2024-02-29"),
+            (1_704_085_200_000, "2024-01-01", "2023-12-31"),
+        ] {
+            assert_eq!(format_local_day_key(instant), today);
+            assert_eq!(previous_local_day_key(instant), yesterday);
+        }
+    }
+
     #[test]
     fn local_day_key_alias_matches_primary() {
-        const CHILD: &str = "ANIMA_TEST_LOCAL_DAY_KEY_ALIAS_UTC_CHILD";
-        if std::env::var(CHILD).as_deref() != Ok("1") {
-            let output = std::process::Command::new(std::env::current_exe().unwrap())
-                .args([
-                    "--exact",
-                    "memory::short_term::tdd_w076_tests::local_day_key_alias_matches_primary",
-                    "--format=terse",
-                    "--color=never",
-                ])
-                .env(CHILD, "1")
-                .env("TZ", "UTC")
-                .output()
-                .unwrap();
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            assert!(
-                output.status.success() && stdout.contains("test result: ok. 1 passed;"),
-                "UTC child: {stdout}\n{}",
-                String::from_utf8_lossy(&output.stderr)
-            );
+        let Some(_tz) = isolated_timezone(
+            "memory::short_term::tdd_w076_tests::local_day_key_alias_matches_primary",
+            "UTC",
+        ) else {
             return;
-        }
-
-        let _tz = TzGuard::hold();
+        };
         assert_eq!(std::env::var("TZ").as_deref(), Ok("UTC"));
         for (ts, expected) in [
             (-86_400_000, "1969-12-31"),
@@ -2911,12 +2953,24 @@ mod tdd_w076_tests {
         assert_eq!(rows[0].character_id.as_deref(), Some("hero"));
     }
 
+    fn yesterday_fixture(test: &str) -> Option<(TzGuard, i64, DayKey)> {
+        // The service reads the wall clock. Pick a fixed offset near local
+        // noon so the date cannot roll over between seeding and generation.
+        let now = crate::now_ms();
+        let utc_hour = now / 3_600_000 % 24;
+        let guard = isolated_timezone(test, &format!("UTC{}", utc_hour - 12))?;
+        let timestamp = now - 86_400_000;
+        Some((guard, timestamp, format_local_day_key(timestamp)))
+    }
+
     #[tokio::test]
     async fn ensure_yesterday_gates_existing_scope_and_provider() {
-        let _tz = TzGuard::hold();
+        let Some((_tz, y_ts, yesterday)) = yesterday_fixture(
+            "memory::short_term::tdd_w076_tests::ensure_yesterday_gates_existing_scope_and_provider",
+        ) else {
+            return;
+        };
         let (_dir, db) = test_db();
-        let y_ts = crate::now_ms() - 24 * 60 * 60 * 1000;
-        let yesterday = format_local_day_key(y_ts);
         let _session = seed(&db, "y-s", &[("user", "yesterday conversation", y_ts)]);
         let repo = SummaryRepo::new(db.clone());
         let svc = ShortTermMemoryService::new(db.clone());
@@ -2952,10 +3006,12 @@ mod tdd_w076_tests {
 
     #[tokio::test]
     async fn ensure_yesterday_other_scope_row_does_not_block() {
-        let _tz = TzGuard::hold();
+        let Some((_tz, y_ts, yesterday)) = yesterday_fixture(
+            "memory::short_term::tdd_w076_tests::ensure_yesterday_other_scope_row_does_not_block",
+        ) else {
+            return;
+        };
         let (_dir, db) = test_db();
-        let y_ts = crate::now_ms() - 24 * 60 * 60 * 1000;
-        let yesterday = format_local_day_key(y_ts);
         let mut hero = seed(&db, "hero-y", &[("user", "hero yesterday chat", y_ts)]);
         set_metadata(
             &db,
@@ -3011,16 +3067,19 @@ mod tdd_w076_tests {
 
     #[tokio::test]
     async fn ensure_yesterday_no_bucket_returns_false() {
-        let _tz = TzGuard::hold();
+        let Some((_tz, _, yesterday)) = yesterday_fixture(
+            "memory::short_term::tdd_w076_tests::ensure_yesterday_no_bucket_returns_false",
+        ) else {
+            return;
+        };
         let (_dir, db) = test_db();
         let svc = ShortTermMemoryService::new(db.clone());
         let (client, _) = CaptureClient::scripted(&["unused"]);
         svc.register_client("mock", Arc::new(client));
         // No sessions at all: no yesterday bucket to summarize.
         assert!(!svc.ensure_yesterday("mock", ProviderConfig::default(), "mock-model").await);
-        let y_ts = crate::now_ms() - 24 * 60 * 60 * 1000;
         assert!(SummaryRepo::new(db)
-            .list_by_day(&format_local_day_key(y_ts))
+            .list_by_day(&yesterday)
             .unwrap()
             .is_empty());
     }

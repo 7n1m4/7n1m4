@@ -12,6 +12,7 @@ use anima_runtime::RuntimeHandle;
 use anima_runtime::memory::{
     JournalSearch, MemoryCancellation, MemoryError, MemoryScope, RetrievalResult, valid_summary_day,
 };
+use anima_runtime::story::{StoryCancellation, StoryError, SummaryRange};
 use anima_store::{StoredEchoChip, StoredJournalEntry, StoredSummary};
 use rune::{Cx, El, ScrollSpec, TextEdit, Tx, WakeKey, col, el, row, text};
 use rune_kit::{Field, TextInput};
@@ -234,6 +235,26 @@ enum RowKind {
     Chip,
 }
 
+#[derive(Clone, Copy)]
+enum DailyAction {
+    RebuildToday,
+    EnsureYesterday,
+}
+
+impl DailyAction {
+    fn key(self) -> &'static str {
+        match self {
+            Self::RebuildToday => "memory-rebuild-today",
+            Self::EnsureYesterday => "memory-rebuild-yesterday",
+        }
+    }
+}
+
+enum Confirmation {
+    Delete(Deletion),
+    Rebuild { action: DailyAction, version: u64 },
+}
+
 struct Deletion {
     kind: RowKind,
     id: String,
@@ -278,9 +299,11 @@ pub struct Memory {
     loading: bool,
     writing: Option<u64>,
     write_version: u64,
+    // A rebuild owns the same write slot as an edit, but outlives snapshot refreshes.
+    rebuild: Option<StoryCancellation>,
     error: Option<MemoryAlert>,
     status: Option<Cow<'static, str>>,
-    confirmation: Option<Deletion>,
+    confirmation: Option<Confirmation>,
     query: TextEdit,
     filter: Option<JournalKind>,
     journal_content: TextEdit,
@@ -308,6 +331,7 @@ impl Default for Memory {
             loading: false,
             writing: None,
             write_version: 0,
+            rebuild: None,
             error: None,
             status: None,
             confirmation: None,
@@ -325,6 +349,7 @@ impl Default for Memory {
 
 impl Drop for Memory {
     fn drop(&mut self) {
+        self.retire_rebuild();
         if let Some(cancellation) = &self.cancellation {
             cancellation.cancel();
         }
@@ -348,6 +373,13 @@ impl Memory {
         }
         self.summary_edit.return_to = None;
         self.section = section;
+    }
+
+    fn retire_rebuild(&mut self) {
+        if let Some(cancellation) = self.rebuild.take() {
+            cancellation.cancel();
+            self.writing = None;
+        }
     }
 
     fn retire_read(&mut self) {
@@ -374,6 +406,7 @@ impl Memory {
     }
 
     fn reset_drafts(&mut self) {
+        self.retire_rebuild();
         self.scope_revision = self.scope_revision.wrapping_add(1);
         self.status = None;
         self.confirmation = None;
@@ -454,14 +487,12 @@ impl Memory {
                 }
                 self.pending_owner = None;
                 self.snapshot = Some(snapshot);
-                self.error = None;
             }
             Ok(Loaded::Journal { query, journal }) => {
                 if let Some(snapshot) = &mut self.snapshot {
                     snapshot.query = query;
                     snapshot.journal = journal;
                 }
-                self.error = None;
             }
             Ok(Loaded::JournalUnavailable) | Err(_) => {
                 self.invalidate_snapshot();
@@ -590,9 +621,10 @@ pub(crate) fn refresh(s: &mut State) {
     launch(s, request);
 }
 
-/// Retire pending searches when the page closes without losing same-scope drafts.
+/// Retire pending searches and generation without losing same-scope drafts.
 pub(crate) fn leave(s: &mut State) {
     s.memory.retire_read();
+    s.memory.retire_rebuild();
     s.memory.confirmation = None;
     s.memory.summary_edit.return_to = None;
 }
@@ -694,14 +726,15 @@ fn set_scope(s: &mut State, mode: ScopeMode) {
     }
 }
 
-fn mutation<T, F>(
+fn mutation<T, E, F>(
     s: &mut State,
-    failure: impl FnOnce(&mut Memory) + Send + 'static,
+    failure: impl FnOnce(&mut Memory, E) + Send + 'static,
     run: impl FnOnce(RuntimeHandle) -> F + Send + 'static,
     after: impl FnOnce(&mut Memory, T) + Send + 'static,
 ) where
     T: Send + 'static,
-    F: Future<Output = Result<T, MemoryError>> + Send + 'static,
+    E: Send + 'static,
+    F: Future<Output = Result<T, E>> + Send + 'static,
 {
     if !s.ready() || s.memory.writing.is_some() {
         return;
@@ -724,6 +757,7 @@ fn mutation<T, F>(
             return;
         }
         s.memory.writing = None;
+        s.memory.rebuild = None;
         if s.memory.scope_revision != scope_revision || s.memory.source.as_ref() != Some(&source) {
             return;
         }
@@ -739,7 +773,7 @@ fn mutation<T, F>(
                     s.memory.status = None;
                 }
             }
-            Err(_) if visible => failure(&mut s.memory),
+            Err(error) if visible => failure(&mut s.memory, error),
             Err(_) => {}
         }
     });
@@ -763,7 +797,7 @@ fn append_journal(s: &mut State) {
     let kind = s.memory.journal_kind;
     mutation(
         s,
-        |memory| {
+        |memory, _| {
             memory.error = Some(MemoryAlert::Operation(
                 "Couldn’t save this journal entry. Your text is still here. Try again.",
             ))
@@ -809,7 +843,7 @@ fn save_summary(s: &mut State) {
     };
     mutation(
         s,
-        |memory| memory.error = Some(MemoryAlert::Operation(SUMMARY_FAILED)),
+        |memory, _| memory.error = Some(MemoryAlert::Operation(SUMMARY_FAILED)),
         move |handle| async move { handle.upsert_summaries(scope, vec![summary]).await },
         move |memory, _| {
             if memory.new_summary.revision() == submitted {
@@ -940,7 +974,7 @@ fn save_summary_edit(s: &mut State) {
     target.error = None;
     mutation(
         s,
-        |memory| {
+        |memory, _| {
             let editor = &mut memory.summary_edit;
             editor.return_to = None;
             if let Some(target) = &mut editor.target {
@@ -1013,7 +1047,7 @@ fn save_chip(s: &mut State) {
     };
     mutation(
         s,
-        |memory| {
+        |memory, _| {
             memory.error = Some(MemoryAlert::Operation(
                 "Couldn’t save this echo chip. Your text is still here. Try again.",
             ))
@@ -1024,6 +1058,78 @@ fn save_chip(s: &mut State) {
                 memory.chip_content = TextEdit::default();
             }
             memory.status = Some(Cow::Borrowed("Echo chip added."));
+        },
+    );
+}
+
+fn can_rebuild(s: &State, version: u64) -> bool {
+    s.interactive()
+        && s.memory.mode == ScopeMode::Legacy
+        && s.memory.version == version
+        && !s.memory.loading
+        && s.memory.summary_edit.target.is_none()
+        && summary_active(s)
+        && s.memory
+            .snapshot
+            .as_ref()
+            .is_some_and(|snapshot| snapshot.scope == MemoryScope::default())
+}
+
+fn ask_rebuild(s: &mut State, action: DailyAction, version: u64) {
+    if can_rebuild(s, version) && s.memory.confirmation.is_none() {
+        s.memory.confirmation_generation = s.memory.confirmation_generation.wrapping_add(1);
+        s.memory.confirmation = Some(Confirmation::Rebuild { action, version });
+    }
+}
+
+fn rebuild(s: &mut State, action: DailyAction, version: u64) {
+    if !can_rebuild(s, version) {
+        return;
+    }
+    let range = match action {
+        DailyAction::RebuildToday => SummaryRange::Today,
+        DailyAction::EnsureYesterday => SummaryRange::Yesterday,
+    };
+    let cancellation = StoryCancellation::default();
+    s.memory.rebuild = Some(cancellation.clone());
+    mutation(
+        s,
+        |memory, error| {
+            let message = match error {
+                StoryError::Cancelled => {
+                    memory.status = Some(Cow::Borrowed("Rebuild stopped."));
+                    return;
+                }
+                StoryError::ProviderUnavailable => {
+                    "Select a chat provider and model before rebuilding summaries."
+                }
+                StoryError::Stale => "Chats or summaries changed. Refresh memory and try again.",
+                _ => "Couldn’t rebuild the summary. Check your provider and try again.",
+            };
+            memory.error = Some(MemoryAlert::Operation(message));
+        },
+        move |handle| async move {
+            handle
+                .rebuild_summaries(MemoryScope::default(), range, cancellation)
+                .await
+        },
+        move |memory, result| {
+            // An updated day means another block, not an overwritten summary.
+            let added = result.created != 0 || result.updated != 0;
+            let status = match (action, added) {
+                (DailyAction::RebuildToday, true) => "Added a global summary for today.",
+                (DailyAction::EnsureYesterday, true) => "Added a global summary for yesterday.",
+                (DailyAction::RebuildToday, false) => "No new today summary.",
+                (DailyAction::EnsureYesterday, false) => "No new yesterday summary.",
+            };
+            memory.status = Some(if result.pruned == 0 {
+                Cow::Borrowed(status)
+            } else {
+                Cow::Owned(format!(
+                    "{status} Older global summaries removed: {}.",
+                    result.pruned
+                ))
+            });
         },
     );
 }
@@ -1053,7 +1159,7 @@ fn ask_delete(s: &mut State, kind: RowKind, id: String, scope: MemoryScope, orig
             None
         };
         s.memory.confirmation_generation = s.memory.confirmation_generation.wrapping_add(1);
-        s.memory.confirmation = Some(Deletion {
+        s.memory.confirmation = Some(Confirmation::Delete(Deletion {
             kind,
             id,
             day,
@@ -1061,17 +1167,18 @@ fn ask_delete(s: &mut State, kind: RowKind, id: String, scope: MemoryScope, orig
             source,
             scope_revision: s.memory.scope_revision,
             origin,
-        });
+        }));
     }
 }
 
-fn close_confirmation(s: &mut State, _tx: &mut Tx) {
-    s.memory.confirmation = None;
-}
-
-fn delete_confirmed(s: &mut State) {
-    let Some(target) = s.memory.confirmation.take() else {
+fn confirm(s: &mut State, generation: u64) {
+    if generation != s.memory.confirmation_generation {
         return;
+    }
+    let target = match s.memory.confirmation.take() {
+        Some(Confirmation::Delete(target)) => target,
+        Some(Confirmation::Rebuild { action, version }) => return rebuild(s, action, version),
+        None => return,
     };
     if target.scope_revision != s.memory.scope_revision
         || Source::current(s).as_ref() != Some(&target.source)
@@ -1084,7 +1191,7 @@ fn delete_confirmed(s: &mut State) {
     let scope = target.scope;
     mutation(
         s,
-        |memory| {
+        |memory, _| {
             memory.error = Some(MemoryAlert::Operation(
                 "Couldn’t delete this memory. Your saved memories haven’t changed. Try again.",
             ))
@@ -1485,6 +1592,31 @@ fn summaries_view(s: &State, snapshot: &Snapshot) -> El {
         .w_full()
         .gap(16.0)
         .child(section_title(t, "Daily summaries"));
+    if s.memory.mode == ScopeMode::Legacy
+        && editing.is_none()
+        && snapshot.scope == MemoryScope::default()
+    {
+        let version = s.memory.version;
+        let mut actions = row()
+            .key(format!("memory-rebuild-actions-{version}"))
+            .w_full()
+            .min_w(0.)
+            .flex_wrap()
+            .gap(8.);
+        for (action, label) in [
+            (DailyAction::RebuildToday, "Rebuild Today"),
+            (DailyAction::EnsureYesterday, "Ensure Yesterday"),
+        ] {
+            actions = actions.child(
+                theme::wrapping_button(t, action.key(), label, false, move |s| {
+                    ask_rebuild(s, action, version)
+                })
+                .disabled(s.memory.writing.is_some() || s.memory.loading)
+                .grow(1.),
+            );
+        }
+        body = body.child(actions);
+    }
     // Removed or evicted rows have no slot left in the list. The user's draft
     // must still be reachable, without ever converting it into a new summary.
     if let Some(target) = editing.filter(|edit| edit.state == SummaryState::Missing) {
@@ -1632,58 +1764,116 @@ fn recall_view(s: &State, snapshot: Option<&Snapshot>) -> El {
     }
 }
 
-fn confirmation(s: &State, target: &Deletion) -> El {
+fn confirmation(s: &State, target: &Confirmation, height: f32) -> El {
     let t = &s.theme;
-    let warning = match target.day.as_deref() {
-        Some(day) => Cow::Owned(format!(
-            "Delete the summary for {day}? This cannot be undone."
-        )),
-        None => Cow::Borrowed(
-            "This permanently removes the selected memory. Other memories won’t be changed.",
-        ),
+    let generation = s.memory.confirmation_generation;
+    let dismiss = move |s: &mut State, _: &mut Tx| {
+        if s.memory.confirmation_generation == generation {
+            s.memory.confirmation = None;
+        }
     };
+    let dialog = col()
+        .role("dialog")
+        .w_full()
+        .max_w(480.)
+        .min_h(0.)
+        .max_h((height - 32.).max(48.))
+        .padding(20.)
+        .gap(16.)
+        .radius(16.)
+        .fill(t.surface)
+        .scroll(ScrollSpec {
+            stick_bottom: false,
+        })
+        .modal_tx(true, dismiss)
+        .on_escape(dismiss)
+        .key_layer(move |s: &mut State, event, tx| {
+            if !matches!(event.key, rune::Key::BrowserBack) {
+                return false;
+            }
+            if !tx.key_repeat() {
+                dismiss(s, tx);
+            }
+            true
+        })
+        .on_back_gesture(move |s: &mut State, event, tx| {
+            if matches!(event, rune::BackGestureEvent::Committed) {
+                dismiss(s, tx);
+            }
+            true
+        });
+    let (dialog, cancel_key, confirm_key, label) = match target {
+        Confirmation::Delete(target) => {
+            let warning = match target.day.as_deref() {
+                Some(day) => Cow::Owned(format!(
+                    "Delete the summary for {day}? This cannot be undone."
+                )),
+                None => Cow::Borrowed(
+                    "This permanently removes the selected memory. Other memories won’t be changed.",
+                ),
+            };
+            let title = target.kind.title();
+            let dialog = dialog
+                .key("memory-confirm-delete")
+                .label(title)
+                .focus_return(target.origin.clone())
+                .child(section_title(t, title))
+                .child(theme::hint(t, warning.as_ref()))
+                .child(theme::hint(t, &owner_label(&target.scope)));
+            (
+                dialog,
+                "memory-delete-cancel",
+                "memory-delete-confirm",
+                "Delete",
+            )
+        }
+        Confirmation::Rebuild { action, .. } => {
+            let (title, warning) = match action {
+                DailyAction::RebuildToday => (
+                    "Rebuild Today?",
+                    "Adds a new summary for today’s activity without replacing existing ones. Retention may remove older global summaries.",
+                ),
+                DailyAction::EnsureYesterday => (
+                    "Ensure Yesterday?",
+                    "Adds a summary only if yesterday has activity and no global summary. No older summaries are removed.",
+                ),
+            };
+            let dialog = dialog
+                 .key("memory-rebuild-dialog")
+                 .label(title)
+                 .focus_return(action.key())
+                 .child(section_title(t, title).w_full().min_w(0.).wrap_anywhere())
+                 .child(theme::hint(t, "Uses the local day and selected chat provider and model when the job starts. Only chats with no character and no universe are sent. Global summaries are visible to all characters.").w_full().min_w(0.).wrap_anywhere())
+                 .child(theme::hint(t, warning).w_full().min_w(0.).wrap_anywhere());
+            (
+                dialog,
+                "memory-rebuild-dismiss",
+                "memory-rebuild-confirm",
+                "Confirm",
+            )
+        }
+    };
+    // The same choice can be dismissed and reopened during a single held press.
+    let actions = row()
+        .key(format!("memory-confirm-actions-{generation}"))
+        .w_full()
+        .min_w(0.)
+        .flex_wrap()
+        .gap(8.)
+        .child(theme::tx_button(t, cancel_key, "Cancel", dismiss))
+        .child(theme::wrapping_button(
+            t,
+            confirm_key,
+            label,
+            true,
+            move |s| confirm(s, generation),
+        ));
     el().key("memory-confirm-backdrop")
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
         .padding(16.0)
         .center()
         .fill(rune::Color::BLACK.alpha(0.35))
-        .child(
-            col()
-                .key("memory-confirm-delete")
-                .role("dialog")
-                .label(target.kind.title())
-                .w_full()
-                .max_w(480.0)
-                .padding(20.0)
-                .gap(16.0)
-                .radius(16.0)
-                .fill(t.surface)
-                .modal_tx(true, close_confirmation)
-                .on_escape(close_confirmation)
-                .focus_return(target.origin.clone())
-                .child(section_title(t, target.kind.title()))
-                .child(theme::hint(t, warning.as_ref()))
-                .child(theme::hint(t, &owner_label(&target.scope)))
-                // Cancel then reopen can land on the same button text and geometry; a
-                // fresh key retires a held press from the previous modal opening.
-                .child(
-                    row()
-                        .key(format!(
-                            "memory-confirm-actions-{}",
-                            s.memory.confirmation_generation
-                        ))
-                        .gap(8.0)
-                        .child(theme::button(t, "memory-delete-cancel", "Cancel", |s| {
-                            s.memory.confirmation = None
-                        }))
-                        .child(theme::primary(
-                            t,
-                            "memory-delete-confirm",
-                            "Delete",
-                            delete_confirmed,
-                        )),
-                ),
-        )
+        .child(dialog.child(actions))
 }
 
 pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
@@ -1774,12 +1964,40 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .role("status"),
         );
     }
-    if s.memory.writing.is_some() {
-        body = body.child(
-            theme::hint(t, "Saving your change…")
-                .key("memory-saving")
-                .role("status"),
-        );
+    if let Some(write) = s.memory.writing {
+        if s.memory.rebuild.is_some() {
+            // Keep Stop reachable across tabs and a same-owner MemoryChanged refresh.
+            body = body.child(
+                col()
+                    .key(format!("memory-rebuild-job-{write}"))
+                    .w_full()
+                    .gap(8.)
+                    .child(
+                        theme::hint(t, "Rebuilding a global summary…")
+                            .key("memory-rebuild-progress")
+                            .role("status"),
+                    )
+                    .child(theme::button(
+                        t,
+                        "memory-rebuild-cancel",
+                        "Stop",
+                        move |s| {
+                            if s.memory.writing == Some(write)
+                                && let Some(token) = &s.memory.rebuild
+                            {
+                                // The runtime receipt distinguishes cancellation from a commit that won the race.
+                                token.cancel();
+                            }
+                        },
+                    )),
+            );
+        } else {
+            body = body.child(
+                theme::hint(t, "Saving your change…")
+                    .key("memory-saving")
+                    .role("status"),
+            );
+        }
     }
     if coherent {
         if let Some(MemoryAlert::Validation(error) | MemoryAlert::Operation(error)) = s.memory.error
@@ -1845,18 +2063,27 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
                     .child(body),
             ),
     );
+    let [top, right, bottom, left] = cx.safe_area();
     if let Some(target) = s
         .memory
         .confirmation
         .as_ref()
-        .filter(|target| coherent && Source::current(s).as_ref() == Some(&target.source))
+        .filter(|target| match target {
+            Confirmation::Delete(target) => {
+                coherent && s.memory.source.as_ref() == Some(&target.source)
+            }
+            Confirmation::Rebuild { version, .. } => can_rebuild(s, *version),
+        })
     {
-        root = root.child(confirmation(s, target));
+        let mut height = cx.window_size().1;
+        if s.mobile {
+            height -= top + bottom.max(cx.keyboard_inset());
+        }
+        root = root.child(confirmation(s, target, height));
     }
     if !s.mobile {
         return root;
     }
-    let [top, right, bottom, left] = cx.safe_area();
     el().w_full().h_full().fill(t.bg).child(
         el().pin(
             Some(left),
@@ -2306,6 +2533,57 @@ mod tests {
         }
 
         #[test]
+        fn retired_rebuild_receipts_cannot_interrupt_a_new_legacy_job() {
+            let (_directory, mut ui, _) = page(false);
+            ui.click("memory-scope-legacy");
+            settle(&mut ui);
+            ui.click("memory-tab-summaries");
+            ui.click("memory-rebuild-today");
+            assert!(ui.find("memory-rebuild-confirm").is_some());
+            // A same-owner invalidation closes unsubmitted consent, not an admitted job.
+            ui.update(|s, _| refresh(s));
+            settle(&mut ui);
+            assert!(node(&ui.accessibility_json(), "memory-rebuild-dialog").is_none());
+            for leave_page in [false, true] {
+                ui.click("memory-rebuild-today");
+                let old = hold(&mut ui, |ui| ui.click("memory-rebuild-confirm"));
+                assert!(ui.find("memory-rebuild-cancel").is_some());
+                if leave_page {
+                    ui.update(|s, _| s.navigate(Screen::Settings));
+                    ui.frame(0.);
+                    ui.update(|s, _| s.back());
+                } else {
+                    ui.click("memory-scope-character");
+                    settle(&mut ui);
+                    ui.click("memory-scope-legacy");
+                }
+                settle(&mut ui);
+                ui.click("memory-rebuild-yesterday");
+                let current = hold(&mut ui, |ui| ui.click("memory-rebuild-confirm"));
+                finish(&mut ui, old);
+                let tree = ui.accessibility_json();
+                assert!(node(&tree, "memory-rebuild-cancel").is_some());
+                assert!(
+                    node(&tree, "memory-error").is_none() && node(&tree, "memory-status").is_none()
+                );
+                let read = hold(&mut ui, |ui| ui.click("memory-refresh"));
+                ui.click("memory-tab-journal");
+                assert!(ui.state.memory.snapshot.is_none());
+                assert!(ui.find("memory-rebuild-cancel").is_some());
+                ui.click("memory-rebuild-cancel");
+                if leave_page {
+                    finish(&mut ui, read);
+                    finish(&mut ui, current);
+                } else {
+                    finish(&mut ui, current);
+                    finish(&mut ui, read);
+                }
+                assert!(named(&ui.accessibility_json(), "Rebuild stopped."));
+                ui.click("memory-tab-summaries");
+            }
+        }
+
+        #[test]
         fn refresh_scope_and_leave_retire_scheduled_searches() {
             let (_directory, mut ui, rows) = page(false);
             for action in ["memory-refresh", "memory-scope-legacy", "back"] {
@@ -2648,7 +2926,7 @@ mod tests {
         let old = memory.begin_search(source.clone());
         let stale = load(&handle, &old).await;
         let revision = memory.scope_revision;
-        memory.confirmation = Some(Deletion {
+        memory.confirmation = Some(Confirmation::Delete(Deletion {
             kind: RowKind::Journal,
             id: old_id,
             day: None,
@@ -2656,7 +2934,7 @@ mod tests {
             source: source.clone(),
             scope_revision: revision,
             origin: "journal-delete".into(),
-        });
+        }));
 
         handle
             .set_session_universe(&source.session, "market")

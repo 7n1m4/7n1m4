@@ -21,7 +21,7 @@ rules.
   `EchoChipRepo`, validate ownership in the same transaction as an upsert, and
   publish `AppEvent::MemoryChanged` after a successful write.
 - `apps/anima/src/memory.rs`: `save_chip`, `chips_view`, `ask_delete`,
-  `delete_confirmed`, and `memory_row`. `Memory::load` reads chips as part of a
+  `confirm` for `Confirmation::Delete`, and `memory_row`. `Memory::load` reads chips as part of a
   scope snapshot; the page decodes only the display `content` and `type` keys.
 - `apps/anima/tests/memory.rs`: `echo_create_and_confirmed_delete_keep_other_chips_and_universes_intact`
   and `confirmed_deletion_of_the_only_entry_and_chip_restores_their_empty_states`.
@@ -59,7 +59,8 @@ string when present, otherwise the original payload. Do not add IPC wrappers.
    confirmation through `ask_delete`.
 2. `save_chip` builds a `StoredEchoChip` from the snapshot scope and calls
    `RuntimeHandle::upsert_echo_chip` through `mutation`.
-3. `delete_confirmed` calls `RuntimeHandle::delete_echo_chip` only after the
+3. `confirm` checks the confirmation generation. For `Confirmation::Delete`,
+   it calls `RuntimeHandle::delete_echo_chip` for `RowKind::Chip` only if the
    source and scope revision still match.
 4. Successful mutations refresh the complete snapshot; a false delete reports
    that the record was already removed. Failed writes keep the draft and expose

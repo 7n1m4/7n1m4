@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 
 use anima_core::dating_sim::MoodState;
-use anima_core::memory::{format_local_day_key, JournalKind};
+use anima_core::memory::short_term::previous_local_day_key;
+use anima_core::memory::{format_local_day_key, JournalKind, ShortTermMemoryConfig};
 use anima_core::settings::DatingSimSettings;
 use anima_llm::{ChatChunk, ChatProvider, ChatRequest, ChatStream, LlmError, ModelInfo, Role};
 use anima_runtime::memory::{MemoryCancellation, MemoryScope};
@@ -106,17 +107,23 @@ fn seed_session(
     universe: &str,
     messages: &[(i64, &str)],
 ) {
+    seed_session_with_metadata(
+        db,
+        id,
+        serde_json::json!({"characterId": character, "universeId": universe}),
+        messages,
+    );
+}
+
+fn seed_session_with_metadata(
+    db: &Database,
+    id: &str,
+    metadata: serde_json::Value,
+    messages: &[(i64, &str)],
+) {
     let sessions = SessionRepo::new(db.clone());
     sessions.create(id, id).unwrap();
-    sessions
-        .update(
-            id,
-            None,
-            Some(&serde_json::json!({
-                "characterId": character, "universeId": universe,
-            })),
-        )
-        .unwrap();
+    sessions.update(id, None, Some(&metadata)).unwrap();
     for (index, (created_at, content)) in messages.iter().enumerate() {
         MessageRepo::new(db.clone())
             .insert(&StoredMessage {
@@ -1220,8 +1227,11 @@ async fn late_summary_failure_or_cancellation_leaves_every_existing_row_unchange
     assert!(matches!(error, StoryError::GenerationFailed));
     assert!(!error.to_string().contains("private provider refusal"));
     assert_eq!(
-        h.summaries(scope("hana", "tokyo"), None).await.unwrap(),
-        [original.clone()]
+        h.summaries(scope("hana", "tokyo"), None)
+            .await
+            .unwrap()
+            .as_slice(),
+        std::slice::from_ref(&original)
     );
     let cancel = StoryCancellation::default();
     let task = tokio::spawn({
@@ -1249,25 +1259,66 @@ async fn late_summary_failure_or_cancellation_leaves_every_existing_row_unchange
     runtime.shutdown().await.unwrap();
 }
 
+fn seed_excess_summaries(db: &Database, owner: &MemoryScope) -> u32 {
+    let limit = ShortTermMemoryConfig::default().max_days;
+    db.with_connection(|c| {
+        c.execute(
+            "with recursive days(n) as (select 0 union all select n+1 from days where n < ?1)
+             insert into summaries (id,day,content,source_session_ids,token_estimate,created_at,character_id,universe_id)
+             select 'archive-' || n, date('2000-01-01', '+' || n || ' days'), 'Archive ' || n,
+                    '[]', 2, n, ?2, ?3 from days",
+            anima_store::params![limit, owner.character_id(), owner.universe_id()],
+        )?;
+        c.execute(
+            "insert into memory_embeddings (id,kind,content,vector,created_at)
+             values ('summary:archive-0','summary','Archive 0','[0.25,-0.5]',0)",
+            [],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+    limit + 1
+}
+
+fn archive_state(db: &Database) -> (u32, bool) {
+    db.with_connection(|c| {
+        Ok(c.query_row(
+            "select count(*), exists(select 1 from memory_embeddings where id = 'summary:archive-0')
+             from summaries where id like 'archive-%'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?)
+    })
+    .unwrap()
+}
+
+fn assert_memory_changes(events: &mut tokio::sync::broadcast::Receiver<AppEvent>, expected: usize) {
+    let mut count = 0;
+    loop {
+        match events.try_recv() {
+            Ok(AppEvent::MemoryChanged) => count += 1,
+            // The earlier provider selection is relayed asynchronously.
+            Ok(AppEvent::Core(anima_core::CoreEvent::SettingsChanged { .. })) => {}
+            Err(tokio::sync::broadcast::error::TryRecvError::Empty) => break,
+            other => panic!("unexpected summary notification: {other:?}"),
+        }
+    }
+    assert_eq!(count, expected);
+}
+
 #[tokio::test]
-async fn yesterday_rebuild_is_idempotent_and_unavailable_provider_never_prunes() {
+async fn daily_no_activity_keeps_excess_history_and_embeddings_but_all_still_prunes() {
     let tmp = tempfile::tempdir().unwrap();
     let paths = ProfilePaths::preview(tmp.path()).unwrap();
     let (runtime, mut calls) = open(paths.clone());
     let h = runtime.handle();
     let db = Database::open(&paths.data.join("airi.sqlite")).unwrap();
-    let yesterday = now_ms() - 86_400_000;
-    seed_session(
-        &db,
-        "hana",
-        "hana",
-        "tokyo",
-        &[(yesterday, "Yesterday at the observatory")],
-    );
+    let owner = MemoryScope::default();
+    let archived = seed_excess_summaries(&db, &owner);
     assert!(matches!(
         h.rebuild_summaries(
-            scope("hana", "tokyo"),
-            SummaryRange::Yesterday,
+            owner.clone(),
+            SummaryRange::All,
             StoryCancellation::default()
         )
         .await,
@@ -1276,36 +1327,260 @@ async fn yesterday_rebuild_is_idempotent_and_unavailable_provider_never_prunes()
     h.select_provider("controlled", "summary-model")
         .await
         .unwrap();
+    let mut events = h.subscribe();
+    for range in [SummaryRange::Today, SummaryRange::Yesterday] {
+        let result = h
+            .rebuild_summaries(owner.clone(), range, StoryCancellation::default())
+            .await
+            .unwrap();
+        assert_eq!((result.created, result.updated, result.pruned), (0, 0, 0));
+        assert_eq!(archive_state(&db), (archived, true));
+        assert_memory_changes(&mut events, 0);
+    }
+    let result = h
+        .rebuild_summaries(owner, SummaryRange::All, StoryCancellation::default())
+        .await
+        .unwrap();
+    assert_eq!((result.created, result.updated, result.pruned), (0, 0, 1));
+    assert_eq!(archive_state(&db), (archived - 1, false));
+    assert_memory_changes(&mut events, 1);
+    assert!(calls.try_recv().is_err());
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn legacy_today_excludes_malformed_and_owned_sessions_and_retains_only_its_days() {
+    let tmp = tempfile::tempdir().unwrap();
+    let paths = ProfilePaths::preview(tmp.path()).unwrap();
+    let (runtime, mut calls) = open(paths.clone());
+    let h = runtime.handle();
+    h.select_provider("controlled", "summary-model")
+        .await
+        .unwrap();
+    let db = Database::open(&paths.data.join("airi.sqlite")).unwrap();
+    let archived = seed_excess_summaries(&db, &MemoryScope::default());
+    let today = now_ms();
+    seed_session_with_metadata(
+        &db,
+        "legacy",
+        serde_json::json!({"topic":"travel"}),
+        &[(today, "Shared itinerary")],
+    );
+    for (id, metadata) in [
+        ("root", serde_json::json!(["hana"])),
+        ("missing-object", serde_json::Value::Null),
+        ("array", serde_json::json!({"characterId":["hana"]})),
+        ("number", serde_json::json!({"universeId":42})),
+        ("null", serde_json::json!({"characterId":null})),
+        ("blank", serde_json::json!({"universeId":"  "})),
+        ("character", serde_json::json!({"characterId":"hana"})),
+        ("universe", serde_json::json!({"universeId":"tokyo"})),
+    ] {
+        seed_session_with_metadata(&db, id, metadata, &[(today, "Private itinerary")]);
+    }
+    let foreign = StoredSummary {
+        id: "foreign".into(),
+        day: "1999-12-31".into(),
+        content: "Another universe".into(),
+        source_session_ids: vec![],
+        token_estimate: 3,
+        created_at: 1,
+        character_id: None,
+        universe_id: Some("tokyo".into()),
+    };
+    let summaries = SummaryRepo::new(db.clone());
+    summaries.insert(&foreign).unwrap();
     let task = tokio::spawn({
         let h = h.clone();
         async move {
             h.rebuild_summaries(
-                scope("hana", "tokyo"),
-                SummaryRange::Yesterday,
+                MemoryScope::default(),
+                SummaryRange::Today,
                 StoryCancellation::default(),
             )
             .await
         }
     });
+    let completion = next(&mut calls).await;
+    let messages = &completion.request.messages;
+    assert!(messages
+        .iter()
+        .any(|m| m.content.contains("Shared itinerary")));
+    assert!(!messages
+        .iter()
+        .any(|m| m.content.contains("Private itinerary")));
+    finish(completion, "Shared travel plans");
+    let result = task.await.unwrap().unwrap();
+    assert_eq!((result.created, result.updated, result.pruned), (1, 0, 2));
+    let saved = summaries.list_by_day(&format_local_day_key(today)).unwrap();
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].content, "Shared travel plans");
+    assert_eq!(saved[0].source_session_ids, ["legacy"]);
+    assert!(saved[0].character_id.is_none() && saved[0].universe_id.is_none());
+    assert_eq!(archive_state(&db), (archived - 2, false));
+    assert_eq!(summaries.list_by_day(&foreign.day).unwrap(), [foreign]);
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn ignored_summary_insert_rolls_back_previous_day_and_preserves_retention() {
+    check_ignored_summary_write(
+        "create trigger ignore_second_summary before insert on summaries
+         when new.content = 'Second block' begin select raise(ignore); end;",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn ignored_retention_deletes_roll_back_generation_summaries_and_embeddings() {
+    check_ignored_summary_write(
+        "create trigger keep_summary before delete on summaries
+         when old.id = 'archive-0' begin select raise(ignore); end;",
+    )
+    .await;
+    check_ignored_summary_write(
+        "create trigger keep_embedding before delete on memory_embeddings
+         when old.id = 'summary:archive-0' begin select raise(ignore); end;",
+    )
+    .await;
+}
+
+async fn check_ignored_summary_write(trigger: &str) {
+    let tmp = tempfile::tempdir().unwrap();
+    let paths = ProfilePaths::preview(tmp.path()).unwrap();
+    let (runtime, mut calls) = open(paths.clone());
+    let h = runtime.handle();
+    h.select_provider("controlled", "summary-model")
+        .await
+        .unwrap();
+    let db = Database::open(&paths.data.join("airi.sqlite")).unwrap();
+    let owner = MemoryScope::default();
+    let archived = seed_excess_summaries(&db, &owner);
+    let first = 1_700_000_000_000;
+    seed_session_with_metadata(
+        &db,
+        "legacy",
+        serde_json::json!({}),
+        &[(first, "First"), (first + 3 * 86_400_000, "Second")],
+    );
+    db.with_connection(|c| {
+        c.execute_batch(trigger)?;
+        Ok(())
+    })
+    .unwrap();
+    let before = h.summaries(owner.clone(), None).await.unwrap();
+    let mut events = h.subscribe();
+    let task = tokio::spawn({
+        let h = h.clone();
+        let owner = owner.clone();
+        async move {
+            h.rebuild_summaries(owner, SummaryRange::All, StoryCancellation::default())
+                .await
+        }
+    });
+    finish(next(&mut calls).await, "First block");
+    finish(next(&mut calls).await, "Second block");
+    assert!(matches!(
+        task.await.unwrap(),
+        Err(StoryError::Runtime(RuntimeError::Store))
+    ));
+    assert_eq!(h.summaries(owner, None).await.unwrap(), before);
+    assert_eq!(archive_state(&db), (archived, true));
+    assert_memory_changes(&mut events, 0);
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn yesterday_rebuild_is_idempotent_and_unavailable_provider_never_prunes() {
+    check_yesterday_rebuild(
+        scope("hana", "tokyo"),
+        serde_json::json!({"characterId":"hana","universeId":"tokyo"}),
+    )
+    .await;
+    check_yesterday_rebuild(MemoryScope::default(), serde_json::json!({})).await;
+}
+
+async fn check_yesterday_rebuild(owner: MemoryScope, metadata: serde_json::Value) {
+    let tmp = tempfile::tempdir().unwrap();
+    let paths = ProfilePaths::preview(tmp.path()).unwrap();
+    let (runtime, mut calls) = open(paths.clone());
+    let h = runtime.handle();
+    let db = Database::open(&paths.data.join("airi.sqlite")).unwrap();
+    let archived = seed_excess_summaries(&db, &owner);
+    let now = now_ms();
+    let day = previous_local_day_key(now);
+    // Pick a real instant on the preceding civil date even across a DST change.
+    let yesterday = (1..=48)
+        .map(|hours| now - hours * 3_600_000)
+        .find(|&instant| format_local_day_key(instant) == day)
+        .unwrap();
+    seed_session_with_metadata(
+        &db,
+        "observatory",
+        metadata,
+        &[(yesterday, "Yesterday at the observatory")],
+    );
+    let foreign = StoredSummary {
+        id: "universe-only".into(),
+        day: day.clone(),
+        content: "Different owner".into(),
+        source_session_ids: vec![],
+        token_estimate: 2,
+        created_at: yesterday,
+        character_id: None,
+        universe_id: Some("tokyo".into()),
+    };
+    SummaryRepo::new(db.clone()).insert(&foreign).unwrap();
+    assert!(matches!(
+        h.rebuild_summaries(
+            owner.clone(),
+            SummaryRange::Yesterday,
+            StoryCancellation::default()
+        )
+        .await,
+        Err(StoryError::ProviderUnavailable)
+    ));
+    assert_eq!(archive_state(&db), (archived, true));
+    h.select_provider("controlled", "summary-model")
+        .await
+        .unwrap();
+    let mut events = h.subscribe();
+    let task = tokio::spawn({
+        let h = h.clone();
+        let owner = owner.clone();
+        async move {
+            h.rebuild_summaries(owner, SummaryRange::Yesterday, StoryCancellation::default())
+                .await
+        }
+    });
     finish(next(&mut calls).await, "Yesterday's observatory visit");
     let result = task.await.unwrap().unwrap();
-    assert_eq!((result.created, result.updated), (1, 0));
-    let original = h.summaries(scope("hana", "tokyo"), None).await.unwrap();
-    assert_eq!(original[0].day, format_local_day_key(yesterday));
+    assert_eq!((result.created, result.updated, result.pruned), (1, 0, 0));
+    assert_memory_changes(&mut events, 1);
+    assert_eq!(archive_state(&db), (archived, true));
+    let original = h.summaries(owner.clone(), None).await.unwrap();
+    assert!(original.contains(&foreign));
+    let created = original
+        .iter()
+        .find(|row| row.content == "Yesterday's observatory visit")
+        .unwrap();
+    assert_eq!(created.day, day);
+    assert_eq!(created.source_session_ids, ["observatory"]);
+    assert_eq!(created.character_id.as_deref(), owner.character_id());
+    assert_eq!(created.universe_id.as_deref(), owner.universe_id());
     let result = h
         .rebuild_summaries(
-            scope("hana", "tokyo"),
+            owner.clone(),
             SummaryRange::Yesterday,
             StoryCancellation::default(),
         )
         .await
         .unwrap();
-    assert_eq!((result.created, result.updated), (0, 0));
+    assert_eq!((result.created, result.updated, result.pruned), (0, 0, 0));
     assert!(calls.try_recv().is_err());
-    assert_eq!(
-        h.summaries(scope("hana", "tokyo"), None).await.unwrap(),
-        original
-    );
+    assert_memory_changes(&mut events, 0);
+    assert_eq!(archive_state(&db), (archived, true));
+    assert_eq!(h.summaries(owner, None).await.unwrap(), original);
     runtime.shutdown().await.unwrap();
 }
 

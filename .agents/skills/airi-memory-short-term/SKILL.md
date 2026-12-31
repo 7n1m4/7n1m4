@@ -1,14 +1,14 @@
 ---
 name: airi-memory-short-term
 description: >-
-  Trace scoped daily-summary editing in Rune Memory, explicit provider-backed
-  Story rebuilds, retention, stale commits and recent summary context in chat.
+  Trace manual summary edits, confirmed Legacy daily actions in Rune Memory,
+  Story rebuilds, local dates, retention, stale commits and chat grounding.
 ---
 
 # Short-term memory in the native app
 
-Memory edits stored summaries. Story can explicitly rebuild summaries from chat
-history. Chat can consume the resulting rows on later turns. Follow
+Memory edits stored summaries and offers daily generation in Legacy mode.
+Story rebuilds for its selected scope. Chat can use the resulting rows. Follow
 [AGENTS.md](../../../AGENTS.md); do not restore daemon verbs or a second cache.
 
 ## Source map
@@ -17,9 +17,8 @@ history. Chat can consume the resulting rows on later turns. Follow
   `upsert_summaries`, and `delete_summary`, plus `normalize_summary`,
   `require_owner`, and the `MemoryError` variants used for bounded validation.
 - `apps/anima/src/memory.rs`: `load` reads summaries into `Snapshot`; `summaries_view`
-  renders rows; `save_summary`, `valid_day`, and `delete_confirmed` are the
-  manual actions. `save_summary` explicitly says it does not run a generation
-  job.
+  renders rows; `save_summary`, `save_summary_edit` and `confirm` for `Confirmation::Delete`
+  change stored rows without invoking a provider.
 - `crates/anima-runtime/tests/memory.rs`:
   `summary_batch_is_atomic_authoritative_and_durable`,
   `summary_globals_are_visible_but_foreign_or_global_ids_cannot_be_overwritten`,
@@ -28,10 +27,9 @@ history. Chat can consume the resulting rows on later turns. Follow
 - `apps/anima/tests/memory.rs`: `summary_form_validates_calendar_days_and_saves_a_real_scoped_summary`
   covers the Rune form and exact scope.
 
-`apps/anima/src/story.rs` invokes `RuntimeHandle::rebuild_summaries` in
-`crates/anima-runtime/src/story.rs`. That path calls the provider-backed
-`summarize_day_scoped` service in `crates/anima-core/src/memory/short_term.rs`.
-The manual Memory form does not call it.
+`apps/anima/src/story.rs` and the Legacy daily actions in `apps/anima/src/memory.rs`
+call `RuntimeHandle::rebuild_summaries` in `crates/anima-runtime/src/story.rs`.
+It uses `summarize_day_scoped` in `crates/anima-core/src/memory/short_term.rs`.
 
 ## Storage contract
 
@@ -54,6 +52,27 @@ The manual Memory form does not call it.
 
 ## Generation and continuity
 
+Memory → Legacy → Summaries requires confirmation and a selected provider and
+model. `MemoryScope::default()` here admits only history with both character
+and universe unassigned. Malformed ownership is not unassigned. Generated
+rows are global and may inform other chats.
+
+Story → Daily summaries offers **Rebuild today**, **Fill yesterday if missing**
+and **Rebuild all days**. Shared rows can appear in the list, but approval
+covers only the chosen range and the character and universe from `story_scope`.
+Refresh or a changed scope invalidates the review. A press begun on a dismissed
+dialog cannot approve a replacement, even for the same range.
+
+- `SummaryRange::Today` appends a block on eligible activity. An updated day
+  in the result does not mean the old block was replaced. Retention counts
+  distinct days for that exact owner and only runs after generation.
+- `SummaryRange::Yesterday` uses `previous_local_day_key`, as does core's
+  `ensure_yesterday_scoped`. Subtract a calendar day, not 24 hours across a
+  clock change. Generate only for a missing day with eligible activity. Never
+  prune, even on creation. No new block does not prove the day already exists.
+- Neither daily action writes or publishes `MemoryChanged` on an idle day.
+  Story's `SummaryRange::All` can still apply retention independently.
+
 Rebuild stages local-day inputs for the selected owner. It checks cancellation,
 provider success, source history and previous summaries before committing new
 blocks and retention changes together. A failed provider call must not prune
@@ -68,7 +87,7 @@ both day boundaries when investigating an apparently missing summary.
   guards, and the authoritative post-write `refresh`; do not patch a local list.
 - A foreign summary is visible or overwritten: inspect both `summaries` scope
   SQL and `require_owner`; never solve this with view filtering.
-- A malformed day is accepted: inspect `valid_day` in Rune and
+- A malformed day is accepted: inspect `SummaryDraft::validated` in Rune and
   `normalize_summary` in runtime; both protect different entry points.
 - A save success message has no row: inspect the persisted result after
   `upsert_summaries`; a label alone is not evidence of a successful mutation.
@@ -79,6 +98,14 @@ Do not run checks in this lane. Use
 `cargo test --locked -p anima-runtime --test memory` for storage semantics and
 `cargo test --locked -p anima-app --features ui-test --test memory` for the Rune
 summary form. For the provider path run `cargo test --locked -p anima-app --features ui-test --test story rebuilding_uses_the_selected_story_universe_and_renders_the_saved_real_summary`.
+For Story consent, use the same `--test story` target with
+`held_confirm_cannot_rebuild_a_remounted_summary_range` and
+`refreshing_the_story_disarms_summary_consent`.
+For local clock changes, filter `anima-core --lib` to
+`previous_local_day_key_tracks_short_and_long_days`. In `anima-runtime --test story`,
+use `daily_no_activity_keeps_excess_history_and_embeddings_but_all_still_prunes`,
+`legacy_today_excludes_malformed_and_owned_sessions_and_retains_only_its_days`
+and `yesterday_rebuild_is_idempotent_and_unavailable_provider_never_prunes`.
 
 ## Related native guides
 

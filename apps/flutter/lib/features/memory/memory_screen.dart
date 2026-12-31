@@ -325,23 +325,28 @@ class _MemoryScreenState extends State<MemoryScreen> {
     }
   }
 
-  Future<void> _rebuild() async {
+  Future<void> _rebuild({bool today = false}) async {
     _beginManualBusy();
     _guardedSetState(() {
       _error = null;
       _status = null;
     });
     try {
-      final character = _characterScopeController.text.trim();
-      final universe = _universeScopeController.text.trim();
-      final rebuilt = await widget.client.stmmRebuild(
-        characterId: character.isEmpty ? null : character,
-        universeId: universe.isEmpty ? null : universe,
-      );
+      final StmmRebuildResult rebuilt;
+      if (today) {
+        rebuilt = await widget.client.stmmRebuildToday();
+      } else {
+        final character = _characterScopeController.text.trim();
+        final universe = _universeScopeController.text.trim();
+        rebuilt = await widget.client.stmmRebuild(
+          characterId: character.isEmpty ? null : character,
+          universeId: universe.isEmpty ? null : universe,
+        );
+      }
       await _load();
       _guardedSetState(
         () => _status =
-            'Short-term memory rebuilt: '
+            'Short-term memory rebuilt${today ? ' today' : ''}: '
             '${rebuilt.created} created, '
             '${rebuilt.updated} updated, '
             '${rebuilt.skipped} skipped, '
@@ -486,31 +491,6 @@ class _MemoryScreenState extends State<MemoryScreen> {
     );
   }
 
-
-  Future<void> _rebuildToday() async {
-    _beginManualBusy();
-    _guardedSetState(() {
-      _error = null;
-      _status = null;
-    });
-    try {
-      final rebuilt = await widget.client.stmmRebuildToday();
-      await _load();
-      _guardedSetState(
-        () => _status =
-            'Short-term memory rebuilt today: '
-            '${rebuilt.created} created, '
-            '${rebuilt.updated} updated, '
-            '${rebuilt.skipped} skipped, '
-            '${rebuilt.pruned} pruned',
-      );
-    } on DaemonClientException catch (e) {
-      _guardedSetState(() => _error = e.message);
-    } finally {
-      _endManualBusy();
-    }
-  }
-
   Future<void> _ensureYesterday() async {
     _beginManualBusy();
     _guardedSetState(() {
@@ -594,7 +574,7 @@ class _MemoryScreenState extends State<MemoryScreen> {
               children: <Widget>[
                 OutlinedButton(
                   key: const Key('stmm-rebuild-today'),
-                  onPressed: _busy ? null : _rebuildToday,
+                  onPressed: _busy ? null : () => _rebuild(today: true),
                   child: const Text('Rebuild today'),
                 ),
                 OutlinedButton(

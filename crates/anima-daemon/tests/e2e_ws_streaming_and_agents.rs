@@ -730,7 +730,15 @@ async fn e2e_ws_chat_streaming_act_cues_and_cancel() {
 
 #[tokio::test]
 async fn e2e_ws_llm_vision_dating_narrative_and_stmm_rebuilds() {
-    let daemon = TestDaemon::start();
+    // Run just this daemon at a fixed offset near local noon so neither DST
+    // nor midnight can move the seeded days between import and generation.
+    // POSIX TZ offsets count hours west of UTC.
+    let now_ms = now_epoch_ms();
+    let utc_hour = now_ms / 3_600_000 % 24;
+    let daemon = TestDaemon::start_with_config(common::TestDaemonConfig {
+        extra_env: vec![("TZ".into(), format!("UTC{}", utc_hour - 12))],
+        ..Default::default()
+    });
     let mock = MockOpenAiServer::start();
     let mut client = daemon.connect().await;
 
@@ -893,7 +901,6 @@ async fn e2e_ws_llm_vision_dating_narrative_and_stmm_rebuilds() {
     assert_eq!(narr["providerId"], "openai");
 
     // --- 4. `stmm.ensure_yesterday`, `stmm.rebuild_today`, `stmm.rebuild` ---
-    let now_ms = now_epoch_ms();
     let yesterday_ms = now_ms - 24 * 60 * 60 * 1000;
 
     // Seed a session for TODAY and a session for YESTERDAY via `sessions.import`.
