@@ -178,6 +178,7 @@ struct ProfileSnapshot {
     card: String,
     session: Option<StoredSession>,
     sessions: Vec<StoredSession>,
+    sessions_revision: anima_runtime::sessions::SessionsRevision,
     cards: Vec<StoredCard>,
 }
 
@@ -210,10 +211,11 @@ impl ProfileSnapshot {
             },
             h.settings::<CardsSettings>(),
             h.active_session(),
-            h.sessions(),
+            h.sessions_with_revision(),
             h.cards()
         );
         let session = session.map_err(|_| OpenError::Storage)?;
+        let (sessions, sessions_revision) = sessions.map_err(|_| OpenError::Storage)?;
         let parked_draft = if initial && session.is_some() {
             Some(h.draft("").await.map_err(|_| OpenError::Storage)?)
         } else {
@@ -225,7 +227,8 @@ impl ProfileSnapshot {
             setup: setup.map_err(|_| OpenError::Storage)?,
             card: cards.map_err(|_| OpenError::Storage)?.active_card_id,
             session,
-            sessions: sessions.map_err(|_| OpenError::Storage)?,
+            sessions,
+            sessions_revision,
             cards: library.map_err(|_| OpenError::Storage)?,
         })
     }
@@ -671,17 +674,23 @@ impl State {
     }
 
     // A transfer can briefly mount the same conversation in two windows.
-    pub(crate) fn chat_host(&self) -> Option<chat::images::Host> {
+    // Picker ownership follows the committed layout, not native presentation.
+    pub(crate) fn committed_chat_host(&self) -> Option<chat::images::Host> {
         if self.changing.is_some() || self.retiring.is_some() {
             return None;
         }
         if let Some(window) = &self.detached {
-            return (window.is_ready() && !window.is_closed() && window.failure().is_none())
+            return (!window.is_closed() && window.failure().is_none())
                 .then_some(chat::images::Host::Detached);
         }
         (!self.window_hidden()
             && (self.screen == Screen::Chat || self.mobile && self.screen == Screen::Stage))
             .then_some(chat::images::Host::Primary)
+    }
+
+    pub(crate) fn chat_host(&self) -> Option<chat::images::Host> {
+        self.committed_chat_host()
+            .filter(|_| self.detached.as_ref().is_none_or(WindowHandle::is_ready))
     }
 
     pub(crate) fn desktop_chat_presented(&self) -> bool {
@@ -1436,11 +1445,19 @@ impl State {
         }
     }
 
+    pub(crate) fn refresh_session_picker(&mut self) {
+        self.reload(Reload {
+            profile: true,
+            ..Reload::default()
+        });
+    }
+
     fn reload(&mut self, requested: Reload) {
         if !self.interactive() {
             return;
         }
         if requested.profile {
+            chat::session_row::profile_pending(self);
             self.library.messages.profile_pending();
         }
         self.refresh_again.include(requested);
@@ -1654,6 +1671,7 @@ impl State {
         } else {
             self.bind_speaker(previous_card != self.card_id);
         }
+        chat::session_row::profile_received(self, snapshot.sessions_revision);
         library::search::profile_received(self);
         if refresh_stage || (!initial && self.card_id != previous_card) {
             stage::refresh(self);
@@ -1691,6 +1709,7 @@ impl State {
         let changed = self.chat_card_id != card;
         if changed {
             self.chat_card_id = card.to_owned();
+            chat::session_row::retire(self);
             self.chat.clear_suggestions();
         }
         self.chat_name = self.name(&self.chat_card_id);
@@ -1828,6 +1847,7 @@ impl State {
             return;
         }
         chat::invalidate_filler(self);
+        chat::session_row::retire(self);
         self.activation = self.activation.wrapping_add(1);
         let generation = self.activation;
         self.selecting_chat = true;
@@ -1872,6 +1892,10 @@ impl State {
 
     fn show(&mut self, target: Screen) {
         chat::invalidate_filler(self);
+        // The primary route can change while the same detached picker stays open.
+        if !chat::session_row::detached_editor(self) {
+            chat::session_row::retire(self);
+        }
         if self.screen != target {
             self.leave();
         }
@@ -2034,10 +2058,34 @@ impl State {
         let spec = SharedWindowSpec::new("conversation", "Conversation", size, chat_window)
             .min_size(if legacy { (760., 480.) } else { (440., 360.) })
             .poll(|s, _, tx| {
-                chat::poll(s) | (s.primary_closed && s.interactive() && s.poll_color(tx))
+                chat::poll(s)
+                    | chat::session_row::focus_detached(s, tx)
+                    | (s.primary_closed && s.interactive() && s.poll_color(tx))
             })
-            .on_key(|s, event, tx| s.screen == Screen::Chat && key(s, event, tx))
+            .on_key(|s, event, tx| {
+                if s.screen == Screen::Chat {
+                    key(s, event, tx)
+                } else {
+                    s.interactive()
+                        && matches!(event.key, Key::Escape | Key::BrowserBack)
+                        && chat::session_row::back(s, tx)
+                }
+            })
             .on_ready(move |_| app.wake())
+            .on_close_request(|s, _| {
+                // Keep the last host alive until an admitted title has a
+                // receipt. Its on_close hook would be too late to recover it.
+                if s.primary_closed
+                    && s.detached.is_some()
+                    && (chat::session_row::submitted(s)
+                        || matches!(s.phase, Phase::Draining | Phase::Closing))
+                {
+                    s.quit();
+                    rune::CloseResponse::Defer
+                } else {
+                    rune::CloseResponse::Close
+                }
+            })
             .on_close(|s, _| {
                 // Rune calls this before the handle is marked closed. Wait for
                 // programmatic close acknowledgement before reusing the key.
@@ -2050,6 +2098,8 @@ impl State {
                         s.quit();
                     } else if s.screen == Screen::Chat {
                         s.navigate(Screen::Stage);
+                    } else {
+                        chat::session_row::retire(s);
                     }
                 } else if let Some(change) = &mut s.changing
                     && let Some(window) = change.opening.take()
@@ -2086,6 +2136,7 @@ impl State {
     }
 
     fn detached_failed(&mut self) {
+        chat::session_row::retire(self);
         self.window.placement = ChatWindowPlacement::Attached;
         if std::mem::take(&mut self.primary_closed) {
             self.cancel_pending_speech();
@@ -2127,6 +2178,7 @@ impl State {
             target.mode = ChatWindowMode::Floating;
         }
         chat::invalidate_filler(self);
+        chat::session_row::retire(self);
         self.changing = Some(WindowChange {
             target,
             deadline: Instant::now() + Duration::from_secs(10),
@@ -2374,6 +2426,7 @@ impl State {
         if self.interactive() && self.recover_failed_editor() {
             return false;
         }
+        chat::session_row::prepare_shutdown(self);
         self.leave();
         stage::pause(self, true);
         if self
@@ -2398,6 +2451,7 @@ impl State {
         // an external document after their originating editor has closed.
         if chat::pending_saves(self)
             || chat::character_flags::committing(self)
+            || chat::session_row::committing(self)
             || self.activating_session()
             || onboarding::committing(self)
             || self.data.committing()
@@ -2420,9 +2474,11 @@ impl State {
             self.app.show();
             return;
         }
-        // Present one-shot preference interruptions before submissions that
-        // stay recoverable until the user explicitly retries or discards them.
-        if let Some(target) = settings::failed_preference(self, self.draining_preferences) {
+        // Changing pages would discard an inline rename. Other interrupted
+        // preferences can still be presented on the next Quit.
+        if !chat::session_row::failed(self)
+            && let Some(target) = settings::failed_preference(self, self.draining_preferences)
+        {
             self.keep_editing();
             settings::recover_preference(self, target);
             self.navigate(target);
@@ -2430,10 +2486,10 @@ impl State {
             self.app.show();
             return;
         }
-        self.draining_preferences = Default::default();
         if self.recover_failed_editor() {
             return;
         }
+        self.draining_preferences = Default::default();
         let mut drafts = chat::unsaved(self);
         if let Some(current) = chat::persist(self) {
             drafts.push(current);
@@ -2471,6 +2527,22 @@ impl State {
     // outlive a successful retry or an explicit cancellation. Only retire the
     // task epoch after all accepted writes have delivered their callbacks.
     fn recover_failed_editor(&mut self) -> bool {
+        if chat::session_row::failed(self) {
+            if self.phase == Phase::Draining {
+                self.keep_editing();
+            }
+            if self.primary_closed {
+                stage::pause(self, true);
+            } else {
+                self.app.show();
+            }
+            return true;
+        }
+        if chat::session_row::submitted(self) {
+            // Wait for the active submission before navigating to another
+            // rejected editor. Draining has already waited for every receipt.
+            return false;
+        }
         let page = settings::failed_editor(self);
         let target = if page.is_some() {
             Screen::Settings
@@ -2799,6 +2871,9 @@ pub(crate) fn back(s: &mut State, tx: &mut Tx) -> bool {
     if s.phase != Phase::Ready {
         return false;
     }
+    if chat::session_row::back(s, tx) {
+        return true;
+    }
     if s.screen == Screen::Integrations && integrations::back(s, tx) {
         return true;
     }
@@ -2821,6 +2896,14 @@ pub(crate) fn back(s: &mut State, tx: &mut Tx) -> bool {
     }
     if s.stack.is_empty() && matches!(s.screen, Screen::Stage | Screen::Onboarding) {
         return false;
+    }
+    // Local menus and fields got first refusal. Falling through from the
+    // primary stage to navigate(Stage) would close the other window's editor.
+    if s.screen == Screen::Chat
+        && tx.window_key() != Some("conversation")
+        && chat::session_row::detached_editor(s)
+    {
+        return true;
     }
     s.back();
     true

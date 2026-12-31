@@ -2776,16 +2776,9 @@ impl ChatService {
             return Ok(false);
         }
 
-        // Re-check before writing so a concurrent rename (e.g. user edited
-        // the title while the model call was in flight) is never clobbered.
-        let current = self
-            .sessions
-            .get(session_id)?
-            .with_context(|| format!("session vanished during auto-title: {session_id}"))?;
-        if !is_default_title(&current.title) {
-            return Ok(false);
-        }
-        self.sessions.update(session_id, Some(&title), None)
+        // Even a different spelling of the placeholder may be a manual rename.
+        self.sessions
+            .update_title_if_unchanged(session_id, &session.title, &title)
     }
 
     /// Bounded one-shot completion (`llm.complete`): caller messages over the
@@ -6658,6 +6651,71 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(stored.title, "Mock Title Here");
+    }
+
+    #[tokio::test]
+    async fn auto_title_preserves_manual_rename_during_completion() {
+        struct RenameDuringCompletion(SessionRepo);
+
+        #[async_trait]
+        impl ChatProvider for RenameDuringCompletion {
+            fn id(&self) -> &str {
+                "mock"
+            }
+
+            async fn models(&self) -> Result<Vec<ModelInfo>, anima_llm::LlmError> {
+                Ok(vec![])
+            }
+
+            async fn stream(
+                &self,
+                request: ChatRequest,
+            ) -> Result<ChatStream, anima_llm::LlmError> {
+                // This still qualifies as a placeholder, but it is not the one
+                // the title request was based on.
+                assert!(self.0.update("chat", Some("NEW CHAT"), None).unwrap());
+                MockChatClient::scripted(&["Generated title"])
+                    .stream(request)
+                    .await
+            }
+        }
+
+        let (_dir, db) = test_db();
+        let service = ChatService::new(db.clone());
+        service
+            .messages
+            .insert_with_session(
+                "New chat",
+                &StoredMessage {
+                    id: "reply".into(),
+                    session_id: "chat".into(),
+                    role: "assistant".into(),
+                    content: "Hello!".into(),
+                    created_at: 1,
+                    metadata: serde_json::json!({}),
+                },
+            )
+            .unwrap();
+        service.register_client(
+            "mock",
+            Arc::new(RenameDuringCompletion(SessionRepo::new(db))),
+        );
+
+        let renamed = service
+            .maybe_auto_title(
+                "chat",
+                "mock",
+                ProviderConfig::default(),
+                "mock-model",
+                None,
+            )
+            .await
+            .unwrap();
+        assert!(!renamed);
+        assert_eq!(
+            service.sessions.get("chat").unwrap().unwrap().title,
+            "NEW CHAT"
+        );
     }
 
     #[tokio::test]

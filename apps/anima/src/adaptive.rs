@@ -65,6 +65,7 @@ impl Default for Mobile {
 }
 
 fn activate(s: &mut State, overlay: Overlay, return_to: ReturnTo) {
+    chat::session_row::retire(s);
     if s.adaptive.overlay.is_none() {
         s.adaptive.return_to = return_to;
     }
@@ -112,9 +113,11 @@ pub(crate) fn background_open(s: &State) -> bool {
 
 /// The shell's fallback Back must stop after closing this surface.
 pub(crate) fn back(s: &mut State) -> bool {
-    if s.adaptive.overlay.take().is_none() {
+    // Stage leave during Quit is not an explicit dismissal of Contacts.
+    if chat::session_row::draining(s) || s.adaptive.overlay.take().is_none() {
         return false;
     }
+    chat::session_row::retire(s);
     s.stage.close_panel();
     let paused = s.window_hidden() || !matches!(s.screen, Screen::Stage | Screen::Chat);
     stage::pause(s, paused);
@@ -169,9 +172,15 @@ fn page_back(s: &mut State, tx: &mut Tx) -> bool {
     }
 }
 
+fn escape(s: &mut State, tx: &mut Tx) {
+    if !chat::session_row::back(s, tx) {
+        dismiss(s, tx);
+    }
+}
+
 fn modal_back(s: &mut State, event: BackGestureEvent, tx: &mut Tx) -> bool {
     if matches!(event, BackGestureEvent::Committed) {
-        dismiss(s, tx);
+        escape(s, tx);
     }
     true
 }
@@ -381,34 +390,7 @@ fn contacts(s: &State) -> El {
     if let Some(flags) = chat::character_flags::group(s) {
         sessions = sessions.child(flags);
     }
-    let rows = chat::session_row::Rows::new(s);
-    let mut any = resume;
-    for session in s.chat_sessions() {
-        let speaker = session
-            .metadata
-            .get("characterId")
-            .and_then(serde_json::Value::as_str)
-            .map(str::trim)
-            .filter(|id| !id.is_empty())
-            .unwrap_or(&s.card_id);
-        if speaker.is_empty() || speaker != s.chat_card_id {
-            continue;
-        }
-        any = true;
-        sessions = sessions.child(rows.button(
-            session,
-            format!("mobile-session-{}", session.id),
-            |s, tx, id| {
-                back(s);
-                s.open_session(id);
-                tx.focus("composer", false);
-            },
-        ));
-    }
-    if !any && character.is_some() {
-        sessions = sessions.child(theme::hint(t, "No conversations yet."));
-    }
-    sessions = sessions
+    sessions = chat::session_row::append(s, sessions, !resume && character.is_some())
         .child(theme::wrapping_button(
             t,
             "mobile-all-sessions",
@@ -540,8 +522,8 @@ fn overlay(s: &State, kind: Overlay, size: (f32, f32), safe: [f32; 4], bottom: f
         .label(title)
         .min_h(0.0)
         .fill(t.surface)
-        .modal_tx(true, dismiss)
-        .on_escape(dismiss)
+        .modal_tx(true, escape)
+        .on_escape(escape)
         .on_back_gesture(modal_back)
         .focus_return(s.adaptive.return_to.key());
     if kind == Overlay::Contacts {

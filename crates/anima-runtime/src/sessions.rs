@@ -59,6 +59,40 @@ impl std::fmt::Debug for CursorOrigin {
     }
 }
 
+/// Profile-local history watermark for one read of the conversation list.
+#[derive(Clone, Debug)]
+pub struct SessionsRevision {
+    origin: CursorOrigin,
+    epoch: u64,
+}
+
+/// The exact conversation and original title reviewed in a picker.
+#[derive(Clone)]
+pub struct SessionTitleTarget {
+    id: String,
+    original: ReviewedTitle,
+}
+
+#[derive(Clone)]
+struct ReviewedTitle {
+    revision: SessionsRevision,
+    title: String,
+    created_at: i64,
+    character: Option<String>,
+}
+
+impl SessionTitleTarget {
+    /// Stored identifier, including any surrounding whitespace.
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    /// Original stored title, before display fallbacks or editing.
+    pub fn title(&self) -> &str {
+        &self.original.title
+    }
+}
+
 /// Position after the last session already returned, newest first.
 #[derive(Clone, Debug)]
 pub struct SessionCursor {
@@ -115,6 +149,9 @@ pub enum SessionError {
     /// The requested session or source message does not exist in this profile.
     #[error("no such session or source message")]
     NotFound,
+    /// The conversation or title no longer matches the reviewed row.
+    #[error("The conversation changed. Review it before renaming.")]
+    Changed,
     /// A session identifier was empty.
     #[error("session identifier is required")]
     InvalidId,
@@ -153,15 +190,47 @@ impl From<anyhow::Error> for SessionError {
 impl RuntimeHandle {
     /// Read all sessions, newest first. Use [`Self::sessions_page`] for a view.
     pub async fn sessions(&self) -> Result<Vec<StoredSession>, RuntimeError> {
-        self.read(|services| {
-            services.core.db.with_connection(|connection| {
-                let mut statement = connection.prepare(
-                    "select id, title, created_at, updated_at, metadata from sessions order by updated_at desc, rowid desc",
-                )?;
-                let rows = statement.query_map([], session_row)?;
-                rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
-            }).map_err(Into::into)
-        }).await
+        self.read(read_sessions).await
+    }
+
+    /// Read picker rows and their history watermark on the same side of any
+    /// import, deletion or scrub. Keep the watermark with this list only.
+    pub async fn sessions_with_revision(
+        &self,
+    ) -> Result<(Vec<StoredSession>, SessionsRevision), RuntimeError> {
+        let origin = CursorOrigin(self.owner.clone());
+        self.write(move |services| {
+            let rows = read_sessions(services)?;
+            let revision = SessionsRevision {
+                origin,
+                epoch: services.turns.history_epoch(),
+            };
+            Ok((rows, revision))
+        })
+        .await
+    }
+
+    /// Open an edit from a row and its [`Self::sessions_with_revision`] watermark.
+    /// Never sample a new revision here: a replacement may already have committed
+    /// while the old row is still on screen.
+    pub fn session_title_target(
+        &self,
+        row: &StoredSession,
+        revision: &SessionsRevision,
+    ) -> Result<SessionTitleTarget, SessionError> {
+        valid_id(&row.id)?;
+        if !Weak::ptr_eq(&self.owner, &revision.origin.0) {
+            return Err(SessionError::Changed);
+        }
+        Ok(SessionTitleTarget {
+            id: row.id.clone(),
+            original: ReviewedTitle {
+                revision: revision.clone(),
+                title: row.title.clone(),
+                created_at: row.created_at,
+                character: session_character(row).map(str::to_owned),
+            },
+        })
     }
 
     /// Get one stored session from this profile without changing selection.
@@ -369,14 +438,52 @@ impl RuntimeHandle {
         session_id: &str,
         title: &str,
     ) -> Result<StoredSession, SessionError> {
-        let session_id = session_id.to_owned();
+        self.rename_session_inner(session_id.to_owned(), title, None)
+            .await
+    }
+
+    /// Rename only the conversation reviewed in the picker, without activating it.
+    /// A missing row returns [`SessionError::NotFound`]; a replacement, changed
+    /// recipient or competing title edit returns [`SessionError::Changed`].
+    pub async fn rename_session_if_unchanged(
+        &self,
+        target: SessionTitleTarget,
+        title: &str,
+    ) -> Result<StoredSession, SessionError> {
+        if !Weak::ptr_eq(&self.owner, &target.original.revision.origin.0) {
+            return Err(SessionError::Changed);
+        }
+        self.rename_session_inner(target.id, title, Some(target.original))
+            .await
+    }
+
+    async fn rename_session_inner(
+        &self,
+        session_id: String,
+        title: &str,
+        original: Option<ReviewedTitle>,
+    ) -> Result<StoredSession, SessionError> {
         let title = session_title(title);
         self.write(move |services| {
             valid_id(&session_id)?;
+            // Only this ID's invalidations matter. Message appends can change
+            // updated_at without invalidating the reviewed title.
+            let replaced = original.as_ref().is_some_and(|source| {
+                services.turns.history_revision(&session_id) > source.revision.epoch
+            });
             let (session, changed) = services.core.db.with_connection(|connection| {
                 let transaction = connection.unchecked_transaction()?;
                 let mut session =
                     load_session(connection, &session_id)?.ok_or(SessionError::NotFound)?;
+                if replaced
+                    || original.is_some_and(|source| {
+                        source.title != session.title
+                            || source.created_at != session.created_at
+                            || source.character.as_deref() != session_character(&session)
+                    })
+                {
+                    return Err(SessionError::Changed.into());
+                }
                 let changed = update_title(connection, &mut session, title)?;
                 transaction.commit()?;
                 Ok((session, changed))
@@ -861,6 +968,20 @@ fn message_row(row: &Row<'_>) -> rusqlite::Result<StoredMessage> {
     })
 }
 
+fn read_sessions(services: &crate::Services) -> Result<Vec<StoredSession>, RuntimeError> {
+    services.core.db.with_connection(|connection| {
+        let mut statement = connection.prepare(
+            "select id, title, created_at, updated_at, metadata from sessions order by updated_at desc, rowid desc",
+        )?;
+        let rows = statement.query_map([], session_row)?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+    }).map_err(Into::into)
+}
+
+fn session_character(session: &StoredSession) -> Option<&str> {
+    session.metadata.get("characterId").and_then(Value::as_str)
+}
+
 fn load_session(connection: &Connection, id: &str) -> anyhow::Result<Option<StoredSession>> {
     connection
         .query_row(
@@ -882,9 +1003,10 @@ fn update_title(
     }
     session.title = title;
     session.updated_at = now_ms()?.max(session.created_at).max(session.updated_at);
-    connection.execute(
+    let changed = connection.execute(
         "update sessions set title = ?2, updated_at = ?3 where id = ?1",
         anima_store::params![session.id, session.title, session.updated_at],
     )?;
+    anyhow::ensure!(changed == 1, "session title was not recorded");
     Ok(true)
 }

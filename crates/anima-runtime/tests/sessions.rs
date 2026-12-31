@@ -139,6 +139,185 @@ async fn created_sessions_preserve_scope_identity_and_renames_across_reopen() {
 }
 
 #[tokio::test]
+async fn guarded_rename_preserves_the_exact_inactive_conversation_across_reopen() {
+    let id = " thread ";
+    let item = message("m", id, "user", "Keep this", 7);
+    let (_directory, paths) = fixture(|database| {
+        let sessions = SessionRepo::new(database.clone());
+        sessions.create("thread", "Same").unwrap();
+        sessions.create(id, "Same").unwrap();
+        sessions
+            .update(id, None, Some(&json!({"characterId":"c", "extra":[1,2]})))
+            .unwrap();
+        MessageRepo::new(database.clone()).insert(&item).unwrap();
+    });
+    let runtime = Runtime::open(paths.clone()).unwrap();
+    let handle = runtime.handle();
+    let active = handle.activate_session(Some("thread")).await.unwrap();
+    handle.set_draft("thread", "Unsent".into()).await.unwrap();
+    let (rows, revision) = handle.sessions_with_revision().await.unwrap();
+    let row = rows.iter().find(|row| row.id == id).unwrap();
+    let target = handle.session_title_target(row, &revision).unwrap();
+    let other = handle.create_session("Unrelated").await.unwrap();
+    handle.delete_session(&other.id).await.unwrap();
+    let scoped = handle.set_session_universe(id, "new").await.unwrap();
+    let mut events = handle.subscribe();
+    let (left, right) = tokio::join!(
+        handle.rename_session_if_unchanged(target.clone(), "  New title  "),
+        handle.rename_session_if_unchanged(target, "New title")
+    );
+    let saved = match (left, right) {
+        (Ok(row), Err(SessionError::Changed)) | (Err(SessionError::Changed), Ok(row)) => row,
+        _ => panic!("exactly one reviewed rename should commit"),
+    };
+    assert_eq!(saved.id, id);
+    assert_eq!(saved.title, "New title");
+    assert_eq!(saved.created_at, row.created_at);
+    assert_eq!(saved.metadata, scoped.metadata);
+    assert_eq!(changed(&mut events), 1);
+    let (rows, revision) = handle.sessions_with_revision().await.unwrap();
+    let row = rows.iter().find(|row| row.id == id).unwrap();
+    let target = handle.session_title_target(row, &revision).unwrap();
+    assert_eq!(
+        handle
+            .rename_session_if_unchanged(target.clone(), " New title ")
+            .await
+            .unwrap(),
+        saved
+    );
+    assert_eq!(changed(&mut events), 0);
+    runtime.shutdown().await.unwrap();
+    drop(runtime);
+
+    let reopened = Runtime::open(paths).unwrap();
+    let handle = reopened.handle();
+    assert!(matches!(
+        handle.rename_session_if_unchanged(target, "Stale").await,
+        Err(SessionError::Changed)
+    ));
+    assert_eq!(handle.session(id).await.unwrap(), Some(saved));
+    assert_eq!(handle.history(id).await.unwrap(), [item]);
+    assert_eq!(handle.active_session().await.unwrap(), active);
+    assert_eq!(handle.draft("thread").await.unwrap(), "Unsent");
+    reopened.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn guarded_rename_rejects_deleted_and_replaced_rows_even_before_editor_open() {
+    let (_directory, paths) = fixture(|_| {});
+    let runtime = Runtime::open(paths).unwrap();
+    let handle = runtime.handle();
+    let document = |at: i64, text: &str| {
+        let header = json!({"type":"session", "session":{
+            "id":"s", "title":"Same", "created_at":1, "updated_at":at, "metadata":{}
+        }});
+        let row = json!({"type":"message", "message":message("m", "s", "user", text, 2)});
+        format!("{header}\n{row}\n").into_bytes()
+    };
+    handle
+        .import_session(document(3, "original"))
+        .await
+        .unwrap();
+    let (rows, revision) = handle.sessions_with_revision().await.unwrap();
+    let opened = handle.session_title_target(&rows[0], &revision).unwrap();
+    assert!(handle.delete_session("s").await.unwrap());
+    let mut events = handle.subscribe();
+    assert!(matches!(
+        handle
+            .rename_session_if_unchanged(opened.clone(), "Stale")
+            .await,
+        Err(SessionError::NotFound)
+    ));
+    assert!(handle.session("s").await.unwrap().is_none());
+    assert_eq!(changed(&mut events), 0);
+
+    // The old picker row is indistinguishable from the reimported header.
+    handle
+        .import_session(document(3, "replacement"))
+        .await
+        .unwrap();
+    let replacement = handle.export_session("s").await.unwrap();
+    let delayed = handle.session_title_target(&rows[0], &revision).unwrap();
+    let mut events = handle.subscribe();
+    for target in [opened, delayed] {
+        assert!(matches!(
+            handle.rename_session_if_unchanged(target, "Stale").await,
+            Err(SessionError::Changed)
+        ));
+    }
+    assert_eq!(handle.export_session("s").await.unwrap(), replacement);
+    assert_eq!(changed(&mut events), 0);
+
+    let (rows, revision) = handle.sessions_with_revision().await.unwrap();
+    let target = handle.session_title_target(&rows[0], &revision).unwrap();
+    handle
+        .import_session(document(4, "new history"))
+        .await
+        .unwrap();
+    let newer = handle.export_session("s").await.unwrap();
+    let mut events = handle.subscribe();
+    assert!(matches!(
+        handle.rename_session_if_unchanged(target, "Stale").await,
+        Err(SessionError::Changed)
+    ));
+    assert_eq!(handle.export_session("s").await.unwrap(), newer);
+    assert_eq!(changed(&mut events), 0);
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn guarded_rename_rejects_competing_titles_recipient_changes_and_ignored_writes() {
+    let (_directory, paths) = fixture(|database| {
+        SessionRepo::new(database.clone())
+            .create("s", " Morning ")
+            .unwrap();
+        MessageRepo::new(database.clone())
+            .insert(&message("m", "s", "user", "Morning", 1))
+            .unwrap();
+        database
+            .with_connection(|connection| {
+                connection.execute_batch(
+                    "create trigger ignore_title before update of title on sessions
+                     when new.title = 'Ignored' begin select raise(ignore); end;",
+                )?;
+                Ok(())
+            })
+            .unwrap();
+    });
+    let runtime = Runtime::open(paths).unwrap();
+    let handle = runtime.handle();
+    let (rows, revision) = handle.sessions_with_revision().await.unwrap();
+    let original = handle.session_title_target(&rows[0], &revision).unwrap();
+    let automatic = handle.auto_title_session("s").await.unwrap();
+    assert_eq!(automatic.title, "Morning");
+    let mut events = handle.subscribe();
+    assert!(matches!(
+        handle.rename_session_if_unchanged(original, "Stale").await,
+        Err(SessionError::Changed)
+    ));
+    assert_eq!(handle.session("s").await.unwrap(), Some(automatic));
+    assert_eq!(changed(&mut events), 0);
+
+    let (rows, revision) = handle.sessions_with_revision().await.unwrap();
+    let previous = handle.session_title_target(&rows[0], &revision).unwrap();
+    let reassigned = handle.set_session_character("s", "other").await.unwrap();
+    let mut events = handle.subscribe();
+    assert!(matches!(
+        handle.rename_session_if_unchanged(previous, "Stale").await,
+        Err(SessionError::Changed)
+    ));
+    let (rows, revision) = handle.sessions_with_revision().await.unwrap();
+    let current = handle.session_title_target(&rows[0], &revision).unwrap();
+    assert!(matches!(
+        handle.rename_session_if_unchanged(current, "Ignored").await,
+        Err(SessionError::Runtime(anima_runtime::RuntimeError::Store))
+    ));
+    assert_eq!(handle.session("s").await.unwrap(), Some(reassigned));
+    assert_eq!(changed(&mut events), 0);
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn explicit_activation_and_repeated_deletion_keep_conversations_distinct() {
     let (_directory, paths) = fixture(|_| {});
     let runtime = Runtime::open(paths).unwrap();

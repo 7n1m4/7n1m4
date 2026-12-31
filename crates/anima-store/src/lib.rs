@@ -1350,6 +1350,18 @@ impl SessionRepo {
         Ok(session)
     }
 
+    /// Change only the title if it still exactly matches `expected`.
+    /// Missing sessions, stale titles and identical replacements return `false`.
+    pub fn update_title_if_unchanged(&self, id: &str, expected: &str, title: &str) -> Result<bool> {
+        let conn = self.db.conn.lock().expect("database mutex poisoned");
+        let changed = conn.execute(
+            "update sessions set title = ?1, updated_at = max(updated_at, ?2) \
+             where id = ?3 and title = ?4 and title <> ?1",
+            params![title, now_ms(), id, expected],
+        )?;
+        Ok(changed > 0)
+    }
+
     /// Update session title and/or metadata.
     /// The read-modify-write runs inside a single IMMEDIATE transaction so a
     /// concurrent writer cannot interleave between the read and the write.
@@ -2617,6 +2629,60 @@ mod tests {
         assert_eq!(rows.len(), 5);
         let ids: Vec<&str> = rows.iter().map(|r| r.id.as_str()).collect();
         assert_eq!(ids, vec!["s11", "s10", "s9", "s8", "s7"]);
+    }
+
+    #[test]
+    fn conditional_session_title_skips_stale_and_identical_writes() {
+        let db = test_db();
+        let sessions = SessionRepo::new(db.clone());
+        db.conn
+            .lock()
+            .unwrap()
+            .execute(
+                "insert into sessions (id, title, created_at, updated_at) values ('s', 'New chat', 1, 2)",
+                [],
+            )
+            .unwrap();
+        let original = sessions.get("s").unwrap().unwrap();
+        assert!(!sessions
+            .update_title_if_unchanged("s", "New chat", "New chat")
+            .unwrap());
+        assert!(!sessions
+            .update_title_if_unchanged("s", "new chat", "Generated")
+            .unwrap());
+        assert_eq!(sessions.get("s").unwrap().unwrap(), original);
+    }
+
+    #[test]
+    fn conditional_session_title_preserves_newer_metadata_bytes_and_revision() {
+        let db = test_db();
+        let sessions = SessionRepo::new(db.clone());
+        let session = sessions.create("s", "New chat").unwrap();
+        let metadata = r#"{ "characterId": "hero", "vendor": 18446744073709551617 }"#;
+        db.conn
+            .lock()
+            .unwrap()
+            .execute(
+                "update sessions set metadata = ?1, updated_at = ?2 where id = 's'",
+                params![metadata, i64::MAX],
+            )
+            .unwrap();
+        assert!(sessions
+            .update_title_if_unchanged("s", &session.title, "Generated")
+            .unwrap());
+        let (title, updated_at, raw): (String, i64, String) = db
+            .conn
+            .lock()
+            .unwrap()
+            .query_row(
+                "select title, updated_at, metadata from sessions where id = 's'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(title, "Generated");
+        assert_eq!(updated_at, i64::MAX);
+        assert_eq!(raw, metadata);
     }
 
     #[test]

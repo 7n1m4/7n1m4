@@ -255,6 +255,10 @@ impl Turns {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
+    pub(crate) fn history_epoch(&self) -> u64 {
+        self.history().epoch
+    }
+
     pub(crate) fn history_revision(&self, id: &str) -> u64 {
         let history = self.history();
         history

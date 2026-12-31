@@ -214,6 +214,7 @@ pub(crate) struct Chat {
     style_menu: bool,
     style_visit: u64,
     flags: character_flags::Flags,
+    rename: session_row::Rename,
     reply: Option<(String, String)>,
     viewer: images::Viewer,
     deletion: Option<delete::Deletion>,
@@ -270,6 +271,7 @@ impl Default for Chat {
             style_menu: false,
             style_visit: 0,
             flags: character_flags::Flags::default(),
+            rename: session_row::Rename::default(),
             reply: None,
             viewer: images::Viewer::default(),
             deletion: None,
@@ -515,6 +517,7 @@ pub(crate) fn pending_files(s: &State) -> bool {
 }
 
 pub(crate) fn switch_session(s: &mut State, id: String) {
+    session_row::retire(s);
     if s.chat.session == id {
         s.session_id = id;
         refresh(s);
@@ -2643,22 +2646,7 @@ fn session_column(s: &State) -> El {
     if let Some(flags) = character_flags::group(s) {
         column = column.child(flags);
     }
-    let rows = session_row::Rows::new(s);
-    for session in s.chat_sessions() {
-        let character = session
-            .metadata
-            .get("characterId")
-            .and_then(serde_json::Value::as_str);
-        if character.is_some_and(|id| id != s.chat_card_id) {
-            continue;
-        }
-        column = column.child(rows.button(
-            session,
-            format!("chat-session-{}", session.id),
-            |s, _, id| s.open_session(id),
-        ));
-    }
-    column
+    session_row::append(s, column, false)
 }
 
 fn style_menu(s: &State) -> El {

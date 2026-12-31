@@ -486,60 +486,57 @@ class _CardsScreenState extends State<CardsScreen> {
     return null;
   }
 
-  String _readString(Map<String, dynamic>? card, List<String> keys) {
-    if (card == null) return '';
-    final targets = <Map<String, dynamic>>[];
+  /// Ordered card envelopes for typed-field reads: nested `data` first, then
+  /// the root card, so a nested value wins over a root alias.
+  static List<Map<String, dynamic>> _cardBodies(Map<String, dynamic>? card) {
+    if (card == null) return const <Map<String, dynamic>>[];
     final data = card['data'];
-    if (data is Map<String, dynamic>) targets.add(data);
-    targets.add(card);
-    for (final t in targets) {
+    return <Map<String, dynamic>>[if (data is Map<String, dynamic>) data, card];
+  }
+
+  /// Read one typed field across [bodies], trying [keys] in order per body.
+  /// [greeting] also accepts a scalar `greetings` or its first string entry
+  /// after the aliases, matching the greeting precedence.
+  static String _readTypedField(
+    List<Map<String, dynamic>> bodies,
+    List<String> keys, {
+    bool greeting = false,
+  }) {
+    for (final t in bodies) {
       for (final key in keys) {
         final v = t[key];
         if (v is String) return v;
       }
-    }
-    return '';
-  }
-
-  String _firstMessage(Map<String, dynamic>? card) {
-    if (card == null) return '';
-    final targets = <Map<String, dynamic>>[];
-    final data = card['data'];
-    if (data is Map<String, dynamic>) targets.add(data);
-    targets.add(card);
-    for (final t in targets) {
-      for (final key in const <String>[
-        'first_mes',
-        'firstMes',
-        'firstMessage',
-      ]) {
-        final v = t[key];
-        if (v is String) return v;
+      if (!greeting) continue;
+      final v = t['greetings'];
+      if (v is List && v.isNotEmpty && v.first is String) {
+        return v.first as String;
       }
-      for (final key in const <String>['greetings']) {
-        final v = t[key];
-        if (v is List && v.isNotEmpty && v.first is String) {
-          return v.first as String;
-        }
-        if (v is String) return v;
-      }
+      if (v is String) return v;
     }
     return '';
   }
 
   void _populateTypedFields(Map<String, dynamic>? card) {
-    _descriptionController.text = _readString(card, const <String>[
+    final bodies = _cardBodies(card);
+    _descriptionController.text = _readTypedField(bodies, const <String>[
       'description',
     ]);
-    _systemPromptController.text = _readString(card, const <String>[
+    _systemPromptController.text = _readTypedField(bodies, const <String>[
       'systemPrompt',
       'system_prompt',
     ]);
-    _personalityController.text = _readString(card, const <String>[
+    _personalityController.text = _readTypedField(bodies, const <String>[
       'personality',
     ]);
-    _scenarioController.text = _readString(card, const <String>['scenario']);
-    _greetingsController.text = _firstMessage(card);
+    _scenarioController.text = _readTypedField(bodies, const <String>[
+      'scenario',
+    ]);
+    _greetingsController.text = _readTypedField(bodies, const <String>[
+      'first_mes',
+      'firstMes',
+      'firstMessage',
+    ], greeting: true);
     final airi = _airiExtensions(card);
     final generation = airi == null ? null : airi['generation'];
     final known = generation is Map<String, dynamic>
