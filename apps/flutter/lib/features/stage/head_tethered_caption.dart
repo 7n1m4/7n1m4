@@ -167,9 +167,9 @@ class _HeadTetheredCaptionState extends State<HeadTetheredCaption> {
     return widget.caption.speakerText;
   }
 
-  String? get _activeColor {
+  Color? get _activeColor {
     for (final segment in widget.caption.segments) {
-      if (segment.isActive && segment.color.isNotEmpty) return segment.color;
+      if (segment.isActive && segment.color.isNotEmpty) return segment.accent;
     }
     return null;
   }
@@ -234,24 +234,17 @@ class _HeadTetheredCaptionState extends State<HeadTetheredCaption> {
     if (chunk.trim().isEmpty) return const SizedBox.shrink();
 
     final scheme = Theme.of(context).colorScheme;
-    final accent = _activeColor == null ? null : _parseAccent(_activeColor!);
     final bar = Container(
       constraints: const BoxConstraints(maxWidth: 300),
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-      decoration: BoxDecoration(
-        color: scheme.scrim.withValues(alpha: style.alpha * 0.85),
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(
-          color: scheme.onSurface.withValues(alpha: style.alpha * 0.12),
-        ),
-      ),
+      decoration: style.decoration(scheme),
       child: Text(
         chunk,
         textAlign: TextAlign.center,
         style: (Theme.of(context).textTheme.bodyLarge ??
                 const TextStyle())
             .copyWith(
-          color: accent ?? scheme.onPrimary,
+          color: _activeColor ?? scheme.onPrimary,
           fontWeight: FontWeight.w600,
           height: 1.35,
         ),
@@ -309,14 +302,5 @@ class _HeadTetheredCaptionState extends State<HeadTetheredCaption> {
         );
       },
     );
-  }
-
-  static Color? _parseAccent(String value) {
-    var hex = value.trim();
-    if (hex.startsWith('#')) hex = hex.substring(1);
-    if (hex.length != 6 && hex.length != 8) return null;
-    final parsed = int.tryParse(hex, radix: 16);
-    if (parsed == null) return null;
-    return Color(hex.length == 6 ? 0xFF000000 | parsed : parsed);
   }
 }

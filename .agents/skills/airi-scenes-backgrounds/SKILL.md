@@ -57,10 +57,21 @@ background. The stage never silently substitutes a tint, bundled image, or
 placeholder image for an active broken file. Model and background failures are
 separate so a usable character can be diagnosed independently.
 
-Background and model mutations share `Stage::saving` to prevent overlapping
-writes. The stage refreshes only after the typed operation succeeds. The
-library snapshot is re-read on `AppEvent::ScenesChanged`; no UI-owned JSON
-cache should be added.
+## Save for later or use now
+
+- **Save** calls `add_scene` only. `AppEvent::ScenesChanged` refreshes the
+  list. Check that the backdrop, global selection and card overrides stay
+  unchanged. An image entry references the original file, not a copy. The
+  picker must supply a usable local path; bytes alone are not an image path.
+- **Use now** adds the entry, then applies it. Choosing a saved entry later
+  skips the add. In both cases trace `set_card_background` for the active
+  card or `select_scene` for the global background when no card is active.
+  A successful add alone does not establish that selection succeeded.
+- **Back during a pick:** discard a late picker result if its editor or
+  target has changed. Distinguish that from a write already accepted by the
+  runtime. Leaving the editor does not roll it back. Background and model
+  changes share `Stage::saving`; after Quit, reopen the profile and inspect
+  the saved entry and the effective selection separately.
 
 ## Historical comparison
 

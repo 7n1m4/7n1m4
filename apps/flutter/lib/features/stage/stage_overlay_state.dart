@@ -12,6 +12,8 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
+import 'package:material_ui/material_ui.dart'
+    show Border, BorderRadius, BoxDecoration, Color, ColorScheme;
 
 import '../../daemon_client/daemon_client.dart';
 import '../../speech/lip_sync_rms_data.dart';
@@ -32,12 +34,19 @@ class CaptionSegment {
 
   final String text;
 
-  /// Accent color as `#RRGGBB`; empty means "use the default on-screen
-  /// color". The stage never invents one.
   final String color;
-
   final String actorId;
   final bool isActive;
+
+  /// RGB or ARGB with an optional `#`; null keeps the caller's text color.
+  Color? get accent {
+    var hex = color.trim();
+    if (hex.startsWith('#')) hex = hex.substring(1);
+    if (hex.length != 6 && hex.length != 8) return null;
+    final parsed = int.tryParse(hex, radix: 16);
+    if (parsed == null) return null;
+    return Color(hex.length == 6 ? 0xFF000000 | parsed : parsed);
+  }
 
   CaptionSegment copyWith({bool? isActive}) => CaptionSegment(
     text: text,
@@ -307,6 +316,18 @@ class StageCaptionStyle {
 
   double get scale => fontSize.clamp(50, 200) / 100;
   double get alpha => opacity.clamp(0, 100) / 100;
+
+  /// Paint shared by the docked bar and the head-tethered plank.
+  BoxDecoration decoration(ColorScheme scheme) {
+    final barAlpha = alpha;
+    return BoxDecoration(
+      color: scheme.scrim.withValues(alpha: barAlpha * 0.85),
+      borderRadius: BorderRadius.circular(12),
+      border: Border.all(
+        color: scheme.onSurface.withValues(alpha: barAlpha * 0.12),
+      ),
+    );
+  }
 
   /// A stored `head` value is a real edge now that the head-tethered plank
   /// exists; anything unrecognized still falls back to bottom.

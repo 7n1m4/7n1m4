@@ -516,12 +516,24 @@ fn overlay(s: &State, kind: Overlay, size: (f32, f32), safe: [f32; 4], bottom: f
         Overlay::Background => ("mobile-background", "Background"),
         Overlay::Model => ("mobile-model-format", "Choose a model format"),
     };
-    let heading = row()
-        .w_full()
-        .gap(16.0)
-        .center_y()
-        .child(theme::title(t, title).min_w(0.0).grow(1.0).shrink())
-        .child(theme::tx_button(t, "mobile-overlay-close", "Close", dismiss));
+    let heading = row().w_full().gap(16.0).center_y();
+    let heading_title = theme::title(t, title).min_w(0.0);
+    let heading = if kind == Overlay::Contacts {
+        // Keep the title's natural width so Close moves to the next line before
+        // the title has to break inside a word at large text sizes.
+        heading
+            .flex_wrap()
+            .justify_between()
+            .child(heading_title.max_w_full().wrap_anywhere())
+    } else {
+        heading.child(heading_title.grow(1.0).shrink())
+    }
+    .child(theme::tx_button(
+        t,
+        "mobile-overlay-close",
+        "Close",
+        dismiss,
+    ));
     let mut panel = col()
         .key(key)
         .role("dialog")
@@ -568,6 +580,12 @@ fn overlay(s: &State, kind: Overlay, size: (f32, f32), safe: [f32; 4], bottom: f
             Overlay::Background => stage::scene_controls(s),
             Overlay::Contacts => unreachable!(),
         };
+        // Keep Remove separated from Close even after the inner padding scrolls away.
+        let header_gap = if kind == Overlay::Background {
+            8.0
+        } else {
+            0.0
+        };
         panel = panel
             .pin(
                 Some(safe[3] + (width - panel_width) * 0.5),
@@ -587,7 +605,8 @@ fn overlay(s: &State, kind: Overlay, size: (f32, f32), safe: [f32; 4], bottom: f
                     .key("mobile-drawer-body")
                     .grow(1.0)
                     .min_h(0.0)
-                    .pt(16.0)
+                    .mt(header_gap)
+                    .pt(16.0 - header_gap)
                     .scroll(ScrollSpec::default())
                     .child(content),
             );

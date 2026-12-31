@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MIT
 #![cfg(feature = "ui-test")]
 
+#[path = "support/capture.rs"]
+mod capture;
+
 use anima_core::settings::{
     CaptionsSettings, ControlStripButton, ControlStripSettings, StageWindowSettings, ThemeSettings,
 };
@@ -630,6 +633,11 @@ fn quit_during_held_write(
     });
     held.recv_timeout(Duration::from_secs(5)).unwrap();
     confirm(&mut ui);
+    let ownership = std::fs::File::options()
+        .read(true)
+        .write(true)
+        .open(paths.data.join("anima.lock"))
+        .unwrap();
     ui.request_quit(rune::QuitReason::User);
     ui.frame(0.0);
     assert!(
@@ -641,8 +649,16 @@ fn quit_during_held_write(
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         ui.frame(1.0 / 60.0);
-        if let Ok(profile) = anima_runtime::Runtime::open(paths.clone()) {
-            return profile;
+        assert!(ui.find("retry-close").is_none(), "profile shutdown failed");
+        if ui.state.runtime_handle().is_none() {
+            match ownership.try_lock() {
+                Ok(()) => {
+                    drop(ownership);
+                    return anima_runtime::Runtime::open(paths.clone()).unwrap();
+                }
+                Err(std::fs::TryLockError::WouldBlock) => {}
+                Err(std::fs::TryLockError::Error(error)) => panic!("profile lock failed: {error}"),
+            }
         }
         assert!(
             Instant::now() < deadline,
@@ -650,6 +666,595 @@ fn quit_during_held_write(
         );
         std::thread::yield_now();
     }
+}
+
+const SCENE_CAPTURE: &str = "ANIMA_STAGE_SCENE_CAPTURE";
+
+fn reveal_scene_action(ui: &mut Runtime<anima_app::State>, key: &str) {
+    ui.update(|_, tx| tx.scroll_into_view(key));
+    ui.settle_all();
+    ui.frame(0.0);
+    let action = ui
+        .elements()
+        .into_iter()
+        .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+        .unwrap_or_else(|| panic!("missing {key}"));
+    let [left, top, width, height] = action.visible;
+    let (x, y) = ui.find(key).unwrap();
+    assert!(
+        width > 0.
+            && height > 0.
+            && x >= left
+            && x <= left + width
+            && y >= top
+            && y <= top + height,
+        "{key} is outside the editor: {x},{y} in {:?}",
+        action.visible
+    );
+}
+
+fn enter_colour(ui: &mut Runtime<anima_app::State>, value: &str) {
+    use rune::{Key, KeyEvent, Mods};
+    reveal_scene_action(ui, "stage-tint");
+    ui.update(|_, tx| tx.focus("stage-tint", true));
+    ui.frame(0.0);
+    ui.key(KeyEvent {
+        key: Key::Command('a'),
+        mods: Mods {
+            ctrl: true,
+            cmd: true,
+            ..Default::default()
+        },
+    });
+    ui.key(KeyEvent::from(Key::Backspace));
+    ui.key(KeyEvent::from(Key::Text(value.to_owned())));
+    ui.frame(0.0);
+}
+
+fn saved_row(ui: &mut Runtime<anima_app::State>, label: &str) -> String {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        ui.frame(1. / 60.);
+        if let Some(row) = ui.elements().into_iter().find(|e| {
+            !e.exiting
+                && !e.disabled
+                && e.label.as_deref() == Some(label)
+                && e.key
+                    .as_deref()
+                    .is_some_and(|k| k.starts_with("stage-scene-"))
+        }) {
+            let key = row.key.unwrap().to_string();
+            reveal_scene_action(ui, &key);
+            return key;
+        }
+        assert!(Instant::now() < deadline, "missing saved scene: {label}");
+        std::thread::yield_now();
+    }
+}
+
+fn scene_element<'a>(elements: &'a [rune::ElementInfo], key: &str) -> &'a rune::ElementInfo {
+    elements
+        .iter()
+        .find(|e| !e.exiting && !e.flying && e.key.as_deref() == Some(key))
+        .unwrap_or_else(|| panic!("missing {key}"))
+}
+
+fn assert_scene_row(ui: &mut Runtime<anima_app::State>, key: &str, name: &str, selected: bool) {
+    reveal_scene_action(ui, key);
+    let elements = ui.elements();
+    let choose = scene_element(&elements, key);
+    let id = key.strip_prefix("stage-scene-").unwrap();
+    let remove = scene_element(&elements, &format!("stage-remove-scene-{id}"));
+    for (button, label) in [(choose, name), (remove, "Remove")] {
+        assert_eq!(button.accessible_name.as_deref(), Some(label));
+        let [x, y, w, h] = button.visible;
+        assert!(
+            w >= 47.5 && h >= 47.5 && !button.disabled,
+            "{key}: {label} is not usable"
+        );
+        let text = elements
+            .iter()
+            .find(|e| {
+                !e.exiting
+                    && !e.flying
+                    && e.path.starts_with(&button.path)
+                    && e.text.as_deref() == Some(label)
+            })
+            .unwrap_or_else(|| panic!("missing rendered label for {label}"));
+        let [tw, th] = text.text_size.unwrap();
+        let [tx, ty, _, _] = text.rect;
+        assert!(
+            !text.text_cut
+                && tw <= text.visible[2] + 1.
+                && th <= text.visible[3] + 1.
+                && tx >= x - 0.5
+                && ty >= y - 0.5
+                && tx + tw <= x + w + 1.
+                && ty + th <= y + h + 1.,
+            "{label}: text {:?} ({tw} × {th}) outside {:?}",
+            text.visible,
+            button.visible,
+        );
+    }
+    let right = choose.rect[0] + choose.rect[2];
+    assert!(right <= remove.rect[0], "Remove overlaps {name}");
+    let row = choose.path.rsplit_once('/').unwrap().0;
+    let marker = elements.iter().find(|e| {
+        !e.exiting
+            && !e.flying
+            && e.path.rsplit_once('/').is_some_and(|(p, _)| p == row)
+            && e.text.as_deref() == Some("Selected")
+    });
+    assert_eq!(marker.is_some(), selected, "wrong selection for {name}");
+    if let Some(marker) = marker {
+        let [w, h] = marker.text_size.unwrap();
+        assert!(
+            !marker.text_cut
+                && w <= marker.visible[2] + 1.
+                && h <= marker.visible[3] + 1.
+                && right <= marker.rect[0]
+                && marker.rect[0] + w <= remove.rect[0],
+            "Selected overlaps the actions for {name}",
+        );
+    }
+}
+
+#[test]
+fn scene_names_and_actions_fit_beside_selection_on_narrow_and_desktop_stages() {
+    let directory = tempfile::tempdir().unwrap();
+    let filename = "MidnightAtTheObservatoryUnderTheNorthernLightsAndTheMilkyWay.png";
+    let image = directory.path().join(filename);
+    image::RgbaImage::from_pixel(2, 2, image::Rgba([7, 28, 46, 255]))
+        .save(&image)
+        .unwrap();
+    let workers = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    for (scene, size, prefix) in [
+        ("phone", (320., 844.), "phone-320"),
+        ("phone", (390., 844.), "phone"),
+        ("stage", (480., 720.), "desktop"),
+    ] {
+        let root = directory.path().join(prefix);
+        let paths = anima_runtime::ProfilePaths::preview(&root).unwrap();
+        let profile = anima_runtime::Runtime::open(paths).unwrap();
+        let h = profile.handle();
+        workers.block_on(async {
+            h.skip_onboarding().await.unwrap();
+            h.select_scene(None, Some("builtin:cozy-tea-corner".into()))
+                .await
+                .unwrap();
+        });
+        let mut ui = anima_app::test_app_with_runtime(scene, size, profile)
+            .headless_runtime_with_on_ready(size, Env::new(true, 1.));
+        let cozy = "Cozy tea corner in pastel hues";
+        wait_for_action(&mut ui, "stage-background-image", cozy);
+        let panel = if scene == "phone" {
+            ui.click("mobile-menu");
+            ui.click("mobile-menu-background");
+            "mobile-background"
+        } else {
+            ui.click("stage-more");
+            ui.click("stage-backgrounds");
+            "stage-background-panel"
+        };
+        assert_scene_row(&mut ui, "stage-scene-builtin:cozy-tea-corner", cozy, true);
+        assert_scene_row(
+            &mut ui,
+            "stage-scene-builtin:cute-streaming-room",
+            "Cute streaming room with pastel decor",
+            false,
+        );
+        capture::save(&mut ui, SCENE_CAPTURE, panel, &format!("{prefix}-library"));
+        reveal_scene_action(&mut ui, "stage-save-image");
+        ui.click("stage-save-image");
+        ui.resolve_file_dialog(Some(image.clone())).unwrap();
+        let row = saved_row(&mut ui, filename);
+        assert_scene_row(&mut ui, &row, filename, false);
+        ui.click(&row);
+        // The phone sheet hides the backdrop from the accessibility tree.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            ui.frame(1. / 60.);
+            if ui.elements().iter().any(|e| {
+                !e.exiting
+                    && e.key.as_deref() == Some("stage-background-image")
+                    && e.label.as_deref() == Some(filename)
+            }) {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "{prefix} did not apply {filename}"
+            );
+            std::thread::yield_now();
+        }
+        wait_for_action(&mut ui, &row, filename);
+        assert_scene_row(&mut ui, &row, filename, true);
+        capture::save(
+            &mut ui,
+            SCENE_CAPTURE,
+            panel,
+            &format!("{prefix}-long-name"),
+        );
+        reveal_scene_action(&mut ui, "stage-clear-background");
+        let elements = ui.elements();
+        let field = scene_element(&elements, "stage-tint-field");
+        let format = elements
+            .iter()
+            .find(|e| {
+                !e.exiting
+                    && !e.flying
+                    && e.path.starts_with(&field.path)
+                    && e.text
+                        .as_deref()
+                        .is_some_and(|text| text.contains("#RRGGBB") && text.contains("#AARRGGBB"))
+            })
+            .expect("both colour formats must be displayed");
+        let [width, height] = format.text_size.unwrap();
+        let [x, y, _, _] = format.rect;
+        let [left, top, w, h] = field.visible;
+        assert!(
+            !format.text_cut
+                && width <= format.visible[2] + 1.
+                && height <= format.visible[3] + 1.
+                && x >= left - 0.5
+                && y >= top - 0.5
+                && x + width <= left + w + 1.
+                && y + height <= top + h + 1.,
+            "{prefix}: colour formats {width} × {height} clipped in {:?}",
+            field.visible
+        );
+        if scene == "phone" {
+            let close = scene_element(&elements, "mobile-overlay-close");
+            let body = scene_element(&elements, "mobile-drawer-body");
+            let first = scene_element(&elements, "stage-remove-scene-builtin:cozy-tea-corner");
+            assert!(first.rect[1] < body.rect[1], "the library did not scroll");
+            assert!(
+                body.rect[1] >= close.rect[1] + close.rect[3] + 8. - 0.5,
+                "scrolled actions touch Close: {:?} vs {:?}",
+                body.rect,
+                close.rect
+            );
+            capture::save(&mut ui, SCENE_CAPTURE, panel, &format!("{prefix}-scrolled"));
+        }
+    }
+}
+
+#[test]
+fn save_backgrounds_for_later_preserves_card_and_global_choices_after_reopen() {
+    use anima_core::settings::CardsSettings;
+    use anima_runtime::{ProfilePaths, Runtime as Profile};
+
+    let workers = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let paths = ProfilePaths::preview(directory.path()).unwrap();
+    let profile = Profile::open(paths.clone()).unwrap();
+    let image = directory.path().canonicalize().unwrap().join("later.png");
+    image::RgbaImage::from_pixel(2, 2, image::Rgba([36, 88, 124, 255]))
+        .save(&image)
+        .unwrap();
+    let h = profile.handle();
+    let selected = "builtin:cozy-tea-corner";
+    let (card, global, original) = workers.block_on(async {
+        h.skip_onboarding().await.unwrap();
+        let global = h.add_scene(Some("#375942".into()), None).await.unwrap();
+        h.select_scene(None, Some(global.id.clone())).await.unwrap();
+        let card = h
+            .create_card("Mira", r#"{"name":"Mira"}"#.into())
+            .await
+            .unwrap()
+            .id;
+        let active = card.clone();
+        h.update::<CardsSettings>(move |cards| cards.active_card_id = active)
+            .await
+            .unwrap();
+        h.set_card_background(&card, selected).await.unwrap();
+        let original = h.export_card(&card).await.unwrap();
+        (card, global.id, original)
+    });
+    let size = (480., 720.);
+    let mut ui = anima_app::test_app_with_runtime("stage", size, profile)
+        .headless_runtime_with_on_ready(size, Env::new(true, 1.));
+    let label = "Cozy tea corner in pastel hues";
+    wait_for_action(&mut ui, "stage-background-image", label);
+    ui.settle_all();
+    capture::save(&mut ui, SCENE_CAPTURE, "stage-backdrop", "desktop-before");
+    ui.click("stage-more");
+    ui.click("stage-backgrounds");
+    enter_colour(&mut ui, "#882D487A");
+    reveal_scene_action(&mut ui, "stage-save-tint");
+    capture::save(
+        &mut ui,
+        SCENE_CAPTURE,
+        "stage-background-panel",
+        "desktop-controls",
+    );
+    ui.click("stage-save-tint");
+    let tint_row = saved_row(&mut ui, "Tint #2d487a");
+    capture::save(
+        &mut ui,
+        SCENE_CAPTURE,
+        "stage-background-panel",
+        "desktop-saved",
+    );
+    assert_eq!(workers.block_on(h.export_card(&card)).unwrap(), original);
+    assert_eq!(
+        workers
+            .block_on(h.scenes())
+            .unwrap()
+            .active_for_card(&card)
+            .unwrap()
+            .id,
+        selected
+    );
+    ui.click("stage-close-backgrounds");
+    wait_for_action(&mut ui, "stage-background-image", label);
+    ui.settle_all();
+    capture::save(&mut ui, SCENE_CAPTURE, "stage-backdrop", "desktop-after");
+    ui.click("stage-more");
+    ui.click("stage-backgrounds");
+    reveal_scene_action(&mut ui, "stage-save-image");
+    ui.click("stage-save-image");
+    drop(h);
+    let reopened = quit_during_held_write(&workers, ui, &paths, |ui| {
+        ui.resolve_file_dialog(Some(image.clone())).unwrap();
+        ui.frame(0.0);
+        assert!(
+            ui.elements()
+                .iter()
+                .any(|e| e.key.as_deref() == Some("stage-save-image") && e.disabled)
+        );
+        assert!(ui.back_gesture(BackGestureEvent::Committed));
+        ui.frame(0.0);
+        assert!(ui.find("stage-background-panel").is_none());
+    });
+    let h = reopened.handle();
+    let scenes = workers.block_on(h.scenes()).unwrap();
+    assert_eq!(scenes.active_id(), Some(global.as_str()));
+    assert!(
+        scenes
+            .entries()
+            .iter()
+            .any(|e| e.image_path.as_deref() == image.to_str())
+    );
+    assert!(scenes.entries().iter().any(|e| {
+        Some(e.id.as_str()) == tint_row.strip_prefix("stage-scene-") && e.tint == Some(0x882d_487a)
+    }));
+    let saved = workers.block_on(h.export_card(&card)).unwrap();
+    assert_eq!(saved, original);
+    let document: serde_json::Value = serde_json::from_str(&saved).unwrap();
+    for mirror in ["active_state", "modules"] {
+        assert_eq!(
+            document["extensions"]["airi"][mirror]["activeBackgroundId"],
+            selected
+        );
+    }
+    let mut ui = anima_app::test_app_with_runtime("stage", size, reopened)
+        .headless_runtime_with_on_ready(size, Env::new(true, 1.));
+    wait_for_action(&mut ui, "stage-background-image", label);
+    assert_eq!(
+        workers
+            .block_on(h.scenes())
+            .unwrap()
+            .active_for_card(&card)
+            .unwrap()
+            .id,
+        selected
+    );
+}
+
+#[test]
+fn phone_saved_background_is_not_applied_until_explicit_selection() {
+    let directory = tempfile::tempdir().unwrap();
+    let paths = anima_runtime::ProfilePaths::preview(directory.path()).unwrap();
+    let profile = anima_runtime::Runtime::open(paths).unwrap();
+    let workers = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let h = profile.handle();
+    let (card, before) = workers.block_on(async {
+        h.skip_onboarding().await.unwrap();
+        h.select_scene(None, Some("builtin:cozy-tea-corner".into()))
+            .await
+            .unwrap();
+        let card = h
+            .create_card("Mira", r#"{"name":"Mira"}"#.into())
+            .await
+            .unwrap()
+            .id;
+        let active = card.clone();
+        h.update::<anima_core::settings::CardsSettings>(move |cards| cards.active_card_id = active)
+            .await
+            .unwrap();
+        let before = h.export_card(&card).await.unwrap();
+        (card, before)
+    });
+    let image = directory.path().join("night.png");
+    image::RgbaImage::from_pixel(2, 2, image::Rgba([7, 28, 46, 255]))
+        .save(&image)
+        .unwrap();
+    let size = (390., 844.);
+    let mut ui = anima_app::test_app_with_runtime("phone", size, profile)
+        .headless_runtime_with_on_ready(size, Env::new(true, 1.));
+    let label = "Cozy tea corner in pastel hues";
+    wait_for_action(&mut ui, "stage-background-image", label);
+    ui.settle_all();
+    capture::save(&mut ui, SCENE_CAPTURE, "stage-backdrop", "phone-before");
+    ui.click("mobile-menu");
+    ui.click("mobile-menu-background");
+    reveal_scene_action(&mut ui, "stage-save-tint");
+    capture::save(
+        &mut ui,
+        SCENE_CAPTURE,
+        "mobile-background",
+        "phone-controls",
+    );
+    reveal_scene_action(&mut ui, "stage-save-image");
+    ui.click("stage-save-image");
+    ui.resolve_file_dialog(Some(image)).unwrap();
+    let row = saved_row(&mut ui, "night.png");
+    capture::save(&mut ui, SCENE_CAPTURE, "mobile-background", "phone-saved");
+    let scenes = workers.block_on(h.scenes()).unwrap();
+    assert_eq!(scenes.active_id(), Some("builtin:cozy-tea-corner"));
+    assert!(scenes.active_for_card(&card).is_none());
+    assert_eq!(workers.block_on(h.export_card(&card)).unwrap(), before);
+    assert!(ui.back_gesture(BackGestureEvent::Committed));
+    ui.frame(0.0);
+    assert!(ui.find("mobile-background").is_none() && ui.find("mobile-drawer").is_none());
+    wait_for_action(&mut ui, "stage-background-image", label);
+    ui.settle_all();
+    capture::save(&mut ui, SCENE_CAPTURE, "stage-backdrop", "phone-after");
+    ui.click("mobile-menu");
+    ui.click("mobile-menu-background");
+    reveal_scene_action(&mut ui, &row);
+    ui.click(&row);
+    wait_for_action(&mut ui, &row, "night.png");
+    assert!(ui.back_gesture(BackGestureEvent::Committed));
+    wait_for_action(&mut ui, "stage-background-image", "night.png");
+    let scenes = workers.block_on(h.scenes()).unwrap();
+    assert_eq!(scenes.active_id(), Some("builtin:cozy-tea-corner"));
+    assert_eq!(scenes.active_for_card(&card).unwrap().label, "night.png");
+}
+
+#[test]
+fn save_colour_validation_and_storage_failures_leave_choices_unchanged() {
+    let directory = tempfile::tempdir().unwrap();
+    let paths = anima_runtime::ProfilePaths::preview(directory.path()).unwrap();
+    let profile = anima_runtime::Runtime::open(paths.clone()).unwrap();
+    let workers = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let h = profile.handle();
+    workers.block_on(h.skip_onboarding()).unwrap();
+    let before = workers.block_on(h.scenes()).unwrap();
+    let size = (450., 600.);
+    let mut ui = anima_app::test_app_with_runtime("stage", size, profile)
+        .headless_runtime_with_on_ready(size, Env::new(true, 1.));
+    wait_for_element(&mut ui, "stage-choose-model");
+    ui.click("stage-more");
+    ui.click("stage-backgrounds");
+    enter_colour(&mut ui, "#zz0000");
+    reveal_scene_action(&mut ui, "stage-save-tint");
+    ui.click("stage-save-tint");
+    wait_for_element(&mut ui, "stage-scene-error");
+    assert!(ui.accessibility_json().to_string().contains("#586A73"));
+    let file = paths.support.join("scenes.json");
+    let backup = paths.support.join("saved-scenes.json");
+    std::fs::rename(&file, &backup).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    enter_colour(&mut ui, "#007766");
+    reveal_scene_action(&mut ui, "stage-save-tint");
+    ui.click("stage-save-tint");
+    wait_for_element(&mut ui, "stage-scene-error");
+    assert!(
+        ui.accessibility_json()
+            .to_string()
+            .contains("colour could not be saved")
+    );
+    let failed = workers.block_on(h.scenes()).unwrap();
+    assert_eq!(failed.entries(), before.entries());
+    assert_eq!(failed.active_id(), before.active_id());
+    std::fs::remove_dir(&file).unwrap();
+    std::fs::rename(&backup, &file).unwrap();
+    reveal_scene_action(&mut ui, "stage-save-tint");
+    ui.click("stage-save-tint");
+    saved_row(&mut ui, "Tint #007766");
+    assert!(ui.find("stage-scene-error").is_none());
+    assert_eq!(
+        workers.block_on(h.scenes()).unwrap().active_id(),
+        before.active_id()
+    );
+    enter_colour(&mut ui, "#336699");
+    reveal_scene_action(&mut ui, "stage-add-tint");
+    ui.click("stage-add-tint");
+    wait_for_element(&mut ui, "stage-background-colour");
+    assert_eq!(
+        workers
+            .block_on(h.scenes())
+            .unwrap()
+            .active_for(None)
+            .unwrap()
+            .tint,
+        Some(0xff33_6699)
+    );
+}
+
+#[test]
+fn save_image_cancel_and_late_answer_after_back_preserve_the_library() {
+    let mut ui = stage("stage");
+    let workers = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let h = ui.state.runtime_handle().unwrap();
+    let before = workers.block_on(h.scenes()).unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("late.png");
+    image::RgbaImage::from_pixel(2, 2, image::Rgba([7, 28, 46, 255]))
+        .save(&path)
+        .unwrap();
+    ui.click("stage-more");
+    ui.click("stage-backgrounds");
+    reveal_scene_action(&mut ui, "stage-save-image");
+    ui.click("stage-save-image");
+    ui.resolve_file_dialog(None).unwrap();
+    ui.frame(0.0);
+    assert!(ui.find("stage-scene-error").is_none());
+    ui.click("stage-save-image");
+    assert!(ui.back_gesture(BackGestureEvent::Committed));
+    ui.frame(0.0);
+    ui.click("stage-more");
+    ui.click("stage-backgrounds");
+    ui.resolve_file_dialog(Some(path)).unwrap();
+    ui.frame(0.0);
+    assert!(
+        ui.elements()
+            .iter()
+            .any(|e| e.key.as_deref() == Some("stage-save-image") && !e.disabled)
+    );
+    assert_eq!(
+        workers.block_on(h.scenes()).unwrap().entries(),
+        before.entries()
+    );
+    assert!(ui.find("stage-scene-error").is_none());
+}
+
+#[test]
+fn late_background_picker_after_a_newer_same_panel_action_is_ignored() {
+    let mut ui = stage("stage");
+    let workers = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let h = ui.state.runtime_handle().unwrap();
+    let before = workers.block_on(h.scenes()).unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("late.png");
+    image::RgbaImage::from_pixel(2, 2, image::Rgba([7, 28, 46, 255]))
+        .save(&path)
+        .unwrap();
+    ui.click("stage-more");
+    ui.click("stage-backgrounds");
+    enter_colour(&mut ui, "#465973");
+    reveal_scene_action(&mut ui, "stage-add-image");
+    ui.click("stage-add-image");
+    reveal_scene_action(&mut ui, "stage-save-tint");
+    ui.click("stage-save-tint");
+    saved_row(&mut ui, "Tint #465973");
+    let current = workers.block_on(h.scenes()).unwrap();
+    ui.resolve_file_dialog(Some(path)).unwrap();
+    ui.frame(0.0);
+    assert!(
+        ui.elements()
+            .iter()
+            .any(|e| e.key.as_deref() == Some("stage-add-image") && !e.disabled)
+    );
+    let after = workers.block_on(h.scenes()).unwrap();
+    assert_eq!(after.entries(), current.entries());
+    assert_eq!(after.active_id(), before.active_id());
 }
 
 #[test]

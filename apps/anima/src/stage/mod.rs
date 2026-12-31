@@ -123,6 +123,12 @@ struct Portrait {
     offset: [f32; 2],
 }
 
+#[derive(Clone, Copy)]
+enum StageMessage {
+    General(&'static str),
+    Scene(&'static str),
+}
+
 /// The one companion surface. Default never reads files or starts a renderer.
 #[derive(Default)]
 pub(crate) struct Stage {
@@ -168,7 +174,7 @@ pub(crate) struct Stage {
     panel: bool,
     tint: TextEdit,
     saving: bool,
-    message: Option<&'static str>,
+    message: Option<StageMessage>,
     mouth: MouthPose,
     spoken_sequence: Option<u64>,
     visibility_revision: u64,
@@ -294,8 +300,15 @@ impl Stage {
         }
     }
 
-    pub(crate) fn close_panel(&mut self) {
+    fn supersede_picker(&mut self) {
         self.picker_revision = self.picker_revision.wrapping_add(1);
+        if matches!(self.message, Some(StageMessage::Scene(_))) {
+            self.message = None;
+        }
+    }
+
+    pub(crate) fn close_panel(&mut self) {
+        self.supersede_picker();
         self.panel = false;
         self.picked_model = None;
     }
@@ -741,7 +754,7 @@ pub(crate) fn cue(s: &mut State, value: ActCue) {
     }
 }
 
-/// Adding a scene still needs a second write to select it, and a visibility
+/// Applying a new scene needs a second write to select it, and a visibility
 /// receipt can schedule a reversal. Keep admission open through the final receipt.
 pub(crate) fn committing(s: &State) -> bool {
     s.stage.saving || s.stage.strip_saving || s.stage.visibility_saving
@@ -772,7 +785,7 @@ fn save_visibility(s: &mut State, previous_hidden: bool) {
                     if s.mobile {
                         s.notice = Some(message.into());
                     } else {
-                        s.stage.message = Some(message);
+                        s.stage.message = Some(StageMessage::General(message));
                     }
                 }
                 _ => {}
@@ -1381,6 +1394,7 @@ fn request_model(s: &mut State, tx: &mut Tx, kind: Option<ModelKind>) {
         s.navigate(Screen::Cards);
         return;
     }
+    s.stage.supersede_picker();
     if let Some(kind) = kind
         && let Some((card, file)) = s.stage.picked_model.take()
     {
@@ -1573,49 +1587,164 @@ fn model_kinds(file: &FileHandle) -> &'static [ModelKind] {
     }
 }
 
-fn select_scene(s: &mut State, id: Option<String>) {
-    if !s.ready() || s.stage.saving {
-        return;
-    }
-    s.stage.saving = true;
-    let card = s.card_id.clone();
-    let target = card.clone();
-    s.task(
-        move |runtime| async move {
-            if target.is_empty() {
-                runtime.select_scene(None, id).await.map_err(|_| ())
-            } else {
-                runtime
-                    .set_card_background(&target, id.as_deref().unwrap_or("none"))
-                    .await
-                    .map(|_| ())
-                    .map_err(|_| ())
-            }
-        },
-        move |s, result| {
-            s.stage.saving = false;
-            match result {
-                Ok(()) => {
-                    if s.card_id == card {
-                        s.refresh();
-                    }
-                }
-                Err(()) => {
-                    s.stage.message =
-                        Some("The background selection could not be saved. Please try again.")
-                }
-            }
-        },
-    );
+#[derive(Clone, Copy)]
+enum SceneIntent {
+    LibraryOnly,
+    ApplyNow,
 }
 
-fn add_image(s: &mut State, tx: &mut Tx) {
-    if s.stage.saving || !s.ready() {
+enum SceneSource {
+    Image(PathBuf),
+    Tint(String),
+}
+
+enum SceneAction {
+    Add(SceneSource, SceneIntent),
+    Select(Option<String>),
+    Remove(String),
+}
+
+impl SceneAction {
+    async fn save(
+        self,
+        runtime: anima_runtime::RuntimeHandle,
+        card: &str,
+    ) -> Result<(), &'static str> {
+        let (id, failure) = match self {
+            Self::Remove(id) => {
+                return runtime
+                    .remove_scene(id)
+                    .await
+                    .map(|_| ())
+                    .map_err(|_| "This background could not be removed. Please try again.");
+            }
+            Self::Select(id) => (
+                id,
+                "The background selection could not be saved. Please try again.",
+            ),
+            Self::Add(source, intent) => {
+                let (tint, path, failure) = match source {
+                    SceneSource::Image(path) => (
+                        None,
+                        Some(path),
+                        "The background image could not be saved. Please try again.",
+                    ),
+                    SceneSource::Tint(tint) => (
+                        Some(tint),
+                        None,
+                        "The background colour could not be saved. Please try again.",
+                    ),
+                };
+                let scene = runtime.add_scene(tint, path).await.map_err(|_| failure)?;
+                if matches!(intent, SceneIntent::LibraryOnly) {
+                    return Ok(());
+                }
+                (
+                    Some(scene.id),
+                    "Background saved but not applied. Select it in the library to try again.",
+                )
+            }
+        };
+        if card.is_empty() {
+            runtime.select_scene(None, id).await.map_err(|_| failure)
+        } else {
+            runtime
+                .set_card_background(card, id.as_deref().unwrap_or("none"))
+                .await
+                .map(|_| ())
+                .map_err(|_| failure)
+        }
+    }
+}
+
+struct SceneRequest {
+    card: String,
+    screen: Screen,
+    revision: u64,
+}
+
+impl SceneRequest {
+    fn available(s: &State) -> bool {
+        s.interactive() && !s.stage.saving && (s.stage.panel || crate::adaptive::background_open(s))
+    }
+
+    fn begin(s: &mut State) -> Option<Self> {
+        if !Self::available(s) {
+            return None;
+        }
+        // Supersede an unanswered picker even within the same editor visit.
+        s.stage.supersede_picker();
+        Some(Self {
+            card: s.card_id.clone(),
+            screen: s.screen,
+            revision: s.stage.picker_revision,
+        })
+    }
+
+    fn current(&self, s: &State) -> bool {
+        Self::available(s)
+            && self.screen == s.screen
+            && self.card == s.card_id
+            && self.revision == s.stage.picker_revision
+    }
+
+    fn submit(self, s: &mut State, action: SceneAction) {
+        s.stage.saving = true;
+        // Library-only writes publish ScenesChanged; no profile or card reload is needed.
+        let library_only = matches!(action, SceneAction::Add(_, SceneIntent::LibraryOnly));
+        s.task_with_tx(
+            move |runtime| async move {
+                let result = action.save(runtime, &self.card).await;
+                (self, result)
+            },
+            move |s, (request, result), tx| {
+                s.stage.saving = false;
+                if !request.current(s) {
+                    return;
+                }
+                match result {
+                    Ok(()) if !library_only => s.refresh(),
+                    Ok(()) => {}
+                    Err(error) => scene_error(s, tx, error),
+                }
+            },
+        );
+    }
+}
+
+fn scene_error(s: &mut State, tx: &mut Tx, error: &'static str) {
+    s.stage.message = Some(StageMessage::Scene(error));
+    tx.scroll_into_view("stage-scene-error");
+}
+
+fn select_scene(s: &mut State, id: Option<String>) {
+    if let Some(request) = SceneRequest::begin(s) {
+        request.submit(s, SceneAction::Select(id));
+    }
+}
+
+fn add_tint(s: &mut State, tx: &mut Tx, intent: SceneIntent) {
+    let Some(request) = SceneRequest::begin(s) else {
+        return;
+    };
+    let value = s.stage.tint.text.trim();
+    let hex = value.strip_prefix('#').unwrap_or(value);
+    if !matches!(hex.len(), 6 | 8) || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        scene_error(
+            s,
+            tx,
+            "Enter a colour such as #586A73 or #FF586A73, then try again.",
+        );
         return;
     }
-    let card = s.card_id.clone();
-    let screen = s.screen;
-    let revision = s.stage.picker_revision;
+    let source = SceneSource::Tint(value.to_owned());
+    request.submit(s, SceneAction::Add(source, intent));
+}
+
+fn add_image(s: &mut State, tx: &mut Tx, intent: SceneIntent) {
+    let Some(request) = SceneRequest::begin(s) else {
+        return;
+    };
     tx.open_file(
         FileDialogOptions {
             title: "Choose a background image".to_owned(),
@@ -1623,56 +1752,20 @@ fn add_image(s: &mut State, tx: &mut Tx) {
         }
         .add_to_recent(false)
         .filter("Images", &["png", "jpg", "jpeg", "webp"]),
-        move |s: &mut State, result, _| {
-            if !s.interactive()
-                || s.screen != screen
-                || s.card_id != card
-                || s.stage.picker_revision != revision
-                || s.stage.saving
-                || !(s.stage.panel || crate::adaptive::background_open(s))
-            {
+        move |s: &mut State, result, tx| {
+            if !request.current(s) {
                 return;
             }
             match result {
                 Ok(Some(path)) => {
-                    s.stage.saving = true;
-                    let target = card.clone();
-                    s.task(
-                    move |runtime| async move {
-                        let scene = runtime.add_scene(None, Some(path)).await.map_err(|_| ())?;
-                        if target.is_empty() {
-                            runtime
-                                .select_scene(None, Some(scene.id))
-                                .await
-                                .map_err(|_| ())
-                        } else {
-                            runtime
-                                .set_card_background(&target, &scene.id)
-                                .await
-                                .map(|_| ())
-                                .map_err(|_| ())
-                        }
-                    },
-                    move |s, result| {
-                        s.stage.saving = false;
-                        if s.stage.picker_revision != revision || s.card_id != card {
-                            return;
-                        }
-                        match result {
-                            Ok(()) => s.refresh(),
-                            Err(()) => {
-                                s.stage.message = Some(
-                                    "The background image could not be saved. Please try again.",
-                                )
-                            }
-                        }
-                    },
-                );
+                    request.submit(s, SceneAction::Add(SceneSource::Image(path), intent))
                 }
                 Ok(None) => {}
-                Err(_) => {
-                    s.stage.message = Some("The file picker could not be opened. Please try again.")
-                }
+                Err(_) => scene_error(
+                    s,
+                    tx,
+                    "The file picker could not be opened. Please try again.",
+                ),
             }
         },
     );
@@ -1681,7 +1774,7 @@ fn add_image(s: &mut State, tx: &mut Tx) {
 /// Reusable phone/desktop background editor; mutations use the same runtime selection.
 pub(crate) fn scene_controls(s: &State) -> El {
     let t = &s.theme;
-    let busy = s.stage.saving;
+    let busy = !SceneRequest::available(s);
     let has_selection = s.stage.scenes.as_ref().is_some_and(|scenes| {
         if s.card_id.is_empty() {
             scenes.active_id().is_some()
@@ -1706,10 +1799,11 @@ pub(crate) fn scene_controls(s: &State) -> El {
             let id = scene.id.clone();
             let selected = s.stage.background.id.as_deref() == Some(scene.id.as_str());
             let mut entry = row().w_full().gap(8.0).center_y().child(
-                theme::button(
+                theme::wrapping_button(
                     t,
                     &format!("stage-scene-{}", scene.id),
                     &scene.label,
+                    false,
                     move |s| select_scene(s, Some(id.clone())),
                 )
                 .disabled(busy)
@@ -1723,62 +1817,51 @@ pub(crate) fn scene_controls(s: &State) -> El {
                 );
             }
             let id = scene.id.clone();
-            entry = entry.child(theme::button(t, &format!("stage-remove-scene-{}", scene.id), "Remove", move |s| {
-                if s.stage.saving { return; }
-                s.stage.saving = true;
-                let id = id.clone();
-                s.task(move |runtime| async move { runtime.remove_scene(id).await }, |s, result| {
-                    s.stage.saving = false;
-                    match result { Ok(_) => s.refresh(), Err(_) => s.stage.message = Some("This background could not be removed. Please try again.") }
-                });
-            }).disabled(busy));
+            entry = entry.child(
+                theme::button(
+                    t,
+                    &format!("stage-remove-scene-{}", scene.id),
+                    "Remove",
+                    move |s| {
+                        if let Some(request) = SceneRequest::begin(s) {
+                            request.submit(s, SceneAction::Remove(id.clone()));
+                        }
+                    },
+                )
+                .disabled(busy),
+            );
             body = body.child(entry);
         }
     }
     body = body
-        .child(theme::tx_button(t, "stage-add-image", "Choose an image", add_image).disabled(busy))
+        .child(
+            theme::tx_button(t, "stage-add-image", "Choose an image", |s, tx| {
+                add_image(s, tx, SceneIntent::ApplyNow);
+            })
+            .disabled(busy),
+        )
+        .child(
+            theme::tx_button(t, "stage-save-image", "Save image for later", |s, tx| {
+                add_image(s, tx, SceneIntent::LibraryOnly);
+            })
+            .disabled(busy),
+        )
         .child(theme::field(
             t,
             "stage-tint",
-            "Background colour (#RRGGBB)",
+            "Colour (#RRGGBB or #AARRGGBB)",
             &s.stage.tint,
             |s| &mut s.stage.tint,
         ))
         .child(
-            theme::button(t, "stage-add-tint", "Use colour", |s| {
-                if s.stage.saving || !s.ready() {
-                    return;
-                }
-                let tint = s.stage.tint.text.to_string();
-                let card = s.card_id.clone();
-                s.stage.saving = true;
-                s.task(
-                    move |runtime| async move {
-                        let scene = runtime.add_scene(Some(tint), None).await.map_err(|_| ())?;
-                        if card.is_empty() {
-                            runtime
-                                .select_scene(None, Some(scene.id))
-                                .await
-                                .map_err(|_| ())
-                        } else {
-                            runtime
-                                .set_card_background(&card, &scene.id)
-                                .await
-                                .map(|_| ())
-                                .map_err(|_| ())
-                        }
-                    },
-                    |s, result| {
-                        s.stage.saving = false;
-                        match result {
-                            Ok(()) => s.refresh(),
-                            Err(()) => {
-                                s.stage.message =
-                                    Some("Use a six-digit colour such as #586A73, then try again.")
-                            }
-                        }
-                    },
-                );
+            theme::tx_button(t, "stage-add-tint", "Use colour", |s, tx| {
+                add_tint(s, tx, SceneIntent::ApplyNow);
+            })
+            .disabled(busy),
+        )
+        .child(
+            theme::tx_button(t, "stage-save-tint", "Save colour for later", |s, tx| {
+                add_tint(s, tx, SceneIntent::LibraryOnly);
             })
             .disabled(busy),
         )
@@ -1795,8 +1878,12 @@ pub(crate) fn scene_controls(s: &State) -> El {
             )
             .disabled(busy || !has_selection),
         );
-    if let Some(error) = s.stage.message {
-        body = body.child(text(error).role("alert").color(t.danger).wrap());
+    if let Some(message) = s.stage.message {
+        let alert = match message {
+            StageMessage::Scene(error) => text(error).key("stage-scene-error"),
+            StageMessage::General(error) => text(error),
+        };
+        body = body.child(alert.role("alert").color(t.danger).wrap());
     }
     body
 }
@@ -2771,6 +2858,10 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
     if let Some(message) = s
         .stage
         .message
+        .and_then(|message| match message {
+            StageMessage::General(error) => Some(error),
+            StageMessage::Scene(_) => None,
+        })
         .or(s.stage.strip_error)
         .filter(|_| !s.stage.panel && !s.more)
     {
@@ -2831,7 +2922,8 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 let id = model.id.clone();
                 let format = discover::format_label(&model.format);
                 let choose = theme::button(&s.theme, &format!("stage-catalog-{}", model.id), &model.name, move |s| {
-                    if s.stage.saving { return; }
+                    if !s.interactive() || s.stage.saving { return; }
+                    s.stage.supersede_picker();
                     s.stage.saving = true;
                     let id = id.clone();
                     let card = s.card_id.clone();
@@ -2840,7 +2932,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
                     s.task(move |runtime| async move { runtime.select_card_model(&target, &id).await }, move |s, result| {
                         s.stage.saving = false;
                         if s.stage.picker_revision != revision || s.card_id != card { return; }
-                        match result { Ok(_) => { s.stage.close_panel(); s.refresh(); }, Err(_) => s.stage.message = Some("The model selection could not be saved. Please try again.") }
+                        match result { Ok(_) => { s.stage.close_panel(); s.refresh(); }, Err(_) => s.stage.message = Some(StageMessage::General("The model selection could not be saved. Please try again.")) }
                     });
                 }).description(format).disabled(s.stage.saving);
                 body = body.child(

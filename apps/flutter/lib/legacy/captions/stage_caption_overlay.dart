@@ -48,17 +48,10 @@ class StageCaptionOverlay extends StatelessWidget {
       height: 1.35,
       fontWeight: segments.isEmpty ? null : FontWeight.w500,
     );
-    final alpha = style.alpha;
 
     final bar = Container(
       padding: padding,
-      decoration: BoxDecoration(
-        color: scheme.scrim.withValues(alpha: alpha * 0.85),
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(
-          color: scheme.onSurface.withValues(alpha: alpha * 0.12),
-        ),
-      ),
+      decoration: style.decoration(scheme),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -80,7 +73,7 @@ class StageCaptionOverlay extends StatelessWidget {
               segment.text,
               style: segment.isActive
                   ? body.copyWith(
-                      color: _parseAccent(segment.color),
+                      color: segment.accent,
                       fontWeight: FontWeight.w700,
                     )
                   : body,
@@ -100,16 +93,5 @@ class StageCaptionOverlay extends StatelessWidget {
         ),
       ),
     );
-  }
-
-  /// Parses a `#RRGGBB`/`#AARRGGBB` accent. Anything else is not a color the
-  /// stage invented: the caller's default text color is used instead.
-  static Color? _parseAccent(String value) {
-    var hex = value.trim();
-    if (hex.startsWith('#')) hex = hex.substring(1);
-    if (hex.length != 6 && hex.length != 8) return null;
-    final parsed = int.tryParse(hex, radix: 16);
-    if (parsed == null) return null;
-    return Color(hex.length == 6 ? 0xFF000000 | parsed : parsed);
   }
 }

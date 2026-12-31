@@ -1907,6 +1907,51 @@ fn held_like_does_not_cross_a_reopened_view_or_double_scale_contacts() {
         }
         assert_selected_feedback(&mut rt, "chat-bookmark");
         if scene == "phone" {
+            let elements = rt.elements();
+            let panel = phone_element(&elements, "mobile-contacts");
+            let close = phone_element(&elements, "mobile-overlay-close");
+            let heading = elements
+                .iter()
+                .find(|el| {
+                    !el.exiting
+                        && !el.flying
+                        && el.path.starts_with(&panel.path)
+                        && el.role == "heading"
+                        && el.text.as_deref() == Some("Contacts")
+                })
+                .expect("Contacts heading");
+            // The layout box can end before Close while the glyphs run under it.
+            let [width, height] = heading.text_size.unwrap();
+            let [x, y, _, _] = heading.rect;
+            let [_, _, w, h] = heading.visible;
+            let [cx, cy, _, _] = close.rect;
+            let [_, _, cw, ch] = close.visible;
+            let style = heading.text_style.as_ref().unwrap();
+            assert!((style.size - 40.).abs() < 0.5);
+            assert!(
+                height <= style.line_height + 1.,
+                "Contacts wrapped: {height} high at line height {}",
+                style.line_height,
+            );
+            for (visible, raw) in close.visible.into_iter().zip(close.rect) {
+                assert!(
+                    (visible - raw).abs() < 0.5,
+                    "Close clipped: {:?} in {:?}",
+                    close.rect,
+                    close.visible,
+                );
+            }
+            assert!(
+                !heading.text_cut && width <= w + 1. && height <= h + 1.,
+                "Contacts: {width} × {height} text in {:?}",
+                heading.visible,
+            );
+            assert!(
+                cw >= 48. && ch >= 48. && (x + width <= cx || y + height <= cy),
+                "Contacts {:?} conflicts with Close {:?}",
+                heading.visible,
+                close.visible,
+            );
             capture::save(
                 &mut rt,
                 "ANIMA_CF_CAPTURE_DIR",
