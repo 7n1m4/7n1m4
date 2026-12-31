@@ -15,9 +15,8 @@ fn builtins_and_user_image_selection_survive_a_real_reload() {
     let temp = tempdir().unwrap();
     let support = temp.path();
     let original_image = support.join("picked-room.jpg");
-    let original_bytes = include_bytes!(
-        "../../../apps/flutter/assets/backgrounds/cute-streaming-room-with-pastel-decor.jpg"
-    );
+    let original_bytes =
+        include_bytes!("../assets/backgrounds/cute-streaming-room-with-pastel-decor.jpg");
     fs::write(&original_image, original_bytes).unwrap();
 
     let mut library = SceneLibrary::open(support).unwrap();
@@ -31,9 +30,7 @@ fn builtins_and_user_image_selection_survive_a_real_reload() {
     assert!(Path::new(cozy_path).starts_with(support));
     assert_eq!(
         fs::read(cozy_path).unwrap(),
-        include_bytes!(
-            "../../../apps/flutter/assets/backgrounds/cozy-tea-corner-in-pastel-hues.jpg"
-        )
+        include_bytes!("../assets/backgrounds/cozy-tea-corner-in-pastel-hues.jpg")
     );
 
     let picked = library.add_image(&original_image).unwrap();
@@ -61,7 +58,17 @@ fn builtins_and_user_image_selection_survive_a_real_reload() {
         Some(original_image.canonicalize().unwrap().to_str().unwrap())
     );
     assert_eq!(fs::read(&original_image).unwrap(), original_bytes);
-    assert!(entry_id(&reopened, "builtin:cute-streaming-room"));
+    let room = reopened
+        .entries()
+        .iter()
+        .find(|entry| entry.id == "builtin:cute-streaming-room")
+        .unwrap();
+    let room_path = room.image_path.as_deref().unwrap();
+    assert_ne!(Path::new(room_path), original_image);
+    assert_eq!(fs::read(room_path).unwrap(), original_bytes);
+    let cozy_image = image::open(cozy_path).unwrap();
+    let room_image = image::open(room_path).unwrap();
+    assert!(cozy_image != room_image, "both choices show the same scene");
 }
 
 #[test]
@@ -113,10 +120,91 @@ fn a_stale_seeded_asset_is_repaired_without_replacing_its_library_entry() {
     );
     assert_eq!(
         fs::read(cached_path).unwrap(),
-        include_bytes!(
-            "../../../apps/flutter/assets/backgrounds/cozy-tea-corner-in-pastel-hues.jpg"
-        )
+        include_bytes!("../assets/backgrounds/cozy-tea-corner-in-pastel-hues.jpg")
     );
+}
+
+#[test]
+fn fingerprinted_legacy_builtin_without_an_ownership_flag_is_still_repaired() {
+    let temp = tempdir().unwrap();
+    let support = temp.path().canonicalize().unwrap();
+    let path = support.join("builtins/cozy-tea-corner-in-pastel-hues.jpg");
+    fs::create_dir(support.join("builtins")).unwrap();
+    fs::write(&path, b"stale").unwrap();
+    let stored = serde_json::json!({
+        "entries": [{
+            "id": "builtin:cozy-tea-corner",
+            "kind": "image",
+            "imagePath": path,
+            "fingerprint": format!("{}:5", path.display())
+        }],
+        "activeId": "builtin:cozy-tea-corner"
+    });
+    let file = support.join("scenes.json");
+    let mut malformed = stored.clone();
+    malformed["entries"][0]["builtin"] = serde_json::Value::Null;
+    fs::write(&file, malformed.to_string()).unwrap();
+    assert!(SceneLibrary::open(&support).is_err());
+    assert_eq!(fs::read(&path).unwrap(), b"stale");
+
+    fs::write(&file, stored.to_string()).unwrap();
+    let library = SceneLibrary::open(&support).unwrap();
+    assert_eq!(
+        library.active_for(None).unwrap().image_path.as_deref(),
+        path.to_str()
+    );
+    assert_eq!(
+        fs::read(path).unwrap(),
+        include_bytes!("../assets/backgrounds/cozy-tea-corner-in-pastel-hues.jpg")
+    );
+}
+
+#[test]
+fn user_image_at_seed_path_and_tint_with_builtin_ids_survive_selection_and_reopen() {
+    let temp = tempdir().unwrap();
+    let support = temp.path().canonicalize().unwrap();
+    let path = support.join("builtins/cozy-tea-corner-in-pastel-hues.jpg");
+    fs::create_dir(support.join("builtins")).unwrap();
+    let image = include_bytes!("../assets/backgrounds/cute-streaming-room-with-pastel-decor.jpg");
+    fs::write(&path, image).unwrap();
+    let image_id = "builtin:cozy-tea-corner";
+    let tint_id = "builtin:cute-streaming-room";
+    let tint = 0xff12_3456_u32;
+    let stored = serde_json::json!({
+        "entries": [{
+            "id": image_id,
+            "label": "My image",
+            "kind": "image",
+            "imagePath": path,
+            "fingerprint": format!("{}:{}", path.display(), image.len()),
+            "builtin": false
+        }, {
+            "id": tint_id,
+            "label": "My tint",
+            "kind": "tint",
+            "tint": tint,
+            "builtin": false
+        }],
+        "activeId": image_id
+    });
+    fs::write(support.join("scenes.json"), stored.to_string()).unwrap();
+
+    let mut library = SceneLibrary::open(&support).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), image);
+    library.select(Some("card"), Some(tint_id)).unwrap();
+    drop(library);
+
+    let reopened = SceneLibrary::open(&support).unwrap();
+    let global = reopened.active_for(Some("other")).unwrap();
+    assert_eq!(global.id, image_id);
+    assert_eq!(global.label, "My image");
+    assert_eq!(global.image_path.as_deref(), path.to_str());
+    assert_eq!(fs::read(&path).unwrap(), image);
+    let custom = reopened.active_for(Some("card")).unwrap();
+    assert_eq!(custom.id, tint_id);
+    assert_eq!(custom.label, "My tint");
+    assert_eq!(custom.tint, Some(tint));
+    assert!(custom.image_path.is_none());
 }
 
 #[test]
@@ -272,6 +360,195 @@ async fn runtime_scene_changes_are_observable_only_after_successful_persistence(
     assert_eq!(handle.scenes().await.unwrap().entries(), original);
     assert!(matches!(events.try_recv(), Err(TryRecvError::Empty)));
     runtime.shutdown().await.unwrap();
+}
+
+// Seed every writer directly: a preceding background edit could already have
+// rounded the vendor ID before the clear or removal under test.
+const OPAQUE_SCENE_CARD: &str = r#"{
+    "spec":"chara_card_v2", "spec_version":"2.0",
+    "x_overflow":18446744073709551617, "x_max":18446744073709551615,
+    "extensions":{"airi":{
+        "active_state":{"activeBackgroundId":"builtin:cozy-tea-corner", "displayModelId":"portrait"},
+        "modules":{"activeBackgroundId":"builtin:cozy-tea-corner"}
+    }},
+    "data":{"name":"Opaque", "extensions":{
+        "vendor":{"layers":[0.125, null, {"activeBackgroundId":"builtin:cozy-tea-corner"}]},
+        "airi":{
+            "active_state":{"activeBackgroundId":"builtin:cute-streaming-room"},
+            "modules":{"activeBackgroundId":"builtin:cozy-tea-corner", "vendor":{"offset":-3.75}}
+        }
+    }}
+}"#;
+
+fn assert_opaque_scene_card(document: &str, active: &str, mirrors: &str, model: &str) {
+    use serde_json::{json, Value};
+
+    // Decode the integer tokens directly, never through a lossy Value/f64.
+    #[derive(serde::Deserialize)]
+    struct Card {
+        x_overflow: u128,
+        x_max: u64,
+        extensions: Value,
+        data: Value,
+    }
+    let card: Card = serde_json::from_str(document).unwrap();
+    assert_eq!(card.x_overflow, 18446744073709551617);
+    assert_eq!(card.x_max, 18446744073709551615);
+    let root = &card.extensions["airi"];
+    let extensions = &card.data["extensions"];
+    let airi = &extensions["airi"];
+    assert_eq!(airi["active_state"]["activeBackgroundId"], active);
+    assert_eq!(root["active_state"]["activeBackgroundId"], mirrors);
+    assert_eq!(root["modules"]["activeBackgroundId"], mirrors);
+    assert_eq!(airi["modules"]["activeBackgroundId"], mirrors);
+    assert_eq!(root["active_state"]["displayModelId"], model);
+    assert_eq!(airi["modules"]["vendor"], json!({"offset":-3.75}));
+    assert_eq!(
+        extensions["vendor"],
+        json!({"layers":[0.125, null, {"activeBackgroundId":"builtin:cozy-tea-corner"}]})
+    );
+}
+
+#[tokio::test]
+async fn setting_and_clearing_backgrounds_preserve_opaque_card_numbers_after_reopen() {
+    use anima_runtime::{ProfilePaths, Runtime};
+
+    let temp = tempdir().unwrap();
+    let paths = ProfilePaths::preview(temp.path()).unwrap();
+    let runtime = Runtime::open(paths.clone()).unwrap();
+    let h = runtime.handle();
+    let selected = h
+        .create_card("Select", OPAQUE_SCENE_CARD.into())
+        .await
+        .unwrap();
+    let cleared = h
+        .create_card("Clear", OPAQUE_SCENE_CARD.into())
+        .await
+        .unwrap();
+    let tint = h.add_scene(Some("#123456".into()), None).await.unwrap();
+    let edits = [(&selected.id, tint.id.as_str()), (&cleared.id, "none")];
+    for (id, scene) in edits {
+        let saved = h.set_card_background(id, scene).await.unwrap();
+        assert_opaque_scene_card(&saved.document, scene, scene, "portrait");
+    }
+    runtime.shutdown().await.unwrap();
+
+    let reopened = Runtime::open(paths).unwrap();
+    let h = reopened.handle();
+    for (id, scene) in edits {
+        assert_opaque_scene_card(&h.export_card(id).await.unwrap(), scene, scene, "portrait");
+    }
+    reopened.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn removing_a_scene_preserves_opaque_card_numbers_and_independent_selection_after_reopen() {
+    use anima_runtime::{ProfilePaths, Runtime};
+
+    let temp = tempdir().unwrap();
+    let paths = ProfilePaths::preview(temp.path()).unwrap();
+    let runtime = Runtime::open(paths.clone()).unwrap();
+    let h = runtime.handle();
+    let card = h
+        .create_card("Opaque", OPAQUE_SCENE_CARD.into())
+        .await
+        .unwrap();
+    let removed = "builtin:cozy-tea-corner";
+    let kept = "builtin:cute-streaming-room";
+    h.select_scene(None, Some(removed.into())).await.unwrap();
+    h.select_scene(Some(card.id.clone()), Some(kept.into()))
+        .await
+        .unwrap();
+    assert!(h.remove_scene(removed.into()).await.unwrap());
+    runtime.shutdown().await.unwrap();
+
+    let reopened = Runtime::open(paths).unwrap();
+    let h = reopened.handle();
+    assert_opaque_scene_card(
+        &h.export_card(&card.id).await.unwrap(),
+        kept,
+        "none",
+        "portrait",
+    );
+    let scenes = h.scenes().await.unwrap();
+    assert!(scenes.active_id().is_none());
+    assert_eq!(scenes.active_for_card(&card.id).unwrap().id, kept);
+    reopened.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn selecting_a_model_preserves_opaque_numbers_and_distinct_backgrounds_after_reopen() {
+    use anima_runtime::{ProfilePaths, Runtime};
+
+    let temp = tempdir().unwrap();
+    let paths = ProfilePaths::preview(temp.path()).unwrap();
+    let runtime = Runtime::open(paths.clone()).unwrap();
+    let h = runtime.handle();
+    let card = h
+        .create_card("Model", OPAQUE_SCENE_CARD.into())
+        .await
+        .unwrap();
+    h.select_card_model(&card.id, "catalog-model")
+        .await
+        .unwrap();
+    runtime.shutdown().await.unwrap();
+
+    let reopened = Runtime::open(paths).unwrap();
+    let document = reopened.handle().export_card(&card.id).await.unwrap();
+    assert_opaque_scene_card(
+        &document,
+        "builtin:cute-streaming-room",
+        "builtin:cozy-tea-corner",
+        "catalog-model",
+    );
+    reopened.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn selecting_an_outfit_preserves_nested_vendor_ids_in_both_edited_rows_after_reopen() {
+    use anima_runtime::{ProfilePaths, Runtime};
+    use serde::Deserialize;
+
+    #[derive(Deserialize)]
+    struct Card {
+        outfits: [Outfit; 2],
+    }
+    #[derive(Deserialize)]
+    struct Outfit {
+        id: String,
+        #[serde(rename = "defaultEnabled")]
+        enabled: bool,
+        vendor: Vendor,
+    }
+    #[derive(Deserialize)]
+    struct Vendor {
+        asset: u128,
+    }
+
+    let source = r#"{"name":"Wardrobe", "outfits":[
+        {"id":"casual", "name":"Casual", "defaultEnabled":true,
+         "vendor":{"asset":18446744073709551615}},
+        {"id":"formal", "name":"Formal", "defaultEnabled":false,
+         "vendor":{"asset":18446744073709551617}}
+    ]}"#;
+    let temp = tempdir().unwrap();
+    let paths = ProfilePaths::preview(temp.path()).unwrap();
+    let runtime = Runtime::open(paths.clone()).unwrap();
+    let h = runtime.handle();
+    let card = h.create_card("Wardrobe", source.into()).await.unwrap();
+    h.set_card_outfit(&card.id, "formal").await.unwrap();
+    runtime.shutdown().await.unwrap();
+
+    let reopened = Runtime::open(paths).unwrap();
+    let document = reopened.handle().export_card(&card.id).await.unwrap();
+    let [casual, formal] = serde_json::from_str::<Card>(&document).unwrap().outfits;
+    assert_eq!(casual.id, "casual");
+    assert!(!casual.enabled);
+    assert_eq!(casual.vendor.asset, 18446744073709551615);
+    assert_eq!(formal.id, "formal");
+    assert!(formal.enabled);
+    assert_eq!(formal.vendor.asset, 18446744073709551617);
+    reopened.shutdown().await.unwrap();
 }
 
 #[tokio::test]

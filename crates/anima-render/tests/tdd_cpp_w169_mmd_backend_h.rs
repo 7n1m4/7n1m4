@@ -407,7 +407,7 @@ fn null_backend_availability_last_error_and_destroy_are_safe() {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn load_missing_corrupt_and_vowelless_fail_loudly_and_mint_nothing() {
+fn failed_loads_mint_nothing_but_a_morphless_model_renders() {
     let (mut backend, state) = make_backend(kind::MMD);
     let dir = tempfile::tempdir().expect("temp dir");
     write_body_png(dir.path());
@@ -426,15 +426,16 @@ fn load_missing_corrupt_and_vowelless_fail_loudly_and_mint_nothing() {
         "corrupt failure names the MMD load, got: {err}"
     );
 
-    let vowelless = write_model(dir.path(), "plain.pmx", &build_pmx(&[]));
-    let err = backend.load(&vowelless).unwrap_err();
-    assert!(
-        err.to_string().contains("vowel"),
-        "vowelless rejection names the cause, got: {err}"
-    );
-
     assert_eq!(state_registered(state), 0, "failed loads mint no textures");
     assert_eq!(state_released(state), 0);
+
+    let plain = write_model(dir.path(), "plain.pmx", &build_pmx(&[]));
+    let handle = backend.load(&plain).expect("model with no morphs");
+    backend.set_visemes(handle, [1.0; 5]).unwrap();
+    let frame = backend.render(handle, 0.0).unwrap();
+    assert_eq!(frame.geometry.indices.len(), 3);
+    backend.dispose(handle).unwrap();
+    assert_eq!(state_released(state), 2);
     drop(backend);
     drop_state(state);
 }

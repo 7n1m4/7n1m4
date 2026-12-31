@@ -167,8 +167,8 @@ impl VoiceBackend for LevelBackend {
         cancel: Arc<AtomicBool>,
         meter: Meter,
     ) -> Result<(), VoiceError> {
-        meter(0.25);
-        meter(0.75);
+        meter(0.25.into());
+        meter(0.75.into());
         if self.fail {
             return Err(VoiceError::Unavailable);
         }
@@ -207,7 +207,7 @@ async fn lip_sync_levels_are_latest_only_and_failures_surface() {
         )
         .unwrap();
     // Intermediate 0.25 is superseded by the latest 0.75 before delivery.
-    assert!(matches!(next_event(&mut events).await, VoiceEvent::Level(value) if value == 0.75));
+    assert!(matches!(next_event(&mut events).await, VoiceEvent::Level(pose) if pose.level == 0.75));
     assert!(matches!(next_event(&mut events).await, VoiceEvent::Stopped));
     assert!(!intent.wait().await.unwrap().aborted);
 
@@ -219,7 +219,7 @@ async fn lip_sync_levels_are_latest_only_and_failures_surface() {
             IntentOptions::default(),
         )
         .unwrap();
-    assert!(matches!(next_event(&mut events).await, VoiceEvent::Level(value) if value == 0.75));
+    assert!(matches!(next_event(&mut events).await, VoiceEvent::Level(pose) if pose.level == 0.75));
     assert!(matches!(next_event(&mut events).await, VoiceEvent::Stopped));
     assert!(!second.wait().await.unwrap().aborted);
 

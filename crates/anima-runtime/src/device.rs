@@ -7,7 +7,7 @@
 //! device until the previous worker has dropped its stream. Audio callbacks use
 //! only owned PCM, scalar processing and bounded single-producer atomic queues.
 
-use crate::voice::{Pcm, VoiceError};
+use crate::voice::{visemes::Analyzer, MouthPose, Pcm, VoiceError};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use std::sync::atomic::{
     AtomicBool, AtomicI16, AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering,
@@ -125,6 +125,7 @@ pub struct OutputProcessor {
     frame: u64,
     frames: u64,
     stopped: bool,
+    analyzer: Analyzer,
 }
 
 impl OutputProcessor {
@@ -148,6 +149,7 @@ impl OutputProcessor {
             frame: 0,
             frames,
             stopped: false,
+            analyzer: Analyzer::new(rate),
         })
     }
 
@@ -220,12 +222,15 @@ impl OutputProcessor {
             } else {
                 None
             };
+            let mut mono = 0.;
             for (channel, destination) in frame.iter_mut().enumerate() {
                 let sample = mixed.unwrap_or_else(|| self.sample(channel) * self.volume);
                 *destination = T::from_normalized(sample.clamp(-1.0, 1.0));
                 let actual = destination.normalized();
                 sum += actual * actual;
+                mono += actual;
             }
+            self.analyzer.sample((mono / width as f64) as f32);
             self.frame += 1;
             frames += 1;
         }
@@ -239,6 +244,60 @@ impl OutputProcessor {
             },
             finished: self.stopped || self.frame == self.frames,
         }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn played_formants_share_rms_but_drive_distinct_shapes_only_when_due() {
+    use std::f32::consts::TAU;
+    for (expected, (low, high)) in [
+        (800., 1200.),
+        (300., 2500.),
+        (300., 700.),
+        (500., 2000.),
+        (500., 800.),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let samples = (0..1600)
+            .map(|i| {
+                let phase = TAU * i as f32 / 16_000.;
+                0.25 * ((low * phase).sin() + (high * phase).sin())
+            })
+            .collect();
+        let pcm = Pcm {
+            samples,
+            rate: 16_000,
+            channels: 1,
+        };
+        let mut output = OutputProcessor::new(pcm, 48_000, 2, 0.5).unwrap();
+        let (mut clock, mut levels) = playback_clock();
+        for block in 0..10 {
+            let progress = output.render(&mut [0_i16; 960], &AtomicBool::new(false));
+            let pose = output.analyzer.pose(progress.level, progress.frames);
+            let due = Duration::from_millis(50 + block * 10);
+            clock
+                .record_pose(Duration::ZERO, due, progress, 48_000, pose)
+                .unwrap();
+            assert!(levels.next_pose(due - Duration::from_micros(1)).is_none());
+            let played = levels.next_pose(due).unwrap();
+            // Linear interpolation slightly attenuates higher formants.
+            assert!((played.level - 0.125).abs() < 0.006);
+            if block == 9 {
+                let weights = played.vowels.unwrap();
+                assert!(weights[expected] > 0.4);
+                assert!(weights
+                    .iter()
+                    .enumerate()
+                    .all(|(i, &v)| i == expected || v < weights[expected] * 0.5));
+            }
+        }
+        assert_eq!(
+            levels.next_pose(Duration::from_millis(150)),
+            Some(MouthPose::default())
+        );
     }
 }
 
@@ -319,6 +378,7 @@ impl InputProcessor {
 struct LevelSlot {
     at: AtomicU64,
     level: AtomicU32,
+    vowels: [AtomicU32; 5],
 }
 
 struct LevelQueue {
@@ -329,14 +389,18 @@ struct LevelQueue {
 }
 
 impl LevelQueue {
-    fn push(&self, at: u64, level: f32) -> Result<(), VoiceError> {
+    fn push(&self, at: u64, pose: MouthPose) -> Result<(), VoiceError> {
         let write = self.write.load(Ordering::Relaxed);
         if write.wrapping_sub(self.read.load(Ordering::Acquire)) == LEVEL_CAPACITY {
             return Err(VoiceError::Failed);
         }
         let slot = &self.slots[write % LEVEL_CAPACITY];
         slot.at.store(at, Ordering::Relaxed);
-        slot.level.store(level.to_bits(), Ordering::Relaxed);
+        slot.level.store(pose.level.to_bits(), Ordering::Relaxed);
+        // Negative weights are outside the native range and mark scalar audio.
+        for (dst, value) in slot.vowels.iter().zip(pose.vowels.unwrap_or([-1.; 5])) {
+            dst.store(value.to_bits(), Ordering::Relaxed);
+        }
         self.write.store(write.wrapping_add(1), Ordering::Release);
         Ok(())
     }
@@ -364,6 +428,7 @@ pub fn playback_clock() -> (PlaybackClock, PlaybackLevels) {
             .map(|_| LevelSlot {
                 at: AtomicU64::new(0),
                 level: AtomicU32::new(0),
+                vowels: std::array::from_fn(|_| AtomicU32::new(0)),
             })
             .collect(),
         read: AtomicUsize::new(0),
@@ -401,6 +466,23 @@ impl PlaybackClock {
         progress: PlaybackProgress,
         rate: u32,
     ) -> Result<(), VoiceError> {
+        self.record_pose(
+            callback_at,
+            playback_delay,
+            progress,
+            rate,
+            progress.level.into(),
+        )
+    }
+
+    fn record_pose(
+        &mut self,
+        callback_at: Duration,
+        playback_delay: Duration,
+        progress: PlaybackProgress,
+        rate: u32,
+        pose: MouthPose,
+    ) -> Result<(), VoiceError> {
         if progress.frames == 0 || self.ended {
             return Ok(());
         }
@@ -413,7 +495,7 @@ impl PlaybackClock {
         if at < self.last {
             return Err(VoiceError::Failed);
         }
-        self.queue.push(at, progress.level)?;
+        self.queue.push(at, pose)?;
         self.last = at;
         if progress.finished {
             let length = (progress.frames as u64)
@@ -422,7 +504,7 @@ impl PlaybackClock {
                 .div_ceil(u64::from(rate));
             let end = at.checked_add(length).ok_or(VoiceError::Failed)?;
             if progress.level != 0.0 {
-                self.queue.push(end, 0.0)?;
+                self.queue.push(end, MouthPose::default())?;
             }
             self.queue.end.store(end, Ordering::Release);
             self.ended = true;
@@ -434,6 +516,10 @@ impl PlaybackClock {
 impl PlaybackLevels {
     /// Take the next due level; future audio never animates the model early.
     pub fn next_level(&mut self, elapsed: Duration) -> Option<f32> {
+        self.next_pose(elapsed).map(|pose| pose.level)
+    }
+
+    fn next_pose(&mut self, elapsed: Duration) -> Option<MouthPose> {
         let read = self.queue.read.load(Ordering::Relaxed);
         if read == self.queue.write.load(Ordering::Acquire) {
             return None;
@@ -443,10 +529,15 @@ impl PlaybackLevels {
             return None;
         }
         let level = f32::from_bits(slot.level.load(Ordering::Relaxed));
+        let weights =
+            std::array::from_fn(|i| f32::from_bits(slot.vowels[i].load(Ordering::Relaxed)));
         self.queue
             .read
             .store(read.wrapping_add(1), Ordering::Release);
-        Some(level)
+        Some(MouthPose {
+            level,
+            vowels: (weights[0] >= 0.).then_some(weights),
+        })
     }
 
     /// Whether the last hardware frame has played and all levels were consumed.
@@ -714,7 +805,8 @@ fn output_stream<T: DeviceSample>(
                     output.fill(T::from_normalized(0.0));
                     return;
                 }
-                if let Err(error) = clock.record(at, delay, progress, rate) {
+                let pose = processor.analyzer.pose(progress.level, progress.frames);
+                if let Err(error) = clock.record_pose(at, delay, progress, rate, pose) {
                     status.fail(error);
                     output.fill(T::from_normalized(0.0));
                 }
@@ -782,7 +874,7 @@ pub async fn play(
     output: &str,
     volume: f32,
     cancel: Arc<AtomicBool>,
-    meter: impl Fn(f32) + Send + Sync + 'static,
+    meter: impl Fn(MouthPose) + Send + Sync + 'static,
 ) -> Result<(), VoiceError> {
     pcm.validate()?;
     if !volume.is_finite() || !(0.0..=1.0).contains(&volume) {
@@ -829,12 +921,12 @@ pub async fn play(
             if let Err(error) = status.check(origin) {
                 break Err(error);
             }
-            while let Some(level) = levels.next_level(origin.elapsed()) {
+            while let Some(pose) = levels.next_pose(origin.elapsed()) {
                 if cancel.load(Ordering::Acquire) {
                     break;
                 }
-                meter(level);
-                last_level = level;
+                meter(pose);
+                last_level = pose.level;
             }
             if levels.finished(origin.elapsed()) {
                 break Ok(());
@@ -843,7 +935,7 @@ pub async fn play(
         };
         drop(stream);
         if last_level != 0.0 {
-            meter(0.0);
+            meter(MouthPose::default());
         }
         result
     })

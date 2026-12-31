@@ -306,12 +306,12 @@ async fn meter_reports_silence_basic_and_peak_levels_from_played_samples() {
                 .await
                 .unwrap()
                 .unwrap();
-        meter(level);
+        meter(level.into());
         let event = tokio::time::timeout(Duration::from_secs(2), received_events.recv())
             .await
             .unwrap()
             .unwrap();
-        assert!(matches!(event, VoiceEvent::Level(reported) if reported == expected));
+        assert!(matches!(event, VoiceEvent::Level(pose) if pose.level == expected));
         done.send(Ok(())).unwrap();
         intent.wait().await.unwrap();
     }

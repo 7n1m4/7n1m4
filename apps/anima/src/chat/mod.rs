@@ -1,9 +1,14 @@
 // SPDX-License-Identifier: MIT
 
 pub(crate) mod add;
+mod drafts;
 pub(crate) mod provider_hint;
 mod send_key;
+pub(crate) mod session_row;
 mod surfaces;
+
+use drafts::retry_saves;
+pub(crate) use drafts::{flush_on_hide, pending_saves, unsaved};
 
 use crate::{Screen, State, stage, theme};
 use anima_core::settings::{ChatSendMode, ChatSettings, ChatSuggestMode, SpeechSettings};
@@ -22,7 +27,7 @@ use rune::{
 use rune_kit::{ControlSize, IconButton, IconButtonVariant, glyphs};
 use std::{
     borrow::Cow,
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{HashMap, HashSet},
     ops::{Deref, DerefMut},
     sync::Arc,
     time::Instant,
@@ -205,11 +210,7 @@ pub(crate) struct Chat {
     suggestion_guidance: Option<String>,
     suggestion_error: bool,
     suggestions: Vec<Suggestion>,
-    save_queue: VecDeque<(String, String)>,
-    flush_requested: bool,
-    saving: bool,
-    saving_item: Option<(String, String)>,
-    failed_saves: HashMap<String, String>,
+    saves: drafts::Saves,
     pickers: HashSet<String>,
 }
 
@@ -258,11 +259,7 @@ impl Default for Chat {
             suggestion_guidance: None,
             suggestion_error: false,
             suggestions: Vec::new(),
-            save_queue: VecDeque::new(),
-            flush_requested: false,
-            saving: false,
-            saving_item: None,
-            failed_saves: HashMap::new(),
+            saves: Default::default(),
             pickers: HashSet::new(),
         }
     }
@@ -307,6 +304,16 @@ impl Chat {
         .then_some(self.speech.enabled)
     }
 
+    pub(crate) fn creating(&self) -> bool {
+        self.creating
+    }
+
+    pub(crate) fn has_parked_draft(&self) -> bool {
+        self.drafts.get("").is_some_and(|draft| {
+            !draft.input.text.is_empty() || !draft.images.files.is_empty() || draft.reading != 0
+        })
+    }
+
     fn busy(&self) -> bool {
         self.submitting.is_some()
             || self
@@ -334,9 +341,7 @@ impl Chat {
         self.creating = false;
         self.created = None;
         self.loading = true;
-        if self.failed_saves.is_empty() {
-            self.error = None;
-        }
+        self.error = None;
         self.reply = None;
         self.follows = true;
         self.add.close();
@@ -416,11 +421,6 @@ impl Chat {
         self.suggestion_guidance = None;
     }
 
-    fn queue_save(&mut self, session: String, text: String) {
-        self.save_queue.retain(|(id, _)| id != &session);
-        self.save_queue.push_back((session, text));
-    }
-
     fn draft_for(&mut self, session: &str) -> &mut SavedDraft {
         if self.session == session {
             &mut self.draft
@@ -435,38 +435,6 @@ pub(crate) fn persist(s: &State) -> Option<(String, String)> {
         .then(|| (s.chat.session.clone(), s.chat.input.text.clone()))
 }
 
-fn pending_admission(s: &State) -> bool {
-    s.chat.submitting.is_some()
-        || s.chat
-            .drafts
-            .values()
-            .any(|draft| draft.submitting.is_some())
-}
-
-pub(crate) fn pending_saves(s: &State) -> bool {
-    // Admission decides whether to clear a sent draft. Drain its acknowledgement
-    // even on a save error, but never wait for the provider to finish replying.
-    pending_admission(s)
-        || s.chat.saving
-        || (s.chat.failed_saves.is_empty()
-            && (s.chat.flush_requested
-                || !s.chat.save_queue.is_empty()
-                || s.chat.input.text != s.chat.observed))
-}
-
-pub(crate) fn flush_on_hide(s: &mut State) {
-    s.chat.add.close();
-    s.chat.send_key_return = None;
-    // A separate visibility task could write its pre-admission snapshot after
-    // a successful send had already cleared the draft in this queue.
-    s.chat.flush_requested = true;
-    if s.chat.failed_saves.is_empty() {
-        poll(s);
-    } else {
-        retry_saves(s);
-    }
-}
-
 pub(crate) fn recover_after_close(s: &mut State) {
     // The shell drops callbacks from the closing epoch. A new read must be
     // allowed to start even when its predecessor never cleared its busy flag.
@@ -479,41 +447,6 @@ pub(crate) fn recover_after_close(s: &mut State) {
             draft.error = Some("Image loading was interrupted. Please choose the images again.");
         }
     }
-}
-
-pub(crate) fn unsaved(s: &State) -> Vec<(String, String)> {
-    let mut pending = std::collections::BTreeMap::new();
-    for (id, text) in &s.chat.failed_saves {
-        pending.insert(id.clone(), text.clone());
-    }
-    if let Some((id, text)) = &s.chat.saving_item {
-        pending.insert(id.clone(), text.clone());
-    }
-    for (id, text) in &s.chat.save_queue {
-        pending.insert(id.clone(), text.clone());
-    }
-    for (id, draft) in &s.chat.drafts {
-        if pending.contains_key(id) {
-            pending.insert(id.clone(), draft.input.text.clone());
-        }
-    }
-    if let Some((id, text)) = persist(s)
-        && (pending.contains_key(&id) || s.chat.input.text != s.chat.observed)
-    {
-        pending.insert(id, text);
-    }
-    pending.into_iter().collect()
-}
-
-fn retry_saves(s: &mut State) {
-    let pending = unsaved(s);
-    s.chat.failed_saves.clear();
-    for (id, text) in pending {
-        s.chat.queue_save(id, text);
-    }
-    s.chat.error = None;
-    poll(s);
-    refresh(s);
 }
 
 /// Final transcription changes only the editable draft; sending remains explicit.
@@ -586,47 +519,7 @@ pub(crate) fn poll(s: &mut State) -> bool {
         s.chat.queue_save(id, value);
         s.chat.draft.error = None;
     }
-    if s.ready() && !s.chat.saving && s.chat.failed_saves.is_empty() {
-        if let Some((id, text)) = s.chat.save_queue.pop_front() {
-            s.chat.saving = true;
-            s.chat.saving_item = Some((id.clone(), text.clone()));
-            s.task(
-                move |runtime| async move { runtime.set_draft(&id, text).await },
-                |s, result| {
-                    s.chat.saving = false;
-                    if let Some((id, text)) = s.chat.saving_item.take()
-                        && result.is_err()
-                    {
-                        s.chat.failed_saves.insert(id, text);
-                        s.chat.error = Some(
-                            "Your draft could not be saved. Keep this window open and try again.",
-                        );
-                        if s.chat.flush_requested {
-                            s.notice = Some("Could not save your draft. Please retry.".into());
-                        }
-                    }
-                    poll(s);
-                },
-            );
-            return true;
-        }
-        if s.chat.flush_requested && !pending_admission(s) {
-            s.chat.flush_requested = false;
-            s.chat.saving = true;
-            s.task(
-                |runtime| async move { runtime.flush_drafts().await },
-                |s, result| {
-                    s.chat.saving = false;
-                    if result.is_err() {
-                        s.notice = Some("Could not save your draft. Please retry.".into());
-                    }
-                    poll(s);
-                },
-            );
-            return true;
-        }
-    }
-    edited || dismissed || add_dismissed
+    drafts::dispatch(s) || edited || dismissed || add_dismissed
 }
 
 fn history_revision(s: &State) -> Option<u64> {
@@ -726,7 +619,7 @@ pub(crate) fn refresh(s: &mut State) {
     // was switched back to already carries its in-memory draft, and a late
     // read of the persisted value must never replace what the user has typed.
     let restore = !s.chat.restored && s.chat.version == 0 && s.chat.input.text.is_empty();
-    s.task(
+    s.task_with_tx(
         move |runtime| async move {
             // Read the terminal snapshot before history so its durable row can
             // replace a prefix. A failed draft/settings read must not conceal
@@ -763,7 +656,7 @@ pub(crate) fn refresh(s: &mut State) {
             .await;
             (turn, shortcuts, data)
         },
-        move |s, (turn, shortcuts, result)| {
+        move |s, (turn, shortcuts, result), tx| {
             if !s.interactive() || s.chat.generation != generation {
                 return;
             }
@@ -774,6 +667,7 @@ pub(crate) fn refresh(s: &mut State) {
                 return;
             }
             s.chat.loading = false;
+            crate::adaptive::focus_new_chat(s, tx);
             if settings_epoch == s.chat.settings_epoch && s.chat.shortcuts != shortcuts {
                 s.chat.shortcuts = shortcuts;
                 s.chat.send_key_return = None;
@@ -876,7 +770,7 @@ pub(crate) fn new_chat_character(s: &State) -> Option<&str> {
     (!id.trim().is_empty() && s.cards.iter().any(|card| card.id == id)).then_some(id)
 }
 
-fn create_conversation(s: &mut State, fork: Option<ForkPoint>) {
+pub(crate) fn create_conversation(s: &mut State, fork: Option<ForkPoint>) {
     if !s.interactive() || s.selecting_chat() || s.chat.creating {
         return;
     }
@@ -896,11 +790,12 @@ fn create_conversation(s: &mut State, fork: Option<ForkPoint>) {
     let generation = s.chat.generation;
     let request = s.chat.request;
     let navigation = s.chat_navigation();
+    let contacts = crate::adaptive::contacts_visit(s);
     s.chat.creating = true;
     s.chat.created = None;
     s.task(
         move |runtime| async move {
-            match fork {
+            let result = match fork {
                 Some(point) => runtime.fork_session(&source, point).await,
                 None => {
                     runtime
@@ -910,9 +805,10 @@ fn create_conversation(s: &mut State, fork: Option<ForkPoint>) {
                         )
                         .await
                 }
-            }
+            };
+            (source, result)
         },
-        move |s, result| {
+        move |s, (source, result)| {
             if s.chat.generation != generation {
                 return;
             }
@@ -921,18 +817,24 @@ fn create_conversation(s: &mut State, fork: Option<ForkPoint>) {
                 || s.selecting_chat()
                 || s.chat_navigation() != navigation
                 || s.chat.request != request
+                || crate::adaptive::contacts_visit(s) != contacts
+                || (!branching && new_chat_character(s) != Some(source.as_str()))
             {
                 return;
             }
             match result {
                 Ok(session) => {
                     s.open_created_session(session);
+                    if contacts.is_some() {
+                        crate::adaptive::chat_opened(s);
+                    }
                     s.chat.created = Some(if branching {
                         "Fork opened. The original conversation is unchanged."
                     } else {
                         "New conversation opened."
                     });
                 }
+                Err(_) if contacts.is_some() => crate::adaptive::chat_failed(s),
                 Err(_) => {
                     s.chat.draft.error = Some(if branching {
                         "Could not fork this conversation. The original is unchanged."
@@ -945,13 +847,16 @@ fn create_conversation(s: &mut State, fork: Option<ForkPoint>) {
     );
 }
 
-fn recipient_ready(s: &State) -> bool {
+fn editor_ready(s: &State) -> bool {
     s.interactive()
         && !s.selecting_chat()
-        && !s.chat.creating
         && !s.chat.loading
         && !s.chat_card_id.is_empty()
         && s.session_id == s.chat.session
+}
+
+fn recipient_ready(s: &State) -> bool {
+    !s.chat.creating && editor_ready(s)
 }
 
 fn can_submit(s: &State) -> bool {
@@ -1121,9 +1026,7 @@ fn send(s: &mut State, trigger_only: bool) {
                     if cancel.is_some() {
                         if owns {
                             s.chat.stopping = false;
-                            if s.runtime_handle().is_some_and(|h| h.is_current_turn(&stop_session, &stop_message, &s.chat_card_id)) {
-                                s.cancel_pending_speech();
-                            }
+                            s.stop_reply_effects(&stop_session, &stop_message);
                         }
                         s.task(
                             move |runtime| async move {
@@ -1226,7 +1129,7 @@ fn stop(s: &mut State) {
     let session = turn.session_id.clone();
     let message = turn.message_id.clone();
     let generation = s.chat.generation;
-    s.cancel_pending_speech();
+    s.stop_reply_effects(&session, &message);
     s.chat.stopping = true;
     s.task(
         move |runtime| async move { (runtime.stop(&session, &message).await, message) },
@@ -1258,7 +1161,6 @@ fn suggest(s: &mut State, retry: bool) {
     } else {
         s.chat.input.text.clone()
     };
-    let version = s.chat.version;
     let session = s.chat.session.clone();
     let character = s.chat_name.clone();
     let generation = s.chat.generation;
@@ -1286,21 +1188,8 @@ fn suggest(s: &mut State, retry: bool) {
                 return;
             }
             match result {
-                Ok(choices) if !choices.is_empty() => {
-                    s.chat.suggestions = choices;
-                    // Retry reuses the previous guidance, not the draft at retry time.
-                    if s.chat.version == version
-                        && s.chat
-                            .suggestion_guidance
-                            .as_deref()
-                            .is_some_and(|guidance| {
-                                !guidance.trim().is_empty() && s.chat.input.text == guidance
-                            })
-                    {
-                        s.chat.input.replace_text("");
-                        poll(s);
-                    }
-                }
+                // A preview never consumes the draft, even when it was also the guidance.
+                Ok(choices) if !choices.is_empty() => s.chat.suggestions = choices,
                 _ => s.chat.suggestion_error = true,
             }
         },
@@ -1517,8 +1406,14 @@ fn error(t: &theme::Theme, key: &str, message: &str) -> El {
         .radius(12.0)
         .fill(t.surface)
         .border(1.0, t.danger)
-        .child(text("!").color(t.danger))
-        .child(text(message).color(t.text).wrap().shrink())
+        .child(text("!").font(t.kit.ty.body_medium).color(t.danger))
+        .child(
+            text(message)
+                .font(t.kit.ty.body)
+                .color(t.text)
+                .wrap()
+                .shrink(),
+        )
 }
 
 fn source_text(raw: &str, assistant: bool) -> Cow<'_, str> {
@@ -1594,7 +1489,7 @@ fn message_content(
     assistant: bool,
     completed: bool,
 ) -> El {
-    let t = &s.theme;
+    let t = s.conversation_theme();
     if assistant
         && completed
         && let Some(surface) = surfaces::render(t, raw)
@@ -1603,7 +1498,7 @@ fn message_content(
     }
     let visible = display::message_preview(source);
     if visible.is_empty() {
-        return text("…").color(t.muted);
+        return text("…").font(t.kit.ty.body).color(t.muted);
     }
     // Only a still-arriving reply may hide a tentative delimiter. Failed,
     // cancelled and unsealed history must show all their remaining text.
@@ -1630,7 +1525,7 @@ fn bubble(
     completed: bool,
     metadata: Option<&serde_json::Value>,
 ) -> El {
-    let t = &s.theme;
+    let t = s.conversation_theme();
     let user = role == "user";
     let name = if user {
         "You"
@@ -1680,8 +1575,9 @@ fn bubble(
                 text(name)
                     .key(format!("message-{id}-image-{index}"))
                     .label("Attached image")
+                    .font(t.kit.ty.body)
                     .color(t.muted)
-                    .wrap(),
+                    .wrap_anywhere(),
             );
         }
     }
@@ -1818,7 +1714,7 @@ fn history_row(s: &State, index: usize) -> El {
 }
 
 fn history(s: &State) -> El {
-    let t = &s.theme;
+    let t = s.conversation_theme();
     let count = row_count(s);
     // Keep the keyed list and bottom-follow state across the first arrival,
     // without a gap to a zero-height sibling crowding the phone greeting.
@@ -1915,7 +1811,7 @@ fn history(s: &State) -> El {
 }
 
 fn suggestion_panel(s: &State) -> El {
-    let t = &s.theme;
+    let t = s.conversation_theme();
     let mut panel = col()
         .key("chat-suggestions")
         .w_full()
@@ -1938,44 +1834,74 @@ fn suggestion_panel(s: &State) -> El {
                 "chat-suggestion-error",
                 "Suggestions could not be prepared. Your message has not changed.",
             ))
-            .child(theme::button(
+            .child(theme::wrapping_button(
                 t,
                 "chat-suggestion-retry",
                 "Try suggestions again",
+                false,
                 |s| suggest(s, true),
             ));
     }
-    let mut choices = col().gap(8.0);
+    let request = s.chat.suggestion_generation;
     for (index, choice) in s.chat.suggestions.iter().enumerate() {
-        let value = choice.message.clone();
-        choices = choices.child(
-            theme::button(
-                t,
-                &format!("chat-suggestion-{index}"),
-                &choice.title,
-                move |s| {
-                    s.chat.input.replace_text(value.clone());
-                    poll(s);
-                },
-            )
-            .preserve_focus_on_press(true)
-            .on_key(|_: &mut State, event: &KeyEvent, tx: &mut Tx| {
-                if event.key == Key::Escape {
-                    tx.focus("composer", true);
-                    true
-                } else {
-                    false
-                }
-            }),
+        // Plain prose, not a fixed-height Kit label or executable generated content.
+        panel = panel.child(
+            col()
+                .key(format!("chat-suggestion-{index}"))
+                .role("button")
+                .label(&choice.title)
+                .description(&choice.message)
+                .focusable(true)
+                .press_on_return()
+                .preserve_focus_on_press(true)
+                .w_full()
+                .min_w(0.)
+                .min_h(CONTROL_SIDE)
+                .padding(12.)
+                .gap(4.)
+                .radius(12.)
+                .fill(t.subtle)
+                .focus_ring(2., 2., t.accent)
+                .hover_fill(t.text.alpha(0.05))
+                .press_fill(t.text.alpha(0.08))
+                .on_press(move |s: &mut State, tx: &mut Tx| {
+                    if s.chat.suggestion_generation == request && recipient_ready(s) {
+                        let chat = &mut s.chat;
+                        chat.draft
+                            .input
+                            .replace_text(&chat.suggestions[index].message);
+                        poll(s);
+                        tx.focus("composer", tx.by_keys());
+                    }
+                })
+                .child(
+                    text(&choice.title)
+                        .font(t.kit.ty.body_medium)
+                        .color(t.text)
+                        .w_full()
+                        .min_w(0.)
+                        .wrap_anywhere()
+                        .a11y_hidden(),
+                )
+                .child(
+                    text(&choice.message)
+                        .font(t.kit.ty.body)
+                        .color(t.text)
+                        .w_full()
+                        .min_w(0.)
+                        .wrap_anywhere()
+                        .a11y_hidden(),
+                ),
         );
     }
-    if !s.chat.suggestions.is_empty() {
-        panel = panel.child(choices);
-    }
     panel.child(
-        theme::button(t, "chat-suggestion-dismiss", "Dismiss suggestions", |s| {
-            s.chat.clear_suggestions()
-        })
+        theme::wrapping_button(
+            t,
+            "chat-suggestion-dismiss",
+            "Dismiss suggestions",
+            false,
+            |s| s.chat.clear_suggestions(),
+        )
         .preserve_focus_on_press(true),
     )
 }
@@ -2011,7 +1937,7 @@ impl Notices {
 }
 
 fn composer_notices(s: &State, mut panel: Notices) -> Notices {
-    let t = &s.theme;
+    let t = s.conversation_theme();
     if let Some((_, preview)) = &s.chat.reply {
         panel = panel.action(
             col()
@@ -2019,6 +1945,7 @@ fn composer_notices(s: &State, mut panel: Notices) -> Notices {
                 .gap(6.0)
                 .child(
                     text(format!("Replying to: {preview}"))
+                        .font(t.kit.ty.body)
                         .color(t.muted)
                         .wrap()
                         .max_h(72.0),
@@ -2073,7 +2000,7 @@ const COMPOSER_GAP: f32 = 8.0;
 const CONTROL_SIDE: f32 = 48.0;
 
 fn attachment_strip(s: &State) -> El {
-    let t = &s.theme;
+    let t = s.conversation_theme();
     let generation = s.chat.generation;
     let revision = s.chat.attachment_revision;
     let count = s.chat.images.files.len();
@@ -2161,7 +2088,7 @@ fn attachment_strip(s: &State) -> El {
 }
 
 fn composer(s: &State, action_height: f32) -> El {
-    let t = &s.theme;
+    let t = s.conversation_theme();
     if s.chat_card_id.is_empty() {
         return col()
             .key("chat-choose-character")
@@ -2205,28 +2132,31 @@ fn composer(s: &State, action_height: f32) -> El {
     if has_images {
         panel = panel.child(attachment_strip(s));
     }
-    let lines = (s
-        .chat
-        .input
-        .text
-        .bytes()
-        .filter(|byte| *byte == b'\n')
-        .count()
-        + 1)
-    .clamp(1, 10) as f32;
-    let height = (lines * 23.0 + 20.0).max(CONTROL_SIDE);
+    // Let Rune measure wrapped lines at the actual width left by the actions.
+    // Keep the padding inside the hit target and outside the ten-line budget.
+    let inset = 10.0;
+    let viewport = |editor| {
+        rune::auto_grow(editor, 1, 10)
+            .key("chat-editor-viewport")
+            .min_w(0.)
+            .min_h(action_height)
+            .max_h(10.0 * t.kit.ty.body.line_height + 2.0 * inset)
+    };
     let editor = text_input(&s.chat.input, t.kit.ty.body)
         .key("composer")
         .label("Message")
         .placeholder("Write a message…", t.muted)
         .color(t.text)
+        .w_full()
+        .wrap_anywhere()
         .min_w(0.0)
-        .min_h(CONTROL_SIDE)
-        .px(10.0)
-        .py(10.0)
+        .min_h(action_height)
+        .padding(inset)
         .on_edit(|s: &mut State| &mut s.chat.input)
         .on_key_preview(composer_key)
-        .disabled(!recipient_ready(s));
+        // Back from Contacts must be able to refocus the previous draft while
+        // creation finishes. Send, suggestions and dictation still wait.
+        .disabled(!editor_ready(s) || (!s.mobile && s.chat.creating));
     // A held press belongs to the draft or turn that was visible on Down.
     // Key only the actions: refreshing history must never remount the editor.
     let action = if let Some(pending) = &s.chat.submitting {
@@ -2287,12 +2217,11 @@ fn composer(s: &State, action_height: f32) -> El {
                     t.border
                 },
             )
-            .child(editor.self_stretch().grow(1.).shrink())
+            .child(viewport(editor).self_stretch().grow(1.))
             .child(el().key(format!("{actions}-mic")).child(mic));
         panel.child(
             row()
                 .w_full()
-                .h(height.max(action_height))
                 .shrink()
                 .min_h(action_height)
                 .items_end()
@@ -2307,7 +2236,7 @@ fn composer(s: &State, action_height: f32) -> El {
             .fill(t.surface)
             .border(1.0, t.surface)
             .focus_border(t.accent);
-        panel.child(editor.h(height).w_full()).child(
+        panel.child(viewport(editor)).child(
             row()
                 .key(actions)
                 .w_full()
@@ -2326,7 +2255,7 @@ fn composer(s: &State, action_height: f32) -> El {
 
 /// Shared mobile/desktop conversation: the outer mobile surface owns safe insets.
 pub(crate) fn body(s: &State, _cx: &mut Cx<State>) -> El {
-    let t = &s.theme;
+    let t = s.conversation_theme();
     // Kit scales the ExtraLarge buttons used by Send, Stop and the notice actions.
     // The fixed-size icons set a floor, not a cap, on the height of their row.
     let action_height = if s.mobile {
@@ -2382,7 +2311,18 @@ pub(crate) fn body(s: &State, _cx: &mut Cx<State>) -> El {
 }
 
 fn conversation_tools(s: &State, mut body: Notices) -> Notices {
-    let t = &s.theme;
+    let t = s.conversation_theme();
+    // The unscoped draft belongs to the stage speaker. Keep it reachable
+    // even when the desktop session column is collapsed or absent.
+    if !s.mobile && s.chat.has_parked_draft() && new_chat_character(s) == Some(s.card_id.as_str()) {
+        body = body.action(
+            theme::wrapping_button(t, "chat-resume-draft", "Resume unsent draft", false, |s| {
+                s.open_session(String::new());
+                crate::adaptive::chat_opened(s);
+            })
+            .disabled(s.selecting_chat() || s.chat.creating),
+        );
+    }
     if !s.chat.session.is_empty() && !s.chat.history.is_empty() {
         body = body.action(
             theme::button(t, "chat-fork", "Fork conversation", |s| {
@@ -2399,8 +2339,8 @@ fn conversation_tools(s: &State, mut body: Notices) -> Notices {
 }
 
 fn conversation_notices(s: &State, mut body: Notices) -> Notices {
-    let t = &s.theme;
-    if let Some(message) = s.chat.error {
+    let t = s.conversation_theme();
+    if let Some(message) = s.chat.saves.error().or(s.chat.error) {
         body = body
             .child(error(t, "chat-error", message))
             .action(theme::button(t, "chat-retry", "Try again", retry_saves));
@@ -2484,25 +2424,36 @@ fn conversation_notices(s: &State, mut body: Notices) -> Notices {
     }
     if s.chat.suggestions_visible() {
         // Dismiss and Retry belong to this request just as much as its choices.
-        body = body.action(
-            el().key(format!(
+        let request = col()
+            .key(format!(
                 "chat-suggestion-request-{}",
                 s.chat.suggestion_generation
             ))
             .w_full()
-            .child(suggestion_panel(s)),
-        );
+            .min_w(0.);
+        // On mobile the notices already share a viewport above the keyboard.
+        let viewport = if s.mobile {
+            request
+        } else {
+            request
+                .max_h(320.)
+                .shrink()
+                .min_h(body.action_height + 8.)
+                .scroll(ScrollSpec::default())
+                .scroll_margin(4.)
+        };
+        body = body.action(viewport.child(suggestion_panel(s)));
     }
     body
 }
 
 fn rail(s: &State) -> El {
-    let t = &s.theme;
+    let t = s.conversation_theme();
     let rail = col()
         .key("character-rail")
         .role("navigation")
         .label("Characters")
-        .w(56.0)
+        .w((t.kit.ty.body.size * 4.).max(56.))
         .h_full()
         .gap(8.0)
         .py(8.0)
@@ -2526,40 +2477,45 @@ fn rail(s: &State) -> El {
                     48.0,
                     |s: &State, i| format!("chat-character-{}", s.cards[i].id).into(),
                     |s: &State, i| {
+                        let t = s.conversation_theme();
                         let card = &s.cards[i];
                         let id = card.id.clone();
                         let initial = card.name.chars().next().unwrap_or('?').to_string();
                         theme::button(
-                            &s.theme,
+                            t,
                             &format!("chat-character-{}", card.id),
                             &initial,
                             move |s| s.start_chat(id.clone()),
                         )
                         .label(&card.name)
                         .help(&card.name)
+                        .px(0.)
                         .size(48.0, 48.0)
                         .radius(24.0)
                         .border(
                             if card.id == s.chat_card_id { 2.0 } else { 0.0 },
-                            s.theme.accent,
+                            t.accent,
                         )
                     },
                 ),
         );
     rail.child(characters)
         .child(
-            theme::button(t, "chat-cards", "Cards", |s| s.navigate(Screen::Cards)).size(48.0, 48.0),
+            theme::button(t, "chat-cards", "Cards", |s| s.navigate(Screen::Cards))
+                .px(0.)
+                .w_full(),
         )
         .child(
             theme::button(t, "chat-sessions", "Chats", |s| {
                 s.navigate(Screen::Sessions)
             })
-            .size(48.0, 48.0),
+            .px(0.)
+            .w_full(),
         )
 }
 
 fn session_column(s: &State) -> El {
-    let t = &s.theme;
+    let t = s.conversation_theme();
     let mut column = col()
         .key("chat-session-column")
         .w(240.0)
@@ -2570,13 +2526,12 @@ fn session_column(s: &State) -> El {
         .scroll(ScrollSpec {
             stick_bottom: false,
         })
-        .child(theme::title(t, "Conversations"))
+        .child(theme::title(t, "Conversations").wrap_anywhere())
         .child(
-            theme::button(t, "chat-new", "New conversation", |s| {
-                create_conversation(s, None)
-            })
-            .disabled(s.selecting_chat() || s.chat.creating),
+            theme::button(t, "chat-new", "New chat", |s| create_conversation(s, None))
+                .disabled(s.selecting_chat() || s.chat.creating),
         );
+    let rows = session_row::Rows::new(s);
     for session in s.chat_sessions() {
         let character = session
             .metadata
@@ -2585,22 +2540,17 @@ fn session_column(s: &State) -> El {
         if character.is_some_and(|id| id != s.chat_card_id) {
             continue;
         }
-        let id = session.id.clone();
-        column = column.child(
-            theme::button(
-                t,
-                &format!("chat-session-{}", session.id),
-                &session.title,
-                move |s| s.open_session(id.clone()),
-            )
-            .border(if session.id == s.session_id { 2.0 } else { 0.0 }, t.accent),
-        );
+        column = column.child(rows.button(
+            session,
+            format!("chat-session-{}", session.id),
+            |s, _, id| s.open_session(id),
+        ));
     }
     column
 }
 
 fn style_menu(s: &State) -> El {
-    let t = &s.theme;
+    let t = s.conversation_theme();
     let mut menu = col()
         .key("chat-style-menu")
         .role("group")
@@ -2683,7 +2633,7 @@ fn style_menu(s: &State) -> El {
 }
 
 pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
-    let t = &s.theme;
+    let t = s.conversation_theme();
     let name = s
         .chat_sessions()
         .find(|session| session.id == s.session_id)
@@ -2710,6 +2660,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
         .child(
             text(name)
                 .key("chat-title")
+                .font(t.kit.ty.body_medium)
                 .role("heading")
                 .level(1)
                 .color(t.text)
@@ -3013,6 +2964,17 @@ mod tests {
     #[cfg(feature = "ui-test")]
     #[test]
     fn dismiss_pending_suggestions_discards_the_late_result() {
+        late_suggestion(false);
+    }
+
+    #[cfg(feature = "ui-test")]
+    #[test]
+    fn switching_sessions_discards_the_old_suggestion_and_keeps_the_new_draft() {
+        late_suggestion(true);
+    }
+
+    #[cfg(feature = "ui-test")]
+    fn late_suggestion(switch: bool) {
         use anima_llm::{ChatChunk, ChatProvider, ChatRequest, ChatStream, LlmError, ModelInfo};
         use std::sync::atomic::{AtomicUsize, Ordering};
         use tokio::sync::Notify;
@@ -3071,15 +3033,25 @@ mod tests {
             .expect("suggestion request did not reach the provider");
         });
         assert!(ui.find("chat-suggestion-loading").is_some());
-        ui.click("chat-suggestion-dismiss");
+        let expected = if switch {
+            ui.click(&format!("chat-character-{}", fixture.other_card));
+            until_chat(ui, |ui| {
+                settled(&ui.state) && ui.state.chat.session == fixture.second
+            });
+            replace_draft(ui, "other conversation");
+            "other conversation"
+        } else {
+            ui.click("chat-suggestion-dismiss");
+            "keep me"
+        };
         assert!(ui.find("chat-suggestions").is_none());
-        assert_eq!(ui.state.chat.input.text, "keep me");
+        assert_eq!(ui.state.chat.input.text, expected);
         provider.finish.notify_one();
         release(gate);
         ui.frame(0.);
         assert_eq!(provider.calls.load(Ordering::Relaxed), 1);
         assert!(ui.find("chat-suggestions").is_none());
-        assert_eq!(ui.state.chat.input.text, "keep me");
+        assert_eq!(ui.state.chat.input.text, expected);
         assert!(
             ui.state
                 .executor
@@ -3340,6 +3312,43 @@ mod tests {
                 .contains("Earlier messages could not be loaded")
         );
         finish_current_page(&mut fixture, current);
+    }
+
+    #[cfg(feature = "ui-test")]
+    #[test]
+    fn stale_new_chat_receipt_neither_opens_nor_reports_against_another_character() {
+        for rejected in [false, true] {
+            let mut fixture = conversations(None);
+            let ui = &mut fixture.ui;
+            ui.update(|s, _| s.open_session(String::new()));
+            until_chat(ui, |ui| {
+                settled(&ui.state) && ui.state.chat.session.is_empty()
+            });
+            replace_draft(ui, "Still writing");
+            until_chat(ui, |ui| settled(&ui.state));
+            if rejected {
+                fixture
+                    .db
+                    .execute_batch(
+                        "CREATE TRIGGER reject_chat BEFORE INSERT ON sessions
+                     BEGIN SELECT RAISE(ABORT, 'rejected'); END;",
+                    )
+                    .unwrap();
+            }
+            let request = park(ui, |ui| ui.click("chat-new"));
+            assert!(ui.state.chat.creating);
+            // A recipient refresh on the blank conversation need not change
+            // either the session ID or the navigation generation.
+            assert_ne!(ui.state.chat_card_id, fixture.other_card);
+            ui.state.chat_card_id.clone_from(&fixture.other_card);
+            release(request);
+            ui.frame(0.);
+            assert!(!ui.state.chat.creating);
+            assert!(ui.state.chat.session.is_empty());
+            assert_eq!(ui.state.chat.input.text, "Still writing");
+            assert!(ui.find("chat-created").is_none());
+            assert!(ui.find("chat-draft-error").is_none());
+        }
     }
 
     #[cfg(feature = "ui-test")]
@@ -3885,8 +3894,8 @@ mod tests {
                 .size
         };
         let original = send_size(&ui.elements());
-        // Exercise enlarged Kit tokens directly, independent of system preference routing.
-        ui.update(|s, _| s.theme.kit = s.theme.kit.with_text_scale(1.5));
+        ui.set_system_text_scale(1.5);
+        ui.frame(0.0);
         ui.frame(0.0);
         ui.settle_all();
         ui.frame(0.0);

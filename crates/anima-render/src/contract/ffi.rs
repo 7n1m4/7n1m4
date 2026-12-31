@@ -7,6 +7,9 @@
 //! [`RendererBackend`] trait is implemented on top of this by per-OS modules.
 
 #![allow(missing_docs)]
+mod head;
+mod spine_motion;
+
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::os::raw::c_int;
 use std::ptr::NonNull;
@@ -142,6 +145,15 @@ extern "C" {
         backend: *mut airi_render_backend,
         handle: airi_render_handle,
         weight: f32,
+    ) -> i32;
+    fn airi_render_set_visemes(
+        backend: *mut airi_render_backend,
+        handle: airi_render_handle,
+        aa: f32,
+        ih: f32,
+        ou: f32,
+        ee: f32,
+        oh: f32,
     ) -> i32;
     fn airi_render_set_emotion(
         backend: *mut airi_render_backend,
@@ -695,6 +707,18 @@ impl RenderBackend {
     pub fn set_lip_sync(&mut self, handle: airi_render_handle, weight: f32) -> anyhow::Result<()> {
         let rc = unsafe { airi_render_set_lip_sync(self.handle.as_ptr(), handle, weight) };
         self.check(rc, "airi_render_set_lip_sync")
+    }
+
+    /// Apply one played speech pose in aa, ih, ou, ee, oh order.
+    pub fn set_visemes(
+        &mut self,
+        handle: airi_render_handle,
+        weights: [f32; 5],
+    ) -> anyhow::Result<()> {
+        let [aa, ih, ou, ee, oh] = weights;
+        let rc =
+            unsafe { airi_render_set_visemes(self.handle.as_ptr(), handle, aa, ih, ou, ee, oh) };
+        self.check(rc, "airi_render_set_visemes")
     }
 
     /// Apply one expression/motion cue by semantic tag.

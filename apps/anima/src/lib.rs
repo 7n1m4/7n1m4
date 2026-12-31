@@ -188,8 +188,21 @@ fn launch() -> Result<App<State>, &'static str> {
         };
         let mut app = scene::build(scene, (450., 600.), None, true);
         let ready: Option<fn(&State, &str) -> bool> = match scene {
-            "stage" | "phone" | "tablet" | "contacts" | "drawer" | "model-error"
-            | "model-ready" => Some(stage::capture_ready),
+            "stage" | "contacts" | "drawer" | "model-error" | "model-ready" => {
+                Some(stage::capture_ready)
+            }
+            // The first view samples the host scale. Don't capture a ready stage
+            // before the mutable pass has applied it to the conversation.
+            "phone" | "tablet" => Some(|s, scene| {
+                s.conversation_scale_ready()
+                    && chat::provider_hint::capture_ready(s)
+                    && stage::capture_ready(s, scene)
+            }),
+            "chat-markdown" => Some(|s, scene| {
+                s.conversation_scale_ready()
+                    && s.studio_ready(scene)
+                    && (!s.stage_visible() || stage::capture_ready(s, scene))
+            }),
             "caption-stage"
             | "caption-settings"
             | "strip-settings"
@@ -201,7 +214,6 @@ fn launch() -> Result<App<State>, &'static str> {
             | "about-notices"
             | "settings-search"
             | "story-rooftop"
-            | "chat-markdown"
             | "display-settings"
             | "discover-avatars"
             | "emotion-settings"
@@ -378,6 +390,7 @@ mod scene {
                     && s.mobile == (scene == "provider-hint-phone")
                     && !s.chat_card_id.is_empty()
                     && s.chat.input.text == DRAFT
+                    && s.conversation_scale_ready()
                     && chat::provider_hint::capture_ready(s)
                     && stage::capture_ready(s, scene)
             }

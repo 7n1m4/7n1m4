@@ -549,7 +549,9 @@ fn phone_enter_suggests_once(send: ChatSendMode) {
         .unwrap();
     inputs[0].send(Ok(ChatChunk::finish("stop"))).unwrap();
     wait_for(&mut rt, |tree| node(tree, "chat-suggestion-0").is_some());
-    assert_eq!(editor(&rt), "");
+    assert_eq!(editor(&rt), "   gentle advice");
+    rt.click("chat-suggestion-dismiss");
+    assert_eq!(editor(&rt), "   gentle advice");
     let requests = provider.requests.lock().unwrap();
     assert_eq!(requests.len(), 1);
     assert!(requests[0].messages[0].content.contains("gentle advice"));
@@ -678,6 +680,8 @@ fn suggestion_loading_preserves_guidance_and_typed_over_draft() {
     wait_for(&mut rt, |tree| node(tree, "chat-suggestion-0").is_some());
     assert_eq!(editor(&rt), "typed while waiting");
     assert!(node(&rt.accessibility_json(), "chat-suggestion-loading").is_none());
+    rt.click("chat-suggestion-dismiss");
+    assert_eq!(editor(&rt), "typed while waiting");
     let requests = provider.requests.lock().unwrap();
     assert_eq!(requests.len(), 1);
     assert!(requests[0].messages[0].content.contains("first guidance"));
@@ -704,15 +708,31 @@ fn suggestion_completion_preserves_typed_over_draft_and_choice_never_sends_autom
     let input = inputs.remove(0);
     input
         .send(Ok(ChatChunk::text(
-            r#"{"options":[{"title":"Explore","message":"let us go"}]}"#,
+            r#"{"options":[{"title":"Ask about lunch","message":"Where should we eat today?"}]}"#,
         )))
         .unwrap();
     input.send(Ok(ChatChunk::finish("stop"))).unwrap();
     drop(input);
     wait_for(&mut rt, |tree| node(tree, "chat-suggestion-0").is_some());
     assert_eq!(editor(&rt), "my own draft");
+    rt.settle_all();
+    rt.frame(0.);
+    let elements = rt.elements();
+    let choice = phone_element(&elements, "chat-suggestion-0");
+    for value in ["Ask about lunch", "Where should we eat today?"] {
+        assert!(
+            elements.iter().any(|el| {
+                !el.exiting
+                    && el.path.starts_with(&choice.path)
+                    && el.text.as_deref() == Some(value)
+                    && !el.text_cut
+                    && el.visible[3] > 0.
+            }),
+            "missing visible preview: {value}"
+        );
+    }
     rt.click("chat-suggestion-0");
-    assert_eq!(editor(&rt), "let us go");
+    assert_eq!(editor(&rt), "Where should we eat today?");
     assert!(node(&rt.accessibility_json(), "chat-suggestions").is_some());
     assert!(
         executor
@@ -723,7 +743,7 @@ fn suggestion_completion_preserves_typed_over_draft_and_choice_never_sends_autom
     assert_eq!(provider.requests.lock().unwrap().len(), 1);
     rt.click("chat-suggestion-dismiss");
     assert!(node(&rt.accessibility_json(), "chat-suggestions").is_none());
-    assert_eq!(editor(&rt), "let us go");
+    assert_eq!(editor(&rt), "Where should we eat today?");
 
     replace_draft(&mut rt, "hint");
     choose_add(&mut rt, "chat-suggest");
@@ -732,7 +752,7 @@ fn suggestion_completion_preserves_typed_over_draft_and_choice_never_sends_autom
     ))).unwrap();
     inputs[0].send(Ok(ChatChunk::finish("stop"))).unwrap();
     wait_for(&mut rt, |tree| node(tree, "chat-suggestion-1").is_some());
-    assert_eq!(editor(&rt), "");
+    assert_eq!(editor(&rt), "hint");
     rt.click("chat-suggestion-1");
     assert_eq!(editor(&rt), "let us go");
     assert!(node(&rt.accessibility_json(), "chat-suggestions").is_some());
@@ -1992,6 +2012,80 @@ fn streaming_refresh_updates_the_heading_without_replaying_durable_messages() {
 }
 
 #[test]
+fn desktop_resumes_the_parked_draft_only_for_the_stage_character_without_creating_a_chat() {
+    let directory = tempfile::tempdir().unwrap();
+    let executor = tokio::runtime::Runtime::new().unwrap();
+    let runtime = Companion::open(ProfilePaths::preview(directory.path()).unwrap()).unwrap();
+    let handle = runtime.handle();
+    let (stage, saved, active) = executor.block_on(async {
+        handle.skip_onboarding().await.unwrap();
+        let stage = handle
+            .create_card("Mira", r#"{"name":"Mira"}"#.into())
+            .await
+            .unwrap();
+        let other = handle
+            .create_card("June", r#"{"name":"June"}"#.into())
+            .await
+            .unwrap();
+        let speaker = stage.id.clone();
+        handle
+            .update::<CardsSettings>(move |s| s.active_card_id = speaker)
+            .await
+            .unwrap();
+        let saved = handle
+            .create_session_with_metadata(
+                "Mira's chat",
+                serde_json::json!({"characterId": stage.id}),
+            )
+            .await
+            .unwrap();
+        let active = handle
+            .create_session_with_metadata(
+                "June's chat",
+                serde_json::json!({"characterId": other.id}),
+            )
+            .await
+            .unwrap();
+        handle.activate_session(Some(&active.id)).await.unwrap();
+        handle
+            .set_draft("", "Unsent before choosing a conversation".into())
+            .await
+            .unwrap();
+        handle
+            .set_draft(&saved.id, "Saved with Mira".into())
+            .await
+            .unwrap();
+        handle
+            .set_draft(&active.id, "Saved with June".into())
+            .await
+            .unwrap();
+        handle.flush_drafts().await.unwrap();
+        (stage.id, saved.id, active.id)
+    });
+    let mut rt = test_app_with_runtime("legacy", SIZE, runtime)
+        .headless_runtime_with_on_ready(SIZE, Env::new(true, 1.));
+    wait_for(&mut rt, |tree| opened(tree, &active, "June's chat"));
+    assert_eq!(editor(&rt), "Saved with June");
+    assert!(rt.find("chat-resume-draft").is_none());
+    rt.click(&format!("chat-character-{stage}"));
+    wait_for(&mut rt, |tree| {
+        opened(tree, &saved, "Mira's chat") && node(tree, "chat-resume-draft").is_some()
+    });
+    assert_eq!(editor(&rt), "Saved with Mira");
+    let before = executor.block_on(handle.sessions()).unwrap().len();
+    rt.click("chat-resume-draft");
+    wait_for(&mut rt, |tree| {
+        composer_ready(tree)
+            && field_value(tree, "composer") == "Unsent before choosing a conversation"
+    });
+    assert!(rt.find("chat-resume-draft").is_none());
+    assert_eq!(executor.block_on(handle.sessions()).unwrap().len(), before);
+    rt.click(&format!("chat-session-{saved}"));
+    wait_for(&mut rt, |tree| opened(tree, &saved, "Mira's chat"));
+    assert_eq!(editor(&rt), "Saved with Mira");
+}
+
+#[test]
 fn new_conversation_does_not_reopen_an_existing_chat_for_the_same_character() {
     let (_directory, executor, mut rt, handle, source, _) =
         fixture_scene("legacy", ChatSendMode::Enter, None);
@@ -2452,7 +2546,7 @@ fn send_key_reflows_on_desktop_and_suggestions_still_win_a_matching_binding() {
         .unwrap();
     inputs[0].send(Ok(ChatChunk::finish("stop"))).unwrap();
     wait_for(&mut rt, |tree| node(tree, "chat-suggestion-0").is_some());
-    assert!(editor(&rt).is_empty());
+    assert_eq!(editor(&rt), "seed\n");
     let requests = provider.requests.lock().unwrap();
     assert_eq!(requests.len(), 1);
     assert!(requests[0].messages[0].content.contains("seed"));
@@ -2895,6 +2989,74 @@ fn phone_follows_first_reply_but_respects_a_reader_until_latest_is_pressed() {
 }
 
 #[test]
+fn phone_composer_fits_soft_wrapped_text_at_double_scale_and_scrolls_to_the_caret() {
+    let (_directory, _executor, mut rt, _handle, _, _) =
+        fixture_scene("phone", ChatSendMode::Enter, None);
+    rt.set_viewport((320., 740.), 1.);
+    rt.set_system_text_scale(2.);
+    rt.frame(0.);
+    wait_for(&mut rt, |tree| {
+        composer_ready(tree) && node(tree, "chat-provider-nudge").is_some()
+    });
+    rt.click("composer");
+    let draft = "What can we see tonight?";
+    type_text(&mut rt, draft);
+    rt.settle_all();
+    rt.frame(0.);
+    let elements = rt.elements();
+    let field = phone_element(&elements, "composer");
+    assert_eq!(field.text.as_deref(), Some(draft));
+    let [width, height] = field.text_size.unwrap();
+    let line = field.text_style.as_ref().unwrap().line_height;
+    assert!(
+        height > line,
+        "expected wrapping: text height {height}, line {line}"
+    );
+    // The viewport may trim padding at either end as it follows the caret.
+    // Check the actual text bounds, not the entire padded scroll document.
+    let [x, y, w, h] = field.rect;
+    let [left, top, right, bottom] = field.inset;
+    let [vx, vy, vw, vh] = field.visible;
+    let (tx, ty) = (x + left, y + top);
+    assert!(
+        tx >= vx - 0.5 && tx + width <= (vx + vw).min(x + w - right) + 0.5,
+        "word clipped: text x={tx} width={width}, visible x={vx} width={vw}, inner width={}",
+        w - left - right
+    );
+    assert!(
+        ty >= vy - 0.5 && ty + height <= (vy + vh).min(y + h - bottom) + 0.5,
+        "lines clipped: text y={ty} height={height}, visible y={vy} height={vh}, inner height={}",
+        h - top - bottom
+    );
+
+    rt.set_keyboard_inset(300.);
+    type_text(&mut rt, &" another question".repeat(8));
+    rt.settle_all();
+    rt.frame(0.);
+    let elements = rt.elements();
+    let field = phone_element(&elements, "composer");
+    let [_, y, _, h] = field.visible;
+    let [_, cy, _, ch] = field.caret.expect("focused draft caret");
+    let height = field.text_size.unwrap()[1];
+    assert!(
+        height > h,
+        "expected scrolling: text height {height}, visible height {h}"
+    );
+    assert!(
+        cy >= y - 0.5 && cy + ch <= y + h + 0.5,
+        "caret y={cy} height={ch}, visible y={y} height={h}"
+    );
+    assert!(y + h <= 440.5, "editor y={y} height={h}, keyboard y=440");
+    let send = phone_element(&elements, "send");
+    assert!(
+        send.visible[3] >= 48. && send.rect[1] + send.rect[3] <= 440.5,
+        "send rect={:?}, visible={:?}, keyboard y=440",
+        send.rect,
+        send.visible
+    );
+}
+
+#[test]
 fn phone_image_strip_keeps_the_composer_above_the_keyboard() {
     let check = |rt: &mut Runtime<State>, extra: &[&str]| {
         rt.settle_all();
@@ -2903,7 +3065,7 @@ fn phone_image_strip_keeps_the_composer_above_the_keyboard() {
         let [left, top, width, height] = phone_element(&elements, "chat-composer").rect;
         let [_, strip_top, _, strip_height] = phone_element(&elements, "chat-attachments").rect;
         assert!(top + height <= 544.5, "composer extends under the keyboard");
-        for key in ["chat-add", "composer", "chat-mic", "send"]
+        for key in ["chat-add", "chat-editor-viewport", "chat-mic", "send"]
             .into_iter()
             .chain(extra.iter().copied())
         {
@@ -2923,7 +3085,11 @@ fn phone_image_strip_keeps_the_composer_above_the_keyboard() {
                 assert!(y >= strip_top + strip_height, "{key} overlaps the images");
             }
         }
-        assert!(phone_element(&elements, "composer").focused);
+        let field = phone_element(&elements, "composer");
+        assert!(field.focused && field.visible[2] >= 48. && field.visible[3] >= 48.);
+        let [_, y, _, h] = field.visible;
+        let [_, cy, _, ch] = field.caret.expect("focused draft caret");
+        assert!(cy >= y - 0.5 && cy + ch <= y + h + 0.5);
     };
 
     let (_directory, _executor, mut rt, _handle, _, _) =
@@ -2985,6 +3151,65 @@ fn phone_image_strip_keeps_the_composer_above_the_keyboard() {
         "bad.png"
     ));
     assert_eq!(editor(&rt), draft);
+}
+
+#[test]
+fn phone_suggestion_wraps_long_text_and_scrolls_to_the_last_word_above_the_keyboard() {
+    let (provider, inputs) = ControlledProvider::new(1);
+    let (_directory, _executor, mut rt, _handle, _, _) =
+        fixture_scene("phone", ChatSendMode::Enter, Some(provider));
+    rt.set_viewport((320., 844.), 1.);
+    rt.set_keyboard_inset(300.);
+    rt.set_system_text_scale(1.5);
+    rt.frame(0.);
+    wait_for(&mut rt, composer_ready);
+    rt.click("composer");
+    type_text(&mut rt, "my original draft");
+    choose_add(&mut rt, "chat-suggest");
+    let message = format!("{} meet at noon?", "WhatAboutLunch".repeat(60));
+    inputs[0]
+        .send(Ok(ChatChunk::text(format!(
+            r#"{{"options":[{{"title":"Ask about lunch","message":"{message}"}}]}}"#
+        ))))
+        .unwrap();
+    inputs[0].send(Ok(ChatChunk::finish("stop"))).unwrap();
+    wait_for(&mut rt, |tree| node(tree, "chat-suggestion-0").is_some());
+    rt.settle_all();
+    rt.frame(0.);
+    let elements = rt.elements();
+    let title = elements
+        .iter()
+        .find(|el| !el.exiting && el.text.as_deref() == Some("Ask about lunch"))
+        .unwrap();
+    assert!(title.visible[3] > 0. && !title.text_cut);
+    let choice = phone_element(&elements, "chat-suggestion-0");
+    assert!(
+        choice.rect[3] > choice.visible[3],
+        "reply should require scrolling"
+    );
+    reveal_phone_action(&mut rt, "chat-suggestion-dismiss");
+    let elements = rt.elements();
+    let preview = elements
+        .iter()
+        .find(|el| !el.exiting && el.text.as_deref() == Some(message.as_str()))
+        .unwrap();
+    let [x, y, w, h] = preview.rect;
+    let [vx, vy, vw, vh] = preview.visible;
+    assert!(!preview.text_cut && vh > 0.);
+    assert!((vx - x).abs() < 0.5 && (vw - w).abs() < 0.5);
+    assert!((vy + vh - y - h).abs() < 0.5, "last line must be visible");
+    let dismiss = phone_element(&elements, "chat-suggestion-dismiss");
+    assert!(y + h <= dismiss.rect[1]);
+    assert!(elements.iter().any(|el| {
+        !el.exiting
+            && el.path.starts_with(&dismiss.path)
+            && el.text.as_deref() == Some("Dismiss suggestions")
+            && !el.text_cut
+            && el.visible[2] >= el.rect[2] - 0.5
+    }));
+    assert!(phone_element(&elements, "send").visible[3] >= 48.);
+    rt.click("chat-suggestion-dismiss");
+    assert_eq!(editor(&rt), "my original draft");
 }
 
 #[test]

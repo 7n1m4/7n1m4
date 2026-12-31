@@ -47,7 +47,7 @@ foreach ($library in $libraries) {
     Copy-Item -LiteralPath $library.FullName -Destination (Join-Path $stage $library.Name)
 }
 foreach ($name in @('cute-streaming-room-with-pastel-decor.jpg', 'cozy-tea-corner-in-pastel-hues.jpg')) {
-    Copy-Item -LiteralPath (Join-Path $repo ('apps/flutter/assets/backgrounds/' + $name)) -Destination $backgrounds
+    Copy-Item -LiteralPath (Join-Path $repo ('crates/anima-runtime/assets/backgrounds/' + $name)) -Destination $backgrounds
 }
 python (Join-Path $repo 'scripts/anima_notices.py') stage --flat $stage
 if ($LASTEXITCODE -ne 0) { throw 'Unable to stage the locked native preview notices.' }

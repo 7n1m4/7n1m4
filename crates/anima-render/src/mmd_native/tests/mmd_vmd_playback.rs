@@ -76,8 +76,7 @@ fn w_vertex_morph(buf: &mut Vec<u8>, name: &str, global: &str, delta: [f32; 3]) 
     }
 }
 
-/// PMX with a centre bone at the origin, a triangle skinned to it, and three
-/// morphs: a bone-track marker, a vertex morph and the `あ` vowel slot.
+/// A skinned triangle with independent motion, smile and vowel displacements.
 fn build_pmx() -> Vec<u8> {
     let mut buf = base_header(ENC, 0);
     w_names(&mut buf, ENC);
@@ -94,10 +93,15 @@ fn build_pmx() -> Vec<u8> {
     w_material(&mut buf);
     w_u32(&mut buf, 1);
     w_bone(&mut buf, "センター", -1, [0.0, 0.0, 0.0]);
-    w_u32(&mut buf, 3);
+    w_u32(&mut buf, 8);
     w_vertex_morph(&mut buf, "センター", "centre", [0.0, 0.0, 0.0]);
     w_vertex_morph(&mut buf, "頂点変形", "vertex-deform", [1.0, 0.0, 0.0]);
     w_vertex_morph(&mut buf, "あ", "a", [0.0, 1.0, 0.0]);
+    w_vertex_morph(&mut buf, "い", "i", [0.0, 0.8, 0.0]);
+    w_vertex_morph(&mut buf, "う", "u", [0.0, 0.6, 0.0]);
+    w_vertex_morph(&mut buf, "え", "e", [0.0, 0.4, 0.0]);
+    w_vertex_morph(&mut buf, "お", "o", [0.0, 0.2, 0.0]);
+    w_vertex_morph(&mut buf, "笑い", "smile", [0.25, 0.0, 0.0]);
     w_u32(&mut buf, 0);
     w_u32(&mut buf, 0);
     w_u32(&mut buf, 0);
@@ -412,6 +416,55 @@ fn lip_sync_overrides_the_vmd_vowel_track() {
     let v = frame.geometry.vertices[0];
     // The `あ` morph offsets vertex 0 by +1 y at weight 0.7.
     assert!((v.y - 0.7).abs() < 1e-5, "y = vowel 0.7, got {v:?}");
+}
+
+#[test]
+fn vowels_change_the_silhouette_without_displacing_vmd_or_a_smile() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let (mut renderer, handle) = load(dir.path());
+    let silhouette = |renderer: &MmdNativeRenderer| {
+        renderer
+            .model(handle)
+            .unwrap()
+            .output
+            .pixels
+            .chunks_exact(4)
+            .filter(|pixel| pixel[3] != 0)
+            .count()
+    };
+    renderer
+        .set_visemes(handle, [0.0, 0.0, 0.0, 0.0, 0.5])
+        .unwrap();
+    renderer
+        .set_emotion(handle, "happy", "emotion", 1.0, CueStamp::default())
+        .unwrap();
+    // Halfway through the smile fade, speech must not fade with it.
+    let v = renderer.render(handle, 0.2).unwrap().geometry.vertices[0];
+    assert!((v.y - 0.1).abs() < 1e-5);
+    assert!((v.x - (-1.0 + 0.2 + 0.1)).abs() < 1e-5);
+
+    renderer.set_visemes(handle, [0.0; 5]).unwrap();
+    let base = renderer.render(handle, 0.3).unwrap().geometry.vertices[0];
+    assert!((base.x - (-1.0 + 0.5 + 0.2)).abs() < 1e-5);
+    assert!(base.z > 0.0 && base.z < 1.0);
+    assert_eq!(base.y, 0.0);
+    let resting = silhouette(&renderer);
+    let mut previous = 0;
+    for (channel, y) in [0.5, 0.4, 0.3, 0.2, 0.1].into_iter().enumerate() {
+        let mut weights = [0.0; 5];
+        weights[channel] = 0.5;
+        renderer.set_visemes(handle, weights).unwrap();
+        let v = renderer.render(handle, 0.0).unwrap().geometry.vertices[0];
+        assert_eq!((v.x, v.z), (base.x, base.z));
+        assert!((v.y - y).abs() < 1e-5, "channel {channel}: {v:?}");
+        let area = silhouette(&renderer);
+        assert!(area > previous && area < resting, "channel {channel}");
+        previous = area;
+    }
+    renderer.set_visemes(handle, [0.0; 5]).unwrap();
+    let v = renderer.render(handle, 0.0).unwrap().geometry.vertices[0];
+    assert_eq!((v.x, v.y, v.z), (base.x, base.y, base.z));
+    assert_eq!(silhouette(&renderer), resting);
 }
 
 fn load_with_options_json(

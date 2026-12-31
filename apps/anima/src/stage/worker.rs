@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: MIT
 
+mod spine_motion;
+
 use anima_render::contract::{
     BackendKind, CueStamp, RenderBackend, TextureRegistry, airi_render_handle,
 };
+use anima_runtime::voice::MouthPose;
 use std::collections::HashSet;
 use std::ffi::c_void;
 use std::path::PathBuf;
@@ -44,12 +47,13 @@ struct Load {
 #[derive(Default)]
 struct Cues {
     emotion: Option<(String, f32)>,
-    lip_sync: Option<f32>,
+    lip_sync: Option<MouthPose>,
+    motion: spine_motion::Motions,
 }
 
 impl Cues {
     fn is_empty(&self) -> bool {
-        self.emotion.is_none() && self.lip_sync.is_none()
+        self.emotion.is_none() && self.lip_sync.is_none() && self.motion.is_empty()
     }
 }
 
@@ -59,6 +63,7 @@ enum Delivery {
         visibility: u64,
         width: u32,
         height: u32,
+        head_uv: Option<[f32; 2]>,
         rgba: Vec<u8>,
     },
     Failed {
@@ -109,6 +114,7 @@ impl Shared {
         visibility: u64,
         width: u32,
         height: u32,
+        head_uv: Option<[f32; 2]>,
         rgba: &mut Vec<u8>,
     ) -> bool {
         let mut control = self.control.lock().unwrap_or_else(|e| e.into_inner());
@@ -125,6 +131,7 @@ impl Shared {
             visibility,
             width,
             height,
+            head_uv,
             rgba: std::mem::take(rgba),
         });
         if let Some(Delivery::Frame { rgba: previous, .. }) = previous {
@@ -172,6 +179,8 @@ pub(super) struct Player {
     shared: Arc<Shared>,
     thread: Option<JoinHandle<()>>,
     image: rune::Pixels,
+    head_uv: Option<[f32; 2]>,
+    kind: Option<BackendKind>,
     visible: bool,
     loading: bool,
     error: Option<&'static str>,
@@ -185,6 +194,8 @@ impl Default for Player {
             shared: Arc::new(Shared::default()),
             thread: None,
             image: rune::Pixels::new(),
+            head_uv: None,
+            kind: None,
             visible: false,
             loading: false,
             error: None,
@@ -246,6 +257,8 @@ impl Player {
     ) {
         #[cfg(all(test, feature = "ui-test"))]
         self.attempts.queued.fetch_add(1, Ordering::Relaxed);
+        self.head_uv = None;
+        self.kind = Some(model.kind);
         {
             let mut control = self
                 .shared
@@ -276,6 +289,7 @@ impl Player {
                         .pending = None;
                     self.loading = false;
                     self.error = Some(THREAD_FAILED);
+                    self.kind = None;
                     self.shared.recycle(self.image.replace(0, 0, Vec::new()));
                 }
             }
@@ -293,6 +307,10 @@ impl Player {
             return;
         }
         control.paused = paused;
+        self.head_uv = None;
+        if paused {
+            control.cues.lip_sync = Some(MouthPose::default());
+        }
         control.visibility = control.visibility.wrapping_add(1);
         if matches!(control.output, Some(Delivery::Frame { .. })) {
             control.discard_output();
@@ -302,6 +320,8 @@ impl Player {
     }
 
     pub(super) fn clear(&mut self) {
+        self.head_uv = None;
+        self.kind = None;
         {
             let mut control = self
                 .shared
@@ -335,17 +355,32 @@ impl Player {
         self.shared.changed.notify_one();
     }
 
-    pub(super) fn lip_sync(&mut self, weight: f32) {
-        if !weight.is_finite() {
+    pub(super) fn lip_sync(&self, pose: MouthPose) {
+        if !pose.level.is_finite() {
             return;
         }
-        self.shared
+        let mut control = self
+            .shared
             .control
             .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .cues
-            .lip_sync = Some(weight.clamp(0.0, 1.0));
+            .unwrap_or_else(|e| e.into_inner());
+        if control.paused {
+            return;
+        }
+        if pose.level <= 0. {
+            // Reject even an in-flight frame that still contains the old vowel.
+            control.visibility = control.visibility.wrapping_add(1);
+            if matches!(control.output, Some(Delivery::Frame { .. })) {
+                control.discard_output();
+            }
+        }
+        control.cues.lip_sync = Some(pose);
+        drop(control);
         self.shared.changed.notify_one();
+    }
+
+    pub(super) fn head_uv(&self) -> Option<[f32; 2]> {
+        self.head_uv
     }
 
     pub(super) fn poll(&mut self) -> bool {
@@ -368,6 +403,7 @@ impl Player {
                 visibility: frame_visibility,
                 width,
                 height,
+                head_uv,
                 rgba,
             }) => {
                 if frame_generation != generation || frame_visibility != visibility || paused {
@@ -375,6 +411,7 @@ impl Player {
                     return false;
                 }
                 self.shared.recycle(self.image.replace(width, height, rgba));
+                self.head_uv = head_uv;
                 self.visible = true;
                 self.loading = false;
                 self.error = None;
@@ -388,6 +425,8 @@ impl Player {
                 self.visible = false;
                 self.loading = false;
                 self.error = Some(error);
+                self.head_uv = None;
+                self.kind = None;
                 true
             }
             _ => false,
@@ -498,13 +537,15 @@ fn run(shared: Arc<Shared>, mut make_textures: impl FnMut() -> Arc<TextureBook>)
                     } else {
                         previous.native.options(&load.model.options)
                     };
-                    result.map(|()| {
+                    result.and_then(|()| {
+                        previous.native.reset_spine_motion()?;
+                        previous.native.mouth(MouthPose::default())?;
                         previous.generation = generation;
                         previous.visibility = visibility;
                         previous.cadence = Cadence::new(load.model.max_fps);
                         previous.model = load.model;
                         previous.notify = load.notify.clone();
-                        previous
+                        Ok(previous)
                     })
                 }
                 previous => {
@@ -594,6 +635,10 @@ fn run(shared: Arc<Shared>, mut make_textures: impl FnMut() -> Arc<TextureBook>)
                     current.visibility,
                     width,
                     height,
+                    current
+                        .native
+                        .handle
+                        .and_then(|handle| current.native.backend.head_uv(handle)),
                     &mut rgba,
                 ) {
                     (current.notify)(Notice::Frame);
@@ -703,6 +748,7 @@ unsafe extern "C" fn release_texture(ctx: *mut c_void, id: u32) {
 /// Field order is intentional: the backend (including any load rollback)
 /// must finish calling release_texture before its callback context is freed.
 struct Native {
+    kind: BackendKind,
     backend: RenderBackend,
     handle: Option<airi_render_handle>,
     textures: Arc<TextureBook>,
@@ -753,6 +799,7 @@ impl Native {
             )
             .map_err(|_| INVALID_MODEL)?;
         let native = Self {
+            kind: model.kind,
             backend,
             handle: Some(handle),
             textures,
@@ -780,12 +827,31 @@ impl Native {
                 .set_emotion(handle, &tag, "emotion", weight, CueStamp::default())
                 .map_err(|_| RENDER_FAILED)?;
         }
-        if let Some(weight) = cues.lip_sync {
-            self.backend
-                .set_lip_sync(handle, weight)
-                .map_err(|_| RENDER_FAILED)?;
+        self.apply_motion(cues.motion)?;
+        if let Some(pose) = cues.lip_sync {
+            self.mouth(pose)?;
         }
         Ok(())
+    }
+
+    fn mouth(&mut self, pose: MouthPose) -> Result<(), &'static str> {
+        let handle = self.handle.ok_or(RENDER_FAILED)?;
+        if matches!(self.kind, BackendKind::Vrm | BackendKind::Mmd) {
+            let weights = if pose.level <= 0. {
+                Some([0.; 5])
+            } else {
+                pose.vowels
+            };
+            if let Some(weights) = weights {
+                return self
+                    .backend
+                    .set_visemes(handle, weights)
+                    .map_err(|_| RENDER_FAILED);
+            }
+        }
+        self.backend
+            .set_lip_sync(handle, pose.level.clamp(0., 1.))
+            .map_err(|_| RENDER_FAILED)
     }
 
     fn ambient(&mut self, phase: f32) -> Result<(), &'static str> {
@@ -1079,7 +1145,8 @@ mod tests {
         native
             .controls(Cues {
                 emotion: Some(("happy".into(), 0.8)),
-                lip_sync: Some(0.6),
+                lip_sync: Some(0.6.into()),
+                ..Cues::default()
             })
             .unwrap();
         let handle = native.handle.unwrap();
@@ -1362,18 +1429,18 @@ mod tests {
         let mut rgba = Vec::new();
         let (width, height) = native.frame(1.0 / 30.0, &mut rgba).unwrap();
         let first_buffer = rgba.as_ptr();
-        assert!(player.shared.frame(0, 0, width, height, &mut rgba));
+        assert!(player.shared.frame(0, 0, width, height, None, &mut rgba));
         assert!(player.poll());
         let retained = player.pixels().unwrap().clone();
         native
             .controls(Cues {
                 emotion: Some(("happy".into(), 1.0)),
-                lip_sync: None,
+                ..Cues::default()
             })
             .unwrap();
         let (width, height) = native.frame(1.0 / 30.0, &mut rgba).unwrap();
         let expected = rgba.clone();
-        assert!(player.shared.frame(0, 0, width, height, &mut rgba));
+        assert!(player.shared.frame(0, 0, width, height, None, &mut rgba));
         assert!(player.poll());
         retained
             .with_rgba(|_, _, actual| assert_eq!(actual, expected))
@@ -1387,11 +1454,11 @@ mod tests {
         rgba = std::mem::take(&mut control.spare);
         drop(control);
         let (width, height) = native.frame(1.0 / 30.0, &mut rgba).unwrap();
-        assert!(player.shared.frame(0, 0, width, height, &mut rgba));
+        assert!(player.shared.frame(0, 0, width, height, None, &mut rgba));
         native
             .controls(Cues {
                 emotion: Some(("happy".into(), 0.0)),
-                lip_sync: None,
+                ..Cues::default()
             })
             .unwrap();
         let (width, height) = native.frame(1.0 / 30.0, &mut rgba).unwrap();
@@ -1401,7 +1468,7 @@ mod tests {
             "the real morph must visibly change the rendered sample"
         );
         assert!(
-            !player.shared.frame(0, 0, width, height, &mut rgba),
+            !player.shared.frame(0, 0, width, height, None, &mut rgba),
             "an already pending frame needs no second wake"
         );
         drop(native);
@@ -1409,6 +1476,31 @@ mod tests {
         retained
             .with_rgba(|_, _, actual| assert_eq!(actual, latest))
             .unwrap();
+    }
+
+    #[test]
+    fn stop_and_replacement_reject_queued_and_in_flight_speaking_frames() {
+        let mut player = Player::default();
+        let mut rgba = vec![255; 4];
+        let head = Some([0.25, 0.3]);
+        player.lip_sync(MouthPose {
+            level: 0.5,
+            vowels: Some([0., 0.6, 0., 0., 0.]),
+        });
+        assert!(player.shared.frame(0, 0, 1, 1, head, &mut rgba));
+        player.lip_sync(MouthPose::default());
+        assert!(!player.poll());
+        assert!(!player.shared.frame(0, 0, 1, 1, head, &mut rgba));
+        assert!(player.pixels().is_none());
+        rgba.resize(4, 255);
+        assert!(player.shared.frame(0, 1, 1, 1, head, &mut rgba));
+        assert!(player.poll());
+        assert_eq!(player.head_uv(), head);
+        player.clear();
+        assert!(!player.shared.frame(0, 1, 1, 1, head, &mut rgba));
+        assert!(!player.poll());
+        assert!(player.pixels().is_none());
+        assert_eq!(player.head_uv(), None);
     }
 
     #[test]

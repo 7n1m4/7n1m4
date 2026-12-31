@@ -1609,10 +1609,20 @@ mod tests {
         let root = paths.support.join("models");
         let runtime = Runtime::open(paths).unwrap();
         let h = runtime.handle();
-        let result = h.import_card_model("deleted".into(), "tachie", "jpg", ModelImport::default(), || {
-            let image = include_bytes!("../../../apps/flutter/assets/backgrounds/cute-streaming-room-with-pastel-decor.jpg");
-            Ok((Some(image.len() as u64), &image[..]))
-        }).await;
+        let result = h
+            .import_card_model(
+                "deleted".into(),
+                "tachie",
+                "jpg",
+                ModelImport::default(),
+                || {
+                    let image = include_bytes!(
+                        "../assets/backgrounds/cute-streaming-room-with-pastel-decor.jpg"
+                    );
+                    Ok((Some(image.len() as u64), &image[..]))
+                },
+            )
+            .await;
         assert!(matches!(result, Err(ModelImportError::Save)));
         assert!(root.read_dir().unwrap().next().is_none());
         runtime.shutdown().await.unwrap();

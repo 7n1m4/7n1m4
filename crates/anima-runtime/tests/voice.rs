@@ -321,7 +321,7 @@ async fn caption_meter_follows_only_consumed_output_and_keeps_one_noninterleaved
             raw.into(),
             IntentOptions::default(),
             CaptionMode::Sentences,
-            move |sentence, chunk, level| report.send((sentence, chunk, level)).unwrap(),
+            move |sentence, chunk, pose| report.send((sentence, chunk, pose.level)).unwrap(),
         )
         .unwrap();
     let pending = audio(
@@ -352,9 +352,9 @@ async fn caption_meter_follows_only_consumed_output_and_keeps_one_noninterleaved
             panic!()
         };
         if let Some(stale) = previous.take() {
-            stale(0.95);
+            stale(0.95.into());
         }
-        meter(f32::NAN);
+        meter(f32::NAN.into());
         let mut output = OutputProcessor::new(pcm, 16_000, 2, volume).unwrap();
         let mut frame = [0.0_f32; 2];
         let written = output.render(&mut frame, &cancel);
@@ -364,7 +364,7 @@ async fn caption_meter_follows_only_consumed_output_and_keeps_one_noninterleaved
         clock.record(Duration::ZERO, due, written, 16_000).unwrap();
         assert!(levels.next_level(Duration::ZERO).is_none());
         assert!(progress.try_recv().is_err());
-        meter(levels.next_level(due).unwrap());
+        meter(levels.next_level(due).unwrap().into());
         assert_eq!(
             tokio::time::timeout(Duration::from_secs(2), progress.recv())
                 .await
@@ -385,13 +385,13 @@ async fn caption_meter_follows_only_consumed_output_and_keeps_one_noninterleaved
     let Call::Play { meter, done, .. } = next(&mut calls).await else {
         panic!()
     };
-    previous.unwrap()(0.95);
-    meter(0.7);
+    previous.unwrap()(0.95.into());
+    meter(0.7.into());
     done.send(Ok(())).unwrap();
     assert_eq!(pending.wait().await.unwrap().chunks, 1);
     assert!(progress.try_recv().is_err());
     assert!(matches!(events.try_recv(), Ok(VoiceEvent::Stopped)));
-    assert!(matches!(events.try_recv(), Ok(VoiceEvent::Level(level)) if level == 0.7));
+    assert!(matches!(events.try_recv(), Ok(VoiceEvent::Level(pose)) if pose.level == 0.7));
 }
 
 async fn spoken_clips(
@@ -412,7 +412,7 @@ async fn spoken_clips(
             raw.into(),
             IntentOptions::default(),
             mode,
-            move |sentence, chunk, level| report.send((sentence, chunk, level)).unwrap(),
+            move |sentence, chunk, pose| report.send((sentence, chunk, pose.level)).unwrap(),
         )
         .unwrap();
     for &(text, _, _) in expected {
@@ -426,7 +426,7 @@ async fn spoken_clips(
         };
         // Even zero RMS is a consumed frame. Completing in the same poll must
         // drain that meter, not infer progress from a successful play result.
-        meter(0.0);
+        meter(0.0.into());
         done.send(Ok(())).unwrap();
     }
     let receipt = tokio::time::timeout(Duration::from_secs(2), reply.wait())
@@ -551,7 +551,7 @@ async fn successful_play_without_a_consumed_callback_cannot_advance_a_caption() 
             "First. Next.".into(),
             IntentOptions::default(),
             CaptionMode::Sentences,
-            move |sentence, chunk, level| report.send((sentence, chunk, level)).unwrap(),
+            move |sentence, chunk, pose| report.send((sentence, chunk, pose.level)).unwrap(),
         )
         .unwrap();
     let mut previous: Option<Meter> = None;
@@ -566,7 +566,7 @@ async fn successful_play_without_a_consumed_callback_cannot_advance_a_caption() 
         // A late delivery from clip one while clip two owns the same job
         // must not stand in for a callback from clip two.
         if let Some(stale) = previous.replace(meter) {
-            stale(0.9);
+            stale(0.9.into());
         }
         done.send(Ok(())).unwrap();
     }
@@ -609,7 +609,7 @@ async fn caption_callback_can_interrupt_its_own_clip_without_admitting_the_tail(
         SpeechPriority::Normal,
         IntentBehavior::Queue,
     );
-    meter(0.1);
+    meter(0.1.into());
     let outcome = reply.wait().await.unwrap();
     assert!(outcome.aborted && cancel.load(Ordering::Acquire));
     assert_eq!(outcome.chunks, 0);
@@ -635,7 +635,7 @@ async fn exact_caption_revocation_interrupt_and_duplicate_id_ignore_late_output(
                         ..Default::default()
                     },
                     CaptionMode::Sentences,
-                    move |i, part, level| report.send((source, i, part, level)).unwrap(),
+                    move |i, part, pose| report.send((source, i, part, pose.level)).unwrap(),
                 )
                 .unwrap()
         };
@@ -677,10 +677,10 @@ async fn exact_caption_revocation_interrupt_and_duplicate_id_ignore_late_output(
             panic!()
         };
         revoke();
-        late(0.99);
+        late(0.99.into());
         assert!(old_done.send(Ok(())).is_err());
         assert!(!cancel.load(Ordering::Acquire));
-        meter(0.2);
+        meter(0.2.into());
         done.send(Ok(())).unwrap();
         let receipt = waiting.await.unwrap();
         assert!(receipt.aborted);
@@ -871,13 +871,13 @@ async fn cancellation_suppresses_stale_rms_and_failures_without_poisoning_fresh_
     else {
         panic!()
     };
-    old_meter(0.25);
-    old_meter(0.75);
+    old_meter(0.25.into());
+    old_meter(0.75.into());
     let level = tokio::time::timeout(std::time::Duration::from_secs(2), events.recv())
         .await
         .unwrap()
         .unwrap();
-    assert!(matches!(level, VoiceEvent::Level(level) if level == 0.75));
+    assert!(matches!(level, VoiceEvent::Level(pose) if pose.level == 0.75));
     voice.stop();
     assert!(cancel.load(Ordering::Acquire));
     assert!(matches!(events.recv().await.unwrap(), VoiceEvent::Stopped));
@@ -892,15 +892,15 @@ async fn cancellation_suppresses_stale_rms_and_failures_without_poisoning_fresh_
     let Call::Play { meter, done, .. } = next(&mut calls).await else {
         panic!()
     };
-    old_meter(0.99);
+    old_meter(0.99.into());
     assert!(late.send(Err(VoiceError::Failed)).is_err());
     assert!(events.try_recv().is_err());
-    meter(0.4);
+    meter(0.4.into());
     let level = tokio::time::timeout(std::time::Duration::from_secs(2), events.recv())
         .await
         .unwrap()
         .unwrap();
-    assert!(matches!(level, VoiceEvent::Level(level) if level == 0.4));
+    assert!(matches!(level, VoiceEvent::Level(pose) if pose.level == 0.4));
     done.send(Ok(())).unwrap();
     assert!(old.wait().await.unwrap().aborted);
     assert!(!fresh.wait().await.unwrap().aborted);
@@ -1234,20 +1234,20 @@ async fn finished_clip_callbacks_cannot_drive_the_next_clip_in_the_same_utteranc
     };
     assert_eq!(text, "Second sentence.");
     assert!(!voice.is_playing());
-    stale(0.99);
+    stale(0.99.into());
     assert!(events.try_recv().is_err());
     done.send(Ok(pcm(0.2))).unwrap();
     let Call::Play { meter, done, .. } = next(&mut calls).await else {
         panic!()
     };
-    stale(0.98);
+    stale(0.98.into());
     assert!(events.try_recv().is_err());
-    meter(0.3);
+    meter(0.3.into());
     let event = tokio::time::timeout(std::time::Duration::from_secs(2), events.recv())
         .await
         .unwrap()
         .unwrap();
-    assert!(matches!(event, VoiceEvent::Level(level) if level == 0.3));
+    assert!(matches!(event, VoiceEvent::Level(pose) if pose.level == 0.3));
     done.send(Ok(())).unwrap();
     assert_eq!(intent.wait().await.unwrap().chunks, 2);
     assert!(matches!(events.recv().await.unwrap(), VoiceEvent::Stopped));

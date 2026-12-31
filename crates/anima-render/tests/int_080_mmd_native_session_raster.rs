@@ -9,7 +9,7 @@
 use anima_render::contract::{
     airi_render_handle, backend::BackendKind, ffi::TextureRegistry, CueStamp, TextureFormat,
 };
-use anima_render::mmd_native::{MmdNativeError, MmdNativeRenderer, MorphSlot};
+use anima_render::mmd_native::{MmdNativeRenderer, MorphSlot};
 use std::ffi::c_void;
 use std::path::Path;
 
@@ -26,8 +26,7 @@ fn renderer() -> MmdNativeRenderer {
 }
 
 /// Build a minimal valid PMX 2.0 document with the given `(name, global)` morph
-/// pairs. Includes one vowel morph ("あ") by default so the document can load
-/// (the driver rejects vowel-less models with `NoVowelMorphs`).
+/// pairs.
 fn build_minimal_pmx(morphs: &[(&str, &str)]) -> Vec<u8> {
     build_pmx(morphs, None)
 }
@@ -667,17 +666,16 @@ fn session_dispose_is_idempotent_and_releases_model() {
 }
 
 #[test]
-fn session_vowelless_model_rejected_with_typed_error() {
+fn session_vowelless_model_keeps_its_expression_during_speech() {
     let dir = tempfile::tempdir().expect("dir");
     let path = write_pmx(dir.path(), "vowelless.pmx", &[("笑い", "smile")]);
     let mut r = renderer();
-    let err = r.load(path.to_str().expect("utf8")).unwrap_err();
-    assert!(
-        matches!(err, MmdNativeError::NoVowelMorphs(_)),
-        "expected NoVowelMorphs variant, got {err:?}"
-    );
-    assert!(
-        err.to_string().contains("lip-sync cannot move the mouth"),
-        "{err}"
-    );
+    let (handle, _) = r.load(path.to_str().unwrap()).unwrap();
+    r.set_emotion(handle, "happy", "emotion", 1.0, CueStamp::default())
+        .unwrap();
+    r.set_visemes(handle, [1.0; 5]).unwrap();
+    let smile = r.render(handle, 0.5).unwrap().geometry.vertices[0].x;
+    assert!((smile + 0.6).abs() < 1e-5);
+    r.set_visemes(handle, [0.0; 5]).unwrap();
+    assert_eq!(r.render(handle, 0.0).unwrap().geometry.vertices[0].x, smile);
 }

@@ -25,8 +25,7 @@ fn renderer() -> MmdNativeRenderer {
 }
 
 /// Build a minimal valid PMX 2.0 document with the given `(name, global)` morph
-/// pairs. Includes one vowel morph ("あ") by default so the document can load
-/// (the driver rejects vowel-less models with `NoVowelMorphs`).
+/// pairs.
 fn build_minimal_pmx(morphs: &[(&str, &str)]) -> Vec<u8> {
     let enc = ENC_UTF8;
     let mut buf = base_header(enc, 0);
@@ -219,18 +218,24 @@ fn load_rejects_unsupported_version() {
 }
 
 #[test]
-fn load_rejects_vowelless_model() {
-    let dir = tempfile::tempdir().expect("dir");
-    let path = write_pmx(dir.path(), "vowelless.pmx", &[("笑い", "smile")]);
+fn loading_another_model_does_not_inherit_the_previous_vowels() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = write_pmx(dir.path(), "speaking.pmx", &[("お", "o")]);
     let mut renderer = renderer();
-    let err = renderer.load(path.to_str().expect("utf8")).unwrap_err();
-    assert!(
-        matches!(err, MmdNativeError::NoVowelMorphs(_)),
-        "expected NoVowelMorphs variant, got {err:?}"
+    let (first, _) = renderer.load(path.to_str().unwrap()).unwrap();
+    renderer
+        .set_visemes(first, [0.0, 0.0, 0.0, 0.0, 1.0])
+        .unwrap();
+    assert_eq!(
+        renderer.render(first, 0.0).unwrap().geometry.vertices[0].x,
+        -0.5
     );
-    assert!(
-        err.to_string().contains("lip-sync cannot move the mouth"),
-        "{err}"
+    renderer.dispose(first).unwrap();
+    let replacement = write_pmx(dir.path(), "replacement.pmx", &[("お", "o")]);
+    let (second, _) = renderer.load(replacement.to_str().unwrap()).unwrap();
+    assert_eq!(
+        renderer.render(second, 0.0).unwrap().geometry.vertices[0].x,
+        -1.0
     );
 }
 

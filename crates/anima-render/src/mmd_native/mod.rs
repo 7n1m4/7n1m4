@@ -16,14 +16,8 @@
 //! an id. A missing or corrupt document fails loudly with a typed
 //! [`MmdNativeError`] — never an empty frame and never a fabricated texture.
 //!
-//! Lip-sync is the vowel set and is an independent additive channel: setting
-//! the mouth-open weight never disturbs the blink loop, and switching emotion
-//! never zeroes either (the mixer only fades the expression slots and vowel
-//! accents the previous emotion owned).
-//!
-//! A model with **no** resolvable vowel morph cannot move its mouth. That is
-//! [`MmdNativeError::NoVowelMorphs`]: a loud failure, never a silently mute
-//! model.
+//! Speech owns the vowel slots independently of VMD and expression fades.
+//! Unbound vowels have no effect; a model without any still renders normally.
 //!
 //! # Deferred, deliberately
 //!
@@ -436,8 +430,7 @@ fn emotion_preset(tag: &str) -> Option<EmotionPreset> {
 /// Typed diagnostics for the MMD renderer.
 ///
 /// Every variant is a loud failure: the renderer never returns an empty frame
-/// or a fabricated texture id to paper over a missing document, an undecodable
-/// one, or a model that physically cannot lip-sync.
+/// or a fabricated texture id to paper over a missing or undecodable document.
 #[derive(Debug)]
 pub enum MmdNativeError {
     /// The file could not be read or parsed as PMX/VMD.
@@ -445,9 +438,6 @@ pub enum MmdNativeError {
     /// The document is not a model this driver can drive (no geometry, no
     /// material data, an undecodable base colour, or an unknown emotion tag).
     UnsupportedDocument(String),
-    /// The model has no morph matching any vowel candidate, so lip-sync cannot
-    /// move its mouth. Reported instead of silently producing a mute model.
-    NoVowelMorphs(String),
 }
 
 impl std::fmt::Display for MmdNativeError {
@@ -457,10 +447,6 @@ impl std::fmt::Display for MmdNativeError {
             MmdNativeError::UnsupportedDocument(message) => {
                 write!(f, "unsupported mmd document: {message}")
             }
-            MmdNativeError::NoVowelMorphs(model) => write!(
-                f,
-                "mmd model {model} has no vowel mouth morphs (あ/い/う/え/お); lip-sync cannot move the mouth"
-            ),
         }
     }
 }
@@ -853,7 +839,7 @@ pub(crate) struct Model {
     weights: [f32; 14],
     /// Mouth-open weight the platform last applied (the lip-sync sink).
     lip_sync_sink: f32,
-    viseme_sink: Option<[f32; 5]>,
+    viseme_sink: [f32; 5],
     /// Last applied emotion cue.
     emotion: (String, String, f32),
     /// Sequencing stamp of the last emotion cue (`seq`/`tsMs`).
@@ -883,8 +869,7 @@ pub(crate) struct Model {
 }
 
 impl Model {
-    /// Advance the clock, the VMD tracks, the emotion cross-fade and the
-    /// mouth-open channel, then re-shade.
+    /// Advance motion and expressions, retaining the latest speech pose.
     fn tick(&mut self, delta_seconds: f32) {
         let dt = delta_seconds.max(0.0);
         self.time_seconds += dt;
@@ -935,7 +920,6 @@ impl Model {
             }
         }
         self.advance_emotion(dt);
-        self.reassert_lip_sync();
         self.resolve_positions();
         self.shade();
     }
@@ -951,27 +935,6 @@ impl Model {
             let index = slot_index(slot);
             self.weights[index] =
                 self.emotion_from[index] + (self.emotion_to[index] - self.emotion_from[index]) * t;
-        }
-        for slot in VOWEL_SLOTS {
-            let index = slot_index(slot);
-            self.weights[index] =
-                self.emotion_from[index] + (self.emotion_to[index] - self.emotion_from[index]) * t;
-        }
-    }
-
-    /// Re-assert the mouth-open weight after the emotion cross-fade.
-    ///
-    /// Lip-sync is an independent additive channel: an emotion cross-fade must
-    /// never fade it out, so the `あ` slot is restored to the live sink value
-    /// (capped) every tick.
-    fn reassert_lip_sync(&mut self) {
-        if let Some(weights) = self.viseme_sink {
-            for (slot, weight) in VOWEL_SLOTS.into_iter().zip(weights) {
-                self.weights[slot_index(slot)] = weight;
-            }
-        } else {
-            let index = slot_index(MorphSlot::VowelA);
-            self.weights[index] = self.weights[index].max(self.lip_sync_sink * MOUTH_OPEN_CAP);
         }
     }
 
@@ -1374,9 +1337,7 @@ impl MmdNativeRenderer {
 
     /// Load a `.pmx` and return its handle.
     ///
-    /// Fails loudly with [`MmdNativeError::NoVowelMorphs`] when the model has
-    /// no vowel morph (lip-sync would be a lie), and with
-    /// [`MmdNativeError::UnsupportedDocument`] when it has no renderable
+    /// Fails with [`MmdNativeError::UnsupportedDocument`] when it has no renderable
     /// geometry or no material data — never an empty render and never a
     /// fabricated texture.
     pub fn load(
@@ -1458,9 +1419,6 @@ impl MmdNativeRenderer {
             }
         }
         let mixer = MorphMixer::resolve(&document);
-        if mixer.resolved_vowels().is_empty() {
-            return Err(MmdNativeError::NoVowelMorphs(document.name.clone()));
-        }
 
         // Decode each material's base colour once and let the platform mint a
         // texture id for it. Materials that resolve to the same file share a
@@ -1570,7 +1528,7 @@ impl MmdNativeRenderer {
             time_seconds: 0.0,
             weights: [0.0; 14],
             lip_sync_sink: 0.0,
-            viseme_sink: None,
+            viseme_sink: [0.0; 5],
             emotion: (String::new(), String::new(), 0.0),
             emotion_stamp: CueStamp::default(),
             emotion_from: [0.0; 14],
@@ -1639,21 +1597,20 @@ impl MmdNativeRenderer {
         Ok(model.frame())
     }
 
-    /// Set the continuous mouth-open weight in `[0, 1]` (the `あ` channel).
+    /// Drive the first available vowel (prefer `あ`) when only level is known.
     ///
     /// Records the clamped level unconditionally; when the model has no vowel
     /// morphs the morph write is a no-op rather than error-spamming every frame.
     pub fn set_lip_sync(&mut self, handle: airi_render_handle, weight: f32) -> anyhow::Result<()> {
         let model = self.model_mut(handle)?;
         model.lip_sync_sink = clamp_finite(weight, 0.0, 1.0);
-        if model.viseme_sink.take().is_some() {
-            for slot in VOWEL_SLOTS {
-                model.weights[slot_index(slot)] = 0.0;
+        model.viseme_sink = [0.0; 5];
+        let mut opening = model.lip_sync_sink * MOUTH_OPEN_CAP;
+        for slot in VOWEL_SLOTS {
+            if model.mixer.slot(slot).is_some() {
+                model.weights[slot_index(slot)] = opening;
+                opening = 0.0;
             }
-        }
-        if !model.mixer.resolved_vowels().is_empty() {
-            let index = slot_index(MorphSlot::VowelA);
-            model.weights[index] = model.lip_sync_sink * MOUTH_OPEN_CAP;
         }
         Ok(())
     }
@@ -1665,14 +1622,17 @@ impl MmdNativeRenderer {
         weights: [f32; 5],
     ) -> anyhow::Result<()> {
         let model = self.model_mut(handle)?;
-        model.viseme_sink = Some(weights.map(|v| clamp_finite(v, 0.0, 1.0)));
-        model.reassert_lip_sync();
+        model.lip_sync_sink = 0.0;
+        model.viseme_sink = weights.map(|v| clamp_finite(v, 0.0, 1.0));
+        for (slot, weight) in VOWEL_SLOTS.into_iter().zip(model.viseme_sink) {
+            model.weights[slot_index(slot)] = weight;
+        }
         Ok(())
     }
 
     /// Read the last explicit five-vowel frame in aa, ih, ou, ee, oh order.
     pub fn visemes(&self, handle: airi_render_handle) -> anyhow::Result<[f32; 5]> {
-        Ok(self.model(handle)?.viseme_sink.unwrap_or([0.0; 5]))
+        Ok(self.model(handle)?.viseme_sink)
     }
 
     /// Apply one expression/motion/vfx cue by semantic tag.
@@ -1703,9 +1663,6 @@ impl MmdNativeRenderer {
             model.emotion_from = model.weights;
             model.emotion_to = model.weights;
             for slot in EXPRESSION_SLOTS {
-                model.emotion_to[slot_index(slot)] = 0.0;
-            }
-            for slot in VOWEL_SLOTS {
                 model.emotion_to[slot_index(slot)] = 0.0;
             }
             for (slot, value) in preset.influences {
@@ -3152,17 +3109,6 @@ mod tdd_w159_tests {
     }
 
     #[test]
-    fn mmd_native_error_display_no_vowel_morphs() {
-        let err = MmdNativeError::NoVowelMorphs("model.pmx".to_string());
-        let text = err.to_string();
-        assert!(
-            text.contains("model.pmx has no vowel mouth morphs"),
-            "{text}"
-        );
-        assert!(text.contains("lip-sync cannot move the mouth"), "{text}");
-    }
-
-    #[test]
     fn mmd_native_error_from_mmd_error_is_load() {
         use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -3534,15 +3480,7 @@ mod tdd_tracka_a19b_tests {
     #[test]
     fn a19b_mmd_vowelless_set_lip_sync_records_clamped_level_without_error() {
         let dir = tempfile::tempdir().expect("dir");
-        let (mut renderer, handle) = load_model(dir.path(), &[("あ", "a"), ("笑い", "smile")]);
-
-        // Replace the model's mixer with a vowel-less document mixer (no あ/い/う/え/お).
-        let vowelless_path = dir.path().join("vowelless.pmx");
-        std::fs::write(&vowelless_path, build_minimal_pmx(&[("笑い", "smile")]))
-            .expect("write vowelless pmx");
-        let vowelless_doc =
-            anima_mmd::MmdModel::from_path(&vowelless_path).expect("parse vowelless pmx");
-        renderer.model_mut(handle).unwrap().mixer = MorphMixer::resolve(&vowelless_doc);
+        let (mut renderer, handle) = load_model(dir.path(), &[("笑い", "smile")]);
         assert!(renderer.resolved_vowels(handle).is_empty());
 
         // Must record clamped lip-sync sink and return Ok(()) without mutating VowelA morph.

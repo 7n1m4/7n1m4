@@ -134,7 +134,7 @@ struct Model {
     texture_ids: Vec<u32>,
     /// Colour and depth storage are reused across frames.
     output: RasterTarget,
-    camera: Camera,
+    head_uv: Option<[f32; 2]>,
     /// Last applied sinks, read back by the getters.
     lip_sync_sink: f32,
     viseme_sink: crate::vrm::lipsync::VisemeWeights,
@@ -302,7 +302,7 @@ impl VrmNativeRenderer {
             emissive_by_material,
             texture_ids: rollback.commit(),
             output: RasterTarget::new(OUTPUT_SIZE, OUTPUT_SIZE),
-            camera: Camera::default(),
+            head_uv: None,
             lip_sync_sink: 0.0,
             viseme_sink: crate::vrm::lipsync::VisemeWeights::default(),
             emotion: (String::new(), String::new(), 0.0),
@@ -576,11 +576,12 @@ impl Model {
                 max_y = max_y.max(v[1]);
             }
         }
+        self.head_uv = None;
         if min_x == f32::MAX {
             return;
         }
         let height = (max_y - min_y).max(0.001);
-        self.camera = Camera {
+        let camera = Camera {
             center: [(min_x + max_x) * 0.5, (min_y + max_y) * 0.5],
             scale: self.output.height as f32 / height,
         };
@@ -591,8 +592,13 @@ impl Model {
             &self.pages,
             &self.page_by_material,
             &self.emissive_by_material,
-            &self.camera,
+            &camera,
         );
+        if let Some(head) = self.engine.head_position() {
+            let [x, y] = camera.project(head, &self.output);
+            let uv = [x / self.output.width as f32, y / self.output.height as f32];
+            self.head_uv = uv.iter().all(|v| v.is_finite()).then_some(uv);
+        }
     }
 
     /// The frozen-contract frame for the current output page.
@@ -833,6 +839,32 @@ pub unsafe extern "C" fn anima_vrm_page(
     if pixel_cap != 0 && !out_pixels.is_null() {
         std::ptr::copy_nonoverlapping(pixels.as_ptr(), out_pixels, pixels.len());
     }
+    VRM_OK
+}
+
+/// Read the head projected during the last shading pass without advancing it.
+///
+/// # Safety
+/// `renderer` must be live and `out_uv` must have room for two floats.
+#[no_mangle]
+unsafe extern "C" fn anima_vrm_head_uv(
+    renderer: *const VrmCInstance,
+    id: u64,
+    out_uv: *mut f32,
+) -> i32 {
+    if renderer.is_null() || out_uv.is_null() {
+        return VRM_ERR;
+    }
+    let handle = airi_render_handle { id, texture_id: 0 };
+    let Some(uv) = (*renderer)
+        .renderer
+        .model(handle)
+        .ok()
+        .and_then(|m| m.head_uv)
+    else {
+        return VRM_ERR;
+    };
+    out_uv.cast::<[f32; 2]>().write(uv);
     VRM_OK
 }
 

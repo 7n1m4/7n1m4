@@ -80,7 +80,7 @@ fn back(s: &mut State, tx: &mut Tx) {
 }
 
 pub(super) fn trigger(s: &State) -> El {
-    let kit = &s.theme.kit;
+    let kit = &s.conversation_theme().kit;
     let expanded = current(s).is_some();
     let button = IconButton::new(&glyphs::PLUS)
         .variant(IconButtonVariant::Ghost)
@@ -142,11 +142,13 @@ pub(crate) fn overlay(s: &State, layout: El) -> El {
     if s.mobile {
         menu = menu.boundary("mobile-content");
     }
-    let mut kit = s.theme.kit.clone();
-    kit.metrics.popup_row = Some(PopupRowMetrics {
-        height: 48.,
-        ..PopupRowMetrics::kit(&kit)
-    });
+    let mut kit = s.conversation_theme().kit.clone();
+    let mut row = kit
+        .metrics
+        .popup_row
+        .unwrap_or_else(|| PopupRowMetrics::kit(&kit));
+    row.height = row.height.max(48.);
+    kit.metrics.popup_row = Some(row);
     let mut layer = Vec::new();
     menu.build_overlay(&kit, &mut layer);
     // This flat menu mounts the scrim first, then the modal surface. Back must

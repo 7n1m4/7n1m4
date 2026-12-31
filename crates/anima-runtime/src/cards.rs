@@ -6,6 +6,7 @@
 //! explicitly; reading the typed view never rewrites or normalizes saved data.
 
 use std::collections::HashSet;
+use std::fmt::Write;
 
 use anima_core::cards::{
     extract_card_document_from_png, parse_card_json, AiriOutfit, CharacterCard, WrappedCard,
@@ -328,8 +329,8 @@ impl RuntimeHandle {
             return Err(CardError::InvalidDocument);
         }
         let outfit_id = outfit_id.to_owned();
-        self.mutate_saved_card(id, original, move |document| {
-            select_outfit(document, &outfit_id)
+        self.mutate_saved_card(id, original, move |source| {
+            select_outfit_document(source, &outfit_id)
         })
         .await
     }
@@ -363,16 +364,8 @@ impl RuntimeHandle {
     ) -> Result<StoredCard, CardError> {
         let id = identifier(id)?;
         let model_id = identifier(model_id)?;
-        self.mutate_saved_card(id, None, move |document| {
-            mutate_airi_mirrors(document, |airi| {
-                for stale in MODEL_KINDS {
-                    airi.remove(stale);
-                }
-                if let Some(legacy) = airi.get_mut("displayModelId") {
-                    *legacy = Value::String(model_id.clone());
-                }
-                set_active_field(airi, "displayModelId", &model_id)
-            })
+        self.mutate_saved_card(id, None, move |source| {
+            edit_mirrors(source, |airi| model_fields(airi, &model_id, None))
         })
         .await
     }
@@ -387,10 +380,8 @@ impl RuntimeHandle {
     ) -> Result<StoredCard, CardError> {
         let id = identifier(id)?;
         let scene_id = identifier(scene_id)?;
-        self.mutate_saved_card(id, None, move |document| {
-            mutate_airi_mirrors(document, |airi| {
-                set_active_field(airi, "activeBackgroundId", &scene_id)
-            })
+        self.mutate_saved_card(id, None, move |source| {
+            edit_mirrors(source, |_| active_fields("activeBackgroundId", &scene_id))
         })
         .await
     }
@@ -399,7 +390,7 @@ impl RuntimeHandle {
         &self,
         id: String,
         original: Option<StoredCard>,
-        mutation: impl FnOnce(&mut Value) -> Result<(), CardError> + Send + 'static,
+        mutation: impl FnOnce(&str) -> Result<String, CardError> + Send + 'static,
     ) -> Result<StoredCard, CardError> {
         self.write(move |s| mutate_document(s, &id, original.as_ref(), mutation))
             .await
@@ -534,20 +525,8 @@ pub(crate) fn save_card_model(
     if !MODEL_KINDS.contains(&kind) || path.trim().is_empty() {
         return Err(CardError::InvalidDocument);
     }
-    mutate_document(services, id, None, |document| {
-        mutate_airi_mirrors(document, |airi| {
-            for stale in MODEL_KINDS {
-                airi.remove(stale);
-            }
-            if let Some(legacy) = airi.get_mut("displayModelId") {
-                *legacy = Value::String(String::new());
-            }
-            airi.insert(
-                kind.to_owned(),
-                serde_json::json!({"source": "file", "file": path}),
-            );
-            set_active_field(airi, "displayModelId", "")
-        })
+    mutate_document(services, id, None, |source| {
+        edit_mirrors(source, |airi| model_fields(airi, "", Some((kind, path))))
     })
 }
 
@@ -555,14 +534,11 @@ fn mutate_document(
     services: &crate::Services,
     id: &str,
     original: Option<&StoredCard>,
-    mutation: impl FnOnce(&mut Value) -> Result<(), CardError>,
+    mutation: impl FnOnce(&str) -> Result<String, CardError>,
 ) -> Result<StoredCard, CardError> {
     let repo = CardRepo::new(services.core.db.clone());
     let saved = current_card(&repo, id, original)?;
-    let mut document: Value =
-        serde_json::from_str(&saved.document).map_err(|_| CardError::InvalidJson)?;
-    mutation(&mut document)?;
-    let document = serde_json::to_string(&document).map_err(|_| CardError::InvalidDocument)?;
+    let document = mutation(&saved.document)?;
     commit_card(services, saved, None, document)
 }
 
@@ -643,45 +619,87 @@ fn listing_name(name: &str) -> Result<String, CardError> {
 
 const MODEL_KINDS: [&str; 5] = ["vrm", "live2d", "mmd", "spine", "tachie"];
 
-fn object_entry<'a>(
-    object: &'a mut serde_json::Map<String, Value>,
-    key: &str,
-) -> Result<&'a mut serde_json::Map<String, Value>, CardError> {
-    let value = object
-        .entry(key.to_owned())
-        .or_insert_with(|| serde_json::json!({}));
-    if value.is_null() {
-        *value = serde_json::json!({});
-    }
-    value.as_object_mut().ok_or(CardError::InvalidDocument)
+type Fields = Vec<(&'static str, Edit)>;
+
+fn active_fields(field: &'static str, value: &str) -> Fields {
+    ["active_state", "modules"]
+        .into_iter()
+        .map(|group| (group, Edit::field(field, Edit::Set(Value::from(value)))))
+        .collect()
 }
 
-fn mutate_airi_mirrors(
-    document: &mut Value,
-    mut mutation: impl FnMut(&mut serde_json::Map<String, Value>) -> Result<(), CardError>,
-) -> Result<(), CardError> {
-    let root = document.as_object_mut().ok_or(CardError::InvalidDocument)?;
-    let extensions = object_entry(root, "extensions")?;
-    mutation(object_entry(extensions, "airi")?)?;
-    if let Some(data) = root.get_mut("data").and_then(Value::as_object_mut) {
-        let extensions = object_entry(data, "extensions")?;
-        mutation(object_entry(extensions, "airi")?)?;
+fn model_fields(airi: &Value, id: &str, file: Option<(&str, &str)>) -> Fields {
+    let mut fields = active_fields("displayModelId", id);
+    if airi.get("displayModelId").is_some() {
+        fields.push(("displayModelId", Edit::Set(Value::from(id))));
     }
-    Ok(())
+    for kind in MODEL_KINDS {
+        if let Some((_, path)) = file.filter(|(selected, _)| *selected == kind) {
+            let descriptor = serde_json::json!({"source": "file", "file": path});
+            fields.push((kind, Edit::Set(descriptor)));
+        } else if airi.get(kind).is_some() {
+            fields.push((kind, Edit::Delete));
+        }
+    }
+    fields
 }
 
-fn set_active_field(
-    airi: &mut serde_json::Map<String, Value>,
-    field: &str,
-    value: &str,
-) -> Result<(), CardError> {
-    for group in ["active_state", "modules"] {
-        object_entry(airi, group)?.insert(field.to_owned(), Value::String(value.to_owned()));
+fn edit_mirrors(source: &str, fields: impl Fn(&Value) -> Fields) -> Result<String, CardError> {
+    let document: Value = serde_json::from_str(source).map_err(|_| CardError::InvalidJson)?;
+    if !document.is_object() {
+        return Err(CardError::InvalidDocument);
     }
-    Ok(())
+    let edits = mirror_fields(&document, fields);
+    Edit::Object(edits).apply(source)
 }
 
-fn select_outfit(document: &mut Value, selected_id: &str) -> Result<(), CardError> {
+// Only an existing object-valued data member is a second mirror host. An
+// empty edit for a host must not create extensions or airi during removal.
+fn mirror_fields(document: &Value, fields: impl Fn(&Value) -> Fields) -> Fields {
+    let mut edits = Vec::new();
+    for (wrapped, host) in [(false, document), (true, &document["data"])] {
+        if !host.is_object() {
+            continue;
+        }
+        let changes = fields(&host["extensions"]["airi"]);
+        if changes.is_empty() {
+            continue;
+        }
+        let airi = Edit::field("airi", Edit::Object(changes));
+        if wrapped {
+            edits.push(("data", Edit::field("extensions", airi)));
+        } else {
+            edits.push(("extensions", airi));
+        }
+    }
+    edits
+}
+
+pub(super) fn clear_card_background(source: &str, id: &str) -> Result<Option<String>, CardError> {
+    let document: Value = serde_json::from_str(source).map_err(|_| CardError::InvalidJson)?;
+    let changes = mirror_fields(&document, |airi| {
+        ["active_state", "modules"]
+            .into_iter()
+            .filter(|group| airi[*group]["activeBackgroundId"].as_str().map(str::trim) == Some(id))
+            .map(|group| {
+                (
+                    group,
+                    Edit::field("activeBackgroundId", Edit::Set(Value::from("none"))),
+                )
+            })
+            .collect()
+    });
+    if changes.is_empty() {
+        return Ok(None);
+    }
+    Edit::Object(changes).apply(source).map(Some)
+}
+
+/// Select one exact outfit ID in a saved document or an unsaved editor draft.
+/// Only the canonical list's `defaultEnabled` flags change. Invalid lists,
+/// duplicate or blank IDs and missing selections fail without writing anything.
+pub fn select_outfit_document(source: &str, selected_id: &str) -> Result<String, CardError> {
+    let document: Value = serde_json::from_str(source).map_err(|_| CardError::InvalidJson)?;
     let canonical = [
         ("/data/extensions/airi", "/data/extensions/airi/outfits"),
         ("/extensions/airi", "/extensions/airi/outfits"),
@@ -702,12 +720,12 @@ fn select_outfit(document: &mut Value, selected_id: &str) -> Result<(), CardErro
         canonical
     };
     let outfits = document
-        .pointer_mut(path)
-        .and_then(Value::as_array_mut)
+        .pointer(path)
+        .and_then(Value::as_array)
         .ok_or(CardError::InvalidDocument)?;
     let mut ids = HashSet::with_capacity(outfits.len());
-    let mut found = false;
-    for item in outfits.iter() {
+    let mut selected = None;
+    for (index, item) in outfits.iter().enumerate() {
         // Serde can also decode a positional sequence as a struct, but we
         // must be able to patch a named property on the original JSON object.
         if !item.is_object() {
@@ -717,19 +735,18 @@ fn select_outfit(document: &mut Value, selected_id: &str) -> Result<(), CardErro
         if outfit.id.trim().is_empty() {
             return Err(CardError::InvalidDocument);
         }
-        found |= outfit.id == selected_id;
+        if outfit.id == selected_id {
+            selected = Some(index);
+        }
         if !ids.insert(outfit.id) {
             return Err(CardError::InvalidDocument);
         }
     }
-    if !found {
-        return Err(CardError::InvalidDocument);
-    }
-    for item in outfits {
-        let enabled = item["id"].as_str() == Some(selected_id);
-        item["defaultEnabled"] = Value::Bool(enabled);
-    }
-    Ok(())
+    let rows = Edit::Outfits(selected.ok_or(CardError::InvalidDocument)?);
+    path.trim_start_matches('/')
+        .rsplit('/')
+        .fold(rows, |edit, key| Edit::field(key, edit))
+        .apply(source)
 }
 
 fn scan_cards(
@@ -822,6 +839,112 @@ fn visit_members(
             .trim_start();
     }
     Ok(())
+}
+
+// The decoded Value is a read-only projection. Only newly authored values
+// may pass through serde's encoder: even a vendor ID inside an edited outfit
+// can exceed u64. Distinguish replacing a descriptor from editing its fields.
+enum Edit {
+    Set(Value),
+    Delete,
+    Object(Fields),
+    Outfits(usize),
+}
+
+impl Edit {
+    fn field(key: &'static str, edit: Self) -> Self {
+        Self::Object(vec![(key, edit)])
+    }
+
+    fn apply(self, source: &str) -> Result<String, CardError> {
+        let mut out = String::with_capacity(source.len());
+        self.write(source, &mut out)?;
+        Ok(out)
+    }
+
+    fn write(&self, source: &str, out: &mut String) -> Result<(), CardError> {
+        match self {
+            Self::Set(value) => write!(out, "{value}").map_err(|_| CardError::InvalidDocument)?,
+            Self::Delete => unreachable!("deletions are handled by the enclosing object"),
+            Self::Object(fields) => {
+                let source = if source == "null" { "{}" } else { source };
+                let mut seen = vec![false; fields.len()];
+                out.push('{');
+                let start = out.len();
+                visit_members(source, |key, key_start, span| {
+                    let change = fields.iter().position(|(name, _)| *name == key);
+                    if let Some(index) = change {
+                        // Reject ambiguity only on the path being edited.
+                        if std::mem::replace(&mut seen[index], true) {
+                            return Err(CardError::InvalidDocument);
+                        }
+                        if matches!(fields[index].1, Self::Delete) {
+                            return Ok(());
+                        }
+                    }
+                    if out.len() != start {
+                        out.push(',');
+                    }
+                    if let Some(index) = change {
+                        out.push_str(&source[key_start..span.start]);
+                        fields[index].1.write(&source[span], out)?;
+                    } else {
+                        out.push_str(&source[key_start..span.end]);
+                    }
+                    Ok(())
+                })?;
+                for ((key, edit), present) in fields.iter().zip(seen) {
+                    if present || matches!(edit, Self::Delete) {
+                        continue;
+                    }
+                    if out.len() != start {
+                        out.push(',');
+                    }
+                    // Inserted names are static ASCII keys owned by these editors.
+                    out.push('"');
+                    out.push_str(key);
+                    out.push_str("\":");
+                    edit.write("null", out)?;
+                }
+                out.push('}');
+            }
+            Self::Outfits(selected) => {
+                // Validation established an array of objects in this exact order.
+                let mut rest = source
+                    .strip_prefix('[')
+                    .ok_or(CardError::InvalidDocument)?
+                    .trim_start();
+                let enabled = Self::field("defaultEnabled", Self::Set(Value::Bool(true)));
+                let disabled = Self::field("defaultEnabled", Self::Set(Value::Bool(false)));
+                out.push('[');
+                let mut index = 0;
+                while !rest.starts_with(']') {
+                    let mut rows = serde_json::Deserializer::from_str(rest)
+                        .into_iter::<serde::de::IgnoredAny>();
+                    rows.next()
+                        .and_then(Result::ok)
+                        .ok_or(CardError::InvalidDocument)?;
+                    let (row, tail) = rest.split_at(rows.byte_offset());
+                    if index != 0 {
+                        out.push(',');
+                    }
+                    let edit = if index == *selected {
+                        &enabled
+                    } else {
+                        &disabled
+                    };
+                    edit.write(row, out)?;
+                    index += 1;
+                    rest = tail.trim_start();
+                    if let Some(next) = rest.strip_prefix(',') {
+                        rest = next.trim_start();
+                    }
+                }
+                out.push(']');
+            }
+        }
+        Ok(())
+    }
 }
 
 fn member_span(object: &str, field: &str) -> Option<std::ops::Range<usize>> {

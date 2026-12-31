@@ -56,20 +56,16 @@ struct MaterialTextures {
 
 /// Names of presets that are driven by the idle/lip-sync controllers rather
 /// than the emotion map (normalized spellings).
-const LIP_PRESETS: &[&str] = &["aa", "a"];
+const VOWELS: [[&str; 2]; 5] = [
+    ["aa", "a"],
+    ["ih", "i"],
+    ["ou", "u"],
+    ["ee", "e"],
+    ["oh", "o"],
+];
 const BLINK_PRESETS: &[&str] = &["blink", "blinkl", "blinkr", "blinkleft", "blinkright"];
 const LOOK_PRESETS: &[&str] = &["lookup", "lookdown", "lookleft", "lookright"];
 const SKIP_EMOTIONS: &[&str] = &[
-    "aa",
-    "a",
-    "ih",
-    "i",
-    "ou",
-    "u",
-    "ee",
-    "e",
-    "oh",
-    "o", // vowels
     "blink",
     "blinkl",
     "blinkr",
@@ -165,7 +161,8 @@ pub struct Engine {
     /// Static idle deltas in each upper arm's own bind frame.
     arm_rest: [Option<(usize, Quat)>; 2],
     emotion_map: HashMap<String, HashMap<String, f32>>,
-    lip_raw: Vec<String>,
+    vowels: [Vec<String>; 5],
+    head_position: Option<[f32; 3]>,
     blink_raw: Vec<String>,
     // Controllers.
     idle: IdleController,
@@ -325,15 +322,18 @@ impl Engine {
 
         // ---- Morph buckets ------------------------------------------------
         // Raw preset names (as bound in the document) drive lip-sync/blink.
-        let mut lip_raw = Vec::new();
+        let mut vowels: [Vec<String>; 5] = Default::default();
         let mut blink_raw = Vec::new();
         let mut emotion_map: HashMap<String, HashMap<String, f32>> = HashMap::new();
         for prim in &primitives {
             for morph in &prim.morphs {
                 let norm = normalize_preset(&morph.preset);
-                if LIP_PRESETS.contains(&norm.as_str()) {
-                    if !lip_raw.contains(&morph.preset) {
-                        lip_raw.push(morph.preset.clone());
+                if let Some(index) = VOWELS
+                    .iter()
+                    .position(|names| names.contains(&norm.as_str()))
+                {
+                    if !vowels[index].contains(&morph.preset) {
+                        vowels[index].push(morph.preset.clone());
                     }
                     continue;
                 }
@@ -570,7 +570,8 @@ impl Engine {
             material_textures,
             arm_rest,
             emotion_map: emotion_map.clone(),
-            lip_raw,
+            vowels,
+            head_position: None,
             blink_raw,
             idle,
             gaze: GazeController::new(),
@@ -601,7 +602,12 @@ impl Engine {
 
     /// The document-spelled mouth (lip-sync) presets, in document order.
     pub fn lip_raw(&self) -> &[String] {
-        &self.lip_raw
+        &self.vowels[0]
+    }
+
+    /// Final posed world position for the projected head anchor of this frame.
+    pub(crate) fn head_position(&self) -> Option<[f32; 3]> {
+        self.head_position
     }
 
     /// The document-spelled blink presets, in document order.
@@ -692,7 +698,7 @@ impl Engine {
     /// Feed a lip-sync amplitude sample (0..1).
     pub fn set_lip_sync(&mut self, amplitude: f32) {
         if self.visemes.take().is_some() {
-            for preset in ["aa", "a", "ih", "i", "ou", "u", "ee", "e", "oh", "o"] {
+            for preset in self.vowels.iter().flatten() {
                 self.expressions.apply_external(preset, 0.0);
             }
         }
@@ -702,6 +708,7 @@ impl Engine {
     /// Drive the five vowel presets independently; scalar smoothing is bypassed
     /// because the played-PCM viseme driver already owns attack and release.
     pub fn set_visemes(&mut self, weights: super::lipsync::VisemeWeights) {
+        self.lip_sync = LipSync::new();
         self.visemes = Some(weights);
     }
 
@@ -770,21 +777,20 @@ impl Engine {
             self.expressions.apply_external(raw, blink_weight);
         }
         if let Some(weights) = self.visemes {
-            for (index, presets) in [
-                ["aa", "a"],
-                ["ih", "i"],
-                ["ou", "u"],
-                ["ee", "e"],
-                ["oh", "o"],
-            ]
-            .iter()
-            .enumerate()
-            {
-                for preset in presets {
-                    self.expressions.apply_external(preset, weights.0[index]);
+            // On partial rigs, preserve mouth opening for unsupported vowels
+            // without also opening aa when a supported vowel is dominant.
+            let mut channels = weights.0;
+            for index in 1..channels.len() {
+                if self.vowels[index].is_empty() {
+                    channels[0] = channels[0].max(channels[index]);
                 }
             }
-        } else if let Some(first) = self.lip_raw.first() {
+            for (presets, weight) in self.vowels.iter().zip(channels) {
+                for preset in presets {
+                    self.expressions.apply_external(preset, weight);
+                }
+            }
+        } else if let Some(first) = self.vowels[0].first() {
             self.expressions.apply_external(first, lip_weight);
         }
 
@@ -899,6 +905,12 @@ impl Engine {
 
         // ---- World matrices (final) -----------------------------------------
         let world = self.compose_world(&cur_t, &cur_r, &cur_s);
+        self.head_position = self
+            .bones
+            .get("head")
+            .and_then(|&node| world.get(node))
+            .map(|transform| transform.translation().to_array())
+            .filter(|xyz| xyz.iter().all(|v| v.is_finite()));
 
         // ---- Joint skinning matrices ----------------------------------------
         let joint_mats: Vec<Mat4> = self
@@ -1320,7 +1332,8 @@ mod tdd_w133_tests {
             mtoon: Vec::new(),
             material_textures: MaterialTextures::default(),
             arm_rest: [None; 2],
-            lip_raw: vec!["aa".to_string()],
+            vowels: [vec!["aa".to_string()], vec![], vec![], vec![], vec![]],
+            head_position: None,
             blink_raw: Vec::new(),
             idle: IdleController::default(),
             gaze: GazeController::new(),
@@ -1479,6 +1492,29 @@ mod tdd_w133_tests {
             e.tick(100.0);
         }
         assert!((e.expressions().weight("joyPreset") - 0.4).abs() < 1e-6);
+    }
+
+    #[test]
+    fn partial_vrm_falls_back_for_missing_shapes_and_resets_without_decay() {
+        use super::super::lipsync::VisemeWeights;
+        let mut e = empty_engine(HashMap::new());
+        e.vowels[1].push("I".to_owned());
+        e.set_lip_sync(1.);
+        e.tick(16.);
+        e.set_visemes(VisemeWeights::new([0., 0.6, 0., 0., 0.]));
+        e.tick(16.);
+        assert_eq!(e.expressions().weight("I"), 0.6);
+        assert_eq!(e.expressions().weight("aa"), 0.);
+        e.set_visemes(VisemeWeights::new([0., 0., 0.6, 0., 0.]));
+        e.tick(16.);
+        assert_eq!(e.expressions().weight("I"), 0.);
+        assert_eq!(e.expressions().weight("aa"), 0.6);
+        e.set_visemes(VisemeWeights::default());
+        e.tick(1.);
+        assert_eq!(e.expressions().weight("aa"), 0.);
+        e.set_lip_sync(0.1);
+        e.tick(1.);
+        assert_eq!(e.expressions().weight("aa"), 0.1);
     }
 
     #[test]

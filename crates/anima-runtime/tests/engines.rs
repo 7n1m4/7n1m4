@@ -631,6 +631,111 @@ async fn explicit_hearing_default_never_borrows_a_literal_star_accounts_key() {
 }
 
 #[tokio::test]
+async fn audition_uses_only_the_reviewed_account_voice_and_text_without_changing_chat() {
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+
+    let (_directory, runtime) = runtime().await;
+    let handle = runtime.handle();
+    let server = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+        .await
+        .unwrap();
+    let endpoint = format!("http://{}/v1/", server.local_addr().unwrap());
+    let family = "openai-compatible-audio-speech";
+    let account = |instance: &str| ProviderEdit {
+        id: family.into(),
+        instance_id: instance.into(),
+        model: format!("{instance}-model"),
+        enabled: instance != "disabled",
+        primary: instance == "chat",
+        base_url: Some(endpoint.clone()),
+        api_key: Some(format!("fixture-key-{instance}")),
+        ..Default::default()
+    };
+    for instance in ["chat", "try", "disabled"] {
+        handle.save_provider(account(instance)).await.unwrap();
+    }
+    let before = handle
+        .update::<SpeechSettings>(move |s| {
+            s.active_provider = family.into();
+            s.active_model = "chat-model".into();
+            s.voice = "chat-voice".into();
+            s.enabled = true;
+            s.output_volume = 1.0;
+        })
+        .await
+        .unwrap();
+    let choices = handle.audition_accounts().await.unwrap();
+    assert!(!format!("{choices:?}").contains("fixture-key"));
+    assert!(!choices
+        .iter()
+        .any(|row| row.selector().ends_with(":disabled")));
+    let choice = choices
+        .into_iter()
+        .find(|row| row.selector() == "openai-compatible-audio-speech:try")
+        .unwrap();
+    async fn receive(server: &tokio::net::TcpListener, instance: &str) -> serde_json::Value {
+        let (socket, _) = server.accept().await.unwrap();
+        let mut reader = BufReader::new(socket);
+        let mut headers = String::new();
+        while !headers.ends_with("\r\n\r\n") {
+            assert_ne!(reader.read_line(&mut headers).await.unwrap(), 0);
+        }
+        let headers = headers.to_ascii_lowercase();
+        assert!(headers.contains(&format!("authorization: bearer fixture-key-{instance}\r\n")));
+        let len = headers
+            .lines()
+            .find_map(|line| line.strip_prefix("content-length: "))
+            .unwrap()
+            .parse::<usize>()
+            .unwrap();
+        let mut body = vec![0; len];
+        reader.read_exact(&mut body).await.unwrap();
+        let bytes = wave(1, 16, 16_000, 1, &s16(&[8192, -8192]), &[]);
+        let reply = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: audio/wav\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            bytes.len()
+        );
+        reader.get_mut().write_all(reply.as_bytes()).await.unwrap();
+        reader.get_mut().write_all(&bytes).await.unwrap();
+        serde_json::from_slice(&body).unwrap()
+    }
+    let route = handle.voice_route().unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        let (pcm, body) = tokio::join!(
+            route.synthesize_audition(choice.clone(), "  nova  ".into(), "Try this sentence."),
+            receive(&server, "try"),
+        );
+        assert_eq!(pcm.unwrap().samples, [0.25, -0.25]);
+        assert_eq!(body["model"], "try-model");
+        assert_eq!(body["voice"], "nova");
+        assert_eq!(body["input"], "Try this sentence.");
+        let (pcm, body) = tokio::join!(route.synthesize("Next reply"), receive(&server, "chat"));
+        pcm.unwrap();
+        assert_eq!(body["model"], "chat-model");
+        assert_eq!(body["voice"], "chat-voice");
+        assert_eq!(body["input"], "Next reply");
+    })
+    .await
+    .unwrap();
+    drop(server);
+    assert!(!route.output_changed());
+    assert_eq!(handle.settings::<SpeechSettings>().await.unwrap(), before);
+
+    let mut replacement = account("try");
+    replacement.model = "different".into();
+    handle.save_provider(replacement).await.unwrap();
+    assert!(matches!(
+        handle
+            .voice_route()
+            .unwrap()
+            .synthesize_audition(choice, String::new(), "Do not send")
+            .await,
+        Err(VoiceError::Cancelled)
+    ));
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn held_recordings_cannot_follow_a_reselected_or_reconfigured_provider() {
     let (_directory, runtime) = runtime().await;
     let handle = runtime.handle();

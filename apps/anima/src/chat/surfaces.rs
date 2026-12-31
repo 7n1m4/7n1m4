@@ -770,7 +770,7 @@ impl Surface {
                         col()
                             .w_full()
                             .gap(8.0)
-                            .child(words(t, label).font(rune::tok::type_::LABEL))
+                            .child(words(t, label).font(t.kit.text(rune::tok::type_::LABEL)))
                             .child(self.build(
                                 t,
                                 identifier(tab.get("content")?)?,
@@ -811,9 +811,11 @@ fn document(
         _ => 0,
     };
     if level > 0 {
-        style = style.body_font(rune::tok::type_::TITLE);
+        style = style.body_font(t.kit.text(rune::tok::type_::TITLE));
     } else if variant == "caption" {
-        style = style.body_font(rune::tok::type_::LABEL).text(t.muted);
+        style = style
+            .body_font(t.kit.text(rune::tok::type_::LABEL))
+            .text(t.muted);
     }
     let mut view = super::transcript_markdown(source.into_owned())
         .style(style)
@@ -870,11 +872,11 @@ fn reserve_markdown(
 
 fn words(t: &crate::theme::Theme, value: &str) -> El {
     text(value.to_owned())
-        .font(rune::tok::type_::BODY)
+        .font(t.kit.text(rune::tok::type_::BODY))
         .color(t.text)
         .w_full()
         .min_w(0.0)
-        .wrap()
+        .wrap_anywhere()
 }
 
 fn read_only(t: &crate::theme::Theme, label: &str, value: &str, budget: &mut Budget) -> Option<El> {
@@ -887,7 +889,7 @@ fn read_only(t: &crate::theme::Theme, label: &str, value: &str, budget: &mut Bud
             .child(words(t, &format!("{label}: {value}")))
             .child(
                 text("Read-only")
-                    .font(rune::tok::type_::LABEL)
+                    .font(t.kit.text(rune::tok::type_::LABEL))
                     .color(t.muted),
             ),
     )
@@ -1249,6 +1251,46 @@ mod tests {
 
     fn text_surface(id: &str, text: &str) -> String {
         surface(id, json!([{"id":"root","component":"Text","text":text}]))
+    }
+
+    #[test]
+    fn enlarged_unbroken_read_only_value_wraps_inside_a_narrow_surface() {
+        let value = "AB1234567890".repeat(8);
+        let raw = surface(
+            "narrow",
+            json!([{"id":"root","component":"TextField","label":"Code","value":value}]),
+        );
+        let size = (320., 1200.);
+        let mut ui = App::new(AppSpec::new(
+            "Generated content",
+            size,
+            Fixture::default,
+            view,
+        ))
+        .init(move || {
+            let mut fixture = Fixture::default();
+            fixture.theme = fixture.theme.scaled_conversation(1.5).unwrap();
+            fixture.raw = raw;
+            fixture
+        })
+        .headless_runtime(size, Env::new(true, 1.));
+        ui.frame(0.);
+        let elements = ui.elements();
+        let panel = elements
+            .iter()
+            .find(|e| e.key.as_deref() == Some("generated-surface-0"))
+            .unwrap();
+        let expected = format!("Code: {value}");
+        let field = elements
+            .iter()
+            .find(|e| e.text.as_deref() == Some(expected.as_str()))
+            .unwrap();
+        let [x, _, width, height] = field.rect;
+        let [left, _, right, _] = panel.inset;
+        assert!(x >= panel.rect[0] + left - 0.5);
+        assert!(x + width <= panel.rect[0] + panel.rect[2] - right + 0.5);
+        assert!(height > field.text_style.as_ref().unwrap().line_height * 2.);
+        assert!(!field.text_cut && field.visible[3] >= height - 0.5);
     }
 
     #[test]

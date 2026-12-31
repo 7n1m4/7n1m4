@@ -23,7 +23,7 @@ use anima_runtime::{
         ChatWindowMode, ChatWindowPlacement, ChatWindowSettings, ModelFavoritesSettings,
         SettingsError, ThemeRead,
     },
-    voice::{CaptionMode, VoiceError, VoiceEvent, VoiceRoute},
+    voice::{CaptionMode, MouthPose, VoiceError, VoiceEvent, VoiceRoute},
 };
 use anima_store::{StoredCard, StoredSession};
 use rune::{
@@ -174,6 +174,7 @@ impl Reload {
 struct ProfileSnapshot {
     setup: OnboardingSettings,
     startup: Option<(ChatWindowSettings, bool)>,
+    parked_draft: Option<String>,
     card: String,
     session: Option<StoredSession>,
     sessions: Vec<StoredSession>,
@@ -212,11 +213,18 @@ impl ProfileSnapshot {
             h.sessions(),
             h.cards()
         );
+        let session = session.map_err(|_| OpenError::Storage)?;
+        let parked_draft = if initial && session.is_some() {
+            Some(h.draft("").await.map_err(|_| OpenError::Storage)?)
+        } else {
+            None
+        };
         Ok(Self {
             startup: startup?,
+            parked_draft,
             setup: setup.map_err(|_| OpenError::Storage)?,
             card: cards.map_err(|_| OpenError::Storage)?.active_card_id,
-            session: session.map_err(|_| OpenError::Storage)?,
+            session,
             sessions: sessions.map_err(|_| OpenError::Storage)?,
             cards: library.map_err(|_| OpenError::Storage)?,
         })
@@ -308,7 +316,7 @@ enum ReplySpeech {
     Playing {
         route: VoiceRoute,
         cancel: Box<dyn Fn() + Send + Sync>,
-        progress: watch::Receiver<(usize, usize, f32, u64)>,
+        progress: watch::Receiver<(usize, usize, MouthPose, u64)>,
         mode: CaptionMode,
         position: Option<(usize, usize)>,
     },
@@ -381,6 +389,8 @@ pub struct State {
     primary_width: std::cell::Cell<f32>,
     reduce_motion: bool,
     system_reduced_motion: std::cell::Cell<bool>,
+    system_text_scale: std::cell::Cell<f32>,
+    scaled_conversation: Option<theme::Theme>,
     preview: Option<theme::Theme>,
     color_sample: Option<i64>,
     activation: u64,
@@ -471,6 +481,8 @@ impl State {
             primary_width: std::cell::Cell::new(0.),
             reduce_motion: true,
             system_reduced_motion: std::cell::Cell::new(false),
+            system_text_scale: std::cell::Cell::new(1.),
+            scaled_conversation: None,
             preview: None,
             color_sample: None,
             activation: 0,
@@ -661,6 +673,14 @@ impl State {
         self.preview.as_ref().unwrap_or(&self.theme)
     }
 
+    pub(crate) fn conversation_theme(&self) -> &theme::Theme {
+        self.scaled_conversation.as_ref().unwrap_or(&self.theme)
+    }
+
+    pub(crate) fn conversation_scale_ready(&self) -> bool {
+        self.conversation_theme().kit.text_scale() == self.system_text_scale.get()
+    }
+
     fn reduced_motion(&self) -> bool {
         self.reduce_motion || self.system_reduced_motion.get()
     }
@@ -677,6 +697,10 @@ impl State {
     fn window_motion(&self, cx: &mut Cx<State>, detached: bool) {
         let system = cx.system_reduced_motion();
         cx.reduced_motion(self.reduce_motion || system);
+        let scale = theme::system_text_scale(cx.system_text_scale());
+        if self.system_text_scale.replace(scale) != scale {
+            self.app.wake();
+        }
         if self.primary_closed != detached {
             return;
         }
@@ -697,6 +721,7 @@ impl State {
         let reduced = self.reduced_motion();
         let millis = self.color_sample.unwrap_or_default().rem_euclid(3_600_000) as u64;
         self.theme = theme::Theme::at_millis(&self.theme_settings, reduced, millis);
+        self.scaled_conversation = self.theme.scaled_conversation(self.system_text_scale.get());
         let active = settings::appearance::active_theme(self);
         self.preview = (active != &self.theme_settings)
             .then(|| theme::Theme::at_millis(active, reduced, millis));
@@ -712,7 +737,10 @@ impl State {
             let now = tx.unix_ms();
             now.saturating_sub(now.rem_euclid(COLOR_INTERVAL_MS))
         });
-        if self.color_sample == sample && self.theme.reduced_motion == self.reduced_motion() {
+        if self.color_sample == sample
+            && self.theme.reduced_motion == self.reduced_motion()
+            && self.conversation_scale_ready()
+        {
             return false;
         }
         self.color_sample = sample;
@@ -739,6 +767,21 @@ impl State {
         self.speech_generation
     }
 
+    pub(crate) fn stop_reply_effects(&mut self, session: &str, message: &str) {
+        // A deferred Stop may arrive after switching conversations or after a
+        // replacement reply for the same actor. Neither belongs to that Stop.
+        if session != self.session_id
+            || self.chat_card_id != self.card_id
+            || !self
+                .runtime_handle()
+                .is_some_and(|h| h.is_current_turn(session, message, &self.chat_card_id))
+        {
+            return;
+        }
+        self.stage.stop_motion(&self.chat_card_id);
+        self.cancel_pending_speech();
+    }
+
     pub(crate) fn cancel_pending_speech(&mut self) {
         self.retire_speech();
         // Even an intact Turn(0) + TurnFinished pair can have queued while
@@ -756,7 +799,7 @@ impl State {
         if let Some(ReplySpeech::Playing { cancel, .. }) = self.speech.take() {
             cancel();
             self.stage.captions.stop();
-            stage::spoken_level(self, 0.);
+            stage::spoken_level(self, MouthPose::default());
         }
     }
 
@@ -849,7 +892,7 @@ impl State {
         let message_id = turn.message_id.clone();
         let generation = self.speech_generation;
         let mode = stage::captions::mode(self);
-        let (sender, progress) = watch::channel((0, 0, 0., 0u64));
+        let (sender, progress) = watch::channel((0, 0, MouthPose::default(), 0u64));
         let app = self.app.clone();
         let ticket = {
             // Admission is synchronous: a subsequent Stop owns the exact
@@ -859,9 +902,9 @@ impl State {
                 turn.text.clone(),
                 Default::default(),
                 mode,
-                move |index, chunk, level| {
+                move |index, chunk, pose| {
                     sender.send_modify(|sample| {
-                        *sample = (index, chunk, level, sample.3.wrapping_add(1));
+                        *sample = (index, chunk, pose, sample.3.wrapping_add(1));
                     });
                     app.wake();
                 },
@@ -905,7 +948,7 @@ impl State {
         }
         if matches!(self.speech.take(), Some(ReplySpeech::Playing { .. })) {
             self.stage.captions.stop();
-            stage::spoken_level(self, 0.);
+            stage::spoken_level(self, MouthPose::default());
         }
         if error.is_some_and(|e| !matches!(e, VoiceError::Cancelled))
             && self
@@ -935,7 +978,7 @@ impl State {
         if !completed && !progress.has_changed().unwrap_or(false) {
             return false;
         }
-        let (index, chunk, level, sequence) = {
+        let (index, chunk, pose, sequence) = {
             let latest = progress.borrow_and_update();
             if !latest.has_changed() {
                 return false;
@@ -959,7 +1002,7 @@ impl State {
             let message = message.to_owned();
             stage::captions::progress(self, &message, index, chunk);
         }
-        self.stage.spoken_sample(&self.card_id, sequence, level);
+        self.stage.spoken_sample(&self.card_id, sequence, pose);
         true
     }
 
@@ -1020,7 +1063,7 @@ impl State {
                     stickers = true;
                     stage::interrupt(self);
                     chat::invalidate_caption(self);
-                    meter = Some(0.);
+                    meter = Some(MouthPose::default());
                 }
                 AppEvent::Core(CoreEvent::SettingsChanged { key }) => {
                     setup_changed |= key == OnboardingSettings::KEY;
@@ -1151,8 +1194,10 @@ impl State {
                         }
                     }
                 }
-                AppEvent::Voice(VoiceEvent::Level(level)) => meter = Some(level),
-                AppEvent::Voice(VoiceEvent::Stopped | VoiceEvent::Error(_)) => meter = Some(0.),
+                AppEvent::Voice(VoiceEvent::Level(pose)) => meter = Some(pose),
+                AppEvent::Voice(VoiceEvent::Stopped | VoiceEvent::Error(_)) => {
+                    meter = Some(MouthPose::default());
+                }
                 AppEvent::MemoryChanged => {
                     memory_changed = true;
                     if self.screen == Screen::Story {
@@ -1231,9 +1276,15 @@ impl State {
         }
         if self.screen == Screen::Voice && !self.window_hidden() {
             if audio {
+                // Lag also takes this path: refresh checks live route revocation.
                 voice::refresh(self);
-            } else if speech {
-                voice::speech_changed(self);
+            } else {
+                if providers {
+                    voice::providers_changed(self);
+                }
+                if speech {
+                    voice::speech_changed(self);
+                }
             }
         }
         if stickers {
@@ -1505,6 +1556,9 @@ impl State {
                 self.activation_failed(ActivationFailure::Unavailable);
             }
             self.choose_session(selected);
+            if let Some(text) = snapshot.parked_draft {
+                self.chat.restore_parked_draft(text);
+            }
         } else {
             self.bind_speaker(previous_card != self.card_id);
         }
@@ -1709,7 +1763,7 @@ impl State {
             Screen::Settings | Screen::About => settings::leave(self),
             Screen::Onboarding => onboarding::interrupt(self),
             Screen::Cards | Screen::Sessions => library::leave(self),
-            Screen::Voice => voice::stop(self),
+            Screen::Voice => voice::leave(self),
             Screen::Story => story::stop(self),
             Screen::Memory => memory::leave(self),
             Screen::Integrations => integrations::leave(self),
@@ -2461,7 +2515,7 @@ impl State {
         chat::seed(self, scene);
         adaptive::seed(self, scene);
         match scene {
-            "provider-hint" | "provider-hint-phone" => stage::refresh(self),
+            "chat-markdown" | "provider-hint" | "provider-hint-phone" => stage::refresh(self),
             "sticker-stage" => stage::stickers::seed_stage(self),
             "about-notices" => settings::open_notices(self),
             "local-health" => settings::check_health(self),
@@ -2800,7 +2854,45 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
         Screen::Integrations => integrations::view(s, cx),
         Screen::Data => data::view(s, cx),
     };
-    let body = activation_alert(s, body);
+    let mut body = activation_alert(s, body);
+    // This failure belongs to the draft, not the current page or its notices.
+    // Attached chat already presents the same failure beside its composer.
+    let has_composer = if s.mobile {
+        matches!(s.screen, Screen::Stage | Screen::Chat) && !s.chat_card_id.is_empty()
+    } else {
+        s.screen == Screen::Chat && s.detached.is_none()
+    };
+    if !has_composer && let Some(message) = s.chat.draft_save_error() {
+        let t = s.page_theme();
+        body = col()
+            .w_full()
+            .h_full()
+            .child(
+                row()
+                    .w_full()
+                    .flex_wrap()
+                    .padding(12.)
+                    .gap(8.)
+                    .center_y()
+                    .fill(t.surface)
+                    .child(
+                        text(message)
+                            .key("draft-save-error")
+                            .role("alert")
+                            .color(t.danger)
+                            .wrap()
+                            .grow(1.)
+                            .min_w(120.),
+                    )
+                    .child(theme::button(
+                        t,
+                        "retry-draft-save",
+                        "Retry save",
+                        chat::Chat::retry_draft_save,
+                    )),
+            )
+            .child(el().grow(1.).min_h(0.).w_full().child(body));
+    }
     if let Some(message) = &s.notice {
         let t = s.page_theme();
         col()
@@ -4070,6 +4162,259 @@ mod tests {
         });
     }
 
+    // Dropping a host instead of asking it to quit must not run a final flush.
+    // Observe ownership release before reopening the same disposable profile.
+    fn reopen_after_drop(paths: ProfilePaths) -> Runtime {
+        let lock = std::fs::File::options()
+            .read(true)
+            .write(true)
+            .open(paths.data.join("anima.lock"))
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            match lock.try_lock() {
+                Ok(()) => break,
+                Err(std::fs::TryLockError::WouldBlock) => {
+                    assert!(Instant::now() < deadline, "profile still owned");
+                    std::thread::yield_now();
+                }
+                Err(error) => panic!("profile lock: {error}"),
+            }
+        }
+        drop(lock);
+        Runtime::open(paths).unwrap()
+    }
+
+    #[test]
+    fn contacts_reopen_only_resumes_the_unscoped_draft_explicitly_on_the_stage_contact() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = ProfilePaths::preview(root.path()).unwrap();
+        let profile = Runtime::open(ProfilePaths::preview(root.path()).unwrap()).unwrap();
+        let h = profile.handle();
+        let (stage, saved, active) = crate::executor().unwrap().block_on(async {
+            h.skip_onboarding().await.unwrap();
+            let stage = h
+                .create_card("Mira", r#"{"name":"Mira"}"#.into())
+                .await
+                .unwrap();
+            let other = h
+                .create_card("June", r#"{"name":"June"}"#.into())
+                .await
+                .unwrap();
+            let speaker = stage.id.clone();
+            h.update::<CardsSettings>(move |s| s.active_card_id = speaker)
+                .await
+                .unwrap();
+            let saved = h
+                .create_session_with_metadata(
+                    "Mira's chat",
+                    serde_json::json!({"characterId":stage.id}),
+                )
+                .await
+                .unwrap();
+            let active = h
+                .create_session_with_metadata(
+                    "June's chat",
+                    serde_json::json!({"characterId":other.id}),
+                )
+                .await
+                .unwrap();
+            h.activate_session(Some(&active.id)).await.unwrap();
+            h.set_draft("", "Unsent before choosing a conversation".into())
+                .await
+                .unwrap();
+            h.set_draft(&saved.id, "Saved with Mira".into())
+                .await
+                .unwrap();
+            h.set_draft(&active.id, "Saved with June".into())
+                .await
+                .unwrap();
+            h.flush_drafts().await.unwrap();
+            (stage.id, saved.id, active.id)
+        });
+        drop(h);
+        drop(profile);
+        let size = (390., 844.);
+        let mut ui = crate::test_app_with_runtime("phone", size, reopen_after_drop(paths))
+            .headless_runtime(size, rune::Env::new(true, 1.));
+        until(&mut ui, |s| s.chat.automatic_speech().is_some());
+        assert_eq!(ui.state.session_id, active);
+        assert_eq!(ui.state.chat.input.text, "Saved with June");
+        ui.click("mobile-contacts-open");
+        ui.frame(0.);
+        assert!(ui.find(&format!("mobile-session-{active}")).is_some());
+        assert!(ui.find("mobile-resume-draft").is_none());
+        assert!(
+            !ui.accessibility_json()
+                .to_string()
+                .contains("Unsent before")
+        );
+        ui.click(&format!("mobile-contact-{stage}"));
+        until(&mut ui, |s| {
+            s.session_id == saved && s.chat.automatic_speech().is_some()
+        });
+        assert_eq!(ui.state.chat.input.text, "Saved with Mira");
+        ui.click("mobile-contacts-open");
+        ui.frame(0.);
+        assert!(ui.find("mobile-resume-draft").is_some());
+        ui.click("mobile-resume-draft");
+        until(&mut ui, |s| {
+            s.session_id.is_empty() && s.chat.automatic_speech().is_some()
+        });
+        assert_eq!(ui.state.chat_card_id, stage);
+        assert_eq!(
+            ui.state.chat.input.text,
+            "Unsent before choosing a conversation"
+        );
+    }
+
+    #[test]
+    fn background_drain_persists_the_latest_edit_without_a_frame_or_quit() {
+        let size = (980., 760.);
+        for latest in ["Updated while saving\n  final line  ", ""] {
+            let mut ui =
+                crate::test_app("legacy", size).headless_runtime(size, rune::Env::default());
+            until(&mut ui, |s| {
+                s.chat.automatic_speech().is_some() && !chat::pending_saves(s)
+            });
+            let root = ui.state.temp.take().unwrap();
+            let paths = ProfilePaths::preview(root.path()).unwrap();
+            let session = ui.state.session_id.clone();
+            let handle = ui.state.runtime_handle().unwrap();
+            ui.state.executor.block_on(async {
+                handle.set_draft("", "Unrelated".into()).await.unwrap();
+                handle.set_draft(&session, "Original".into()).await.unwrap();
+                handle.flush_drafts().await.unwrap();
+            });
+
+            // Hold the profile write gate until the first edit has left the
+            // UI queue and its worker is waiting on a real runtime write.
+            let (entered, ready) = std::sync::mpsc::channel();
+            let (release, resume) = std::sync::mpsc::channel();
+            let writer = ui.state.executor.spawn(async move {
+                handle
+                    .update::<ChatSettings>(move |_| {
+                        entered.send(()).unwrap();
+                        resume.recv_timeout(Duration::from_secs(5)).unwrap();
+                    })
+                    .await
+            });
+            ready.recv_timeout(Duration::from_secs(5)).unwrap();
+            let idle = Arc::new(tokio::sync::Notify::new());
+            let parked = idle.clone();
+            let gate = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .on_thread_park(move || parked.notify_one())
+                .build()
+                .unwrap();
+            ui.state.executor = gate.handle().clone();
+            ui.state.chat.input.replace_text("Earlier edit");
+            chat::poll(&mut ui.state);
+            gate.block_on(idle.notified());
+            assert!(chat::pending_saves(&ui.state));
+            ui.state.chat.input.replace_text(latest);
+            ui.state.visible(false);
+            // Only the service worker runs now: no Rune callback, frame or Quit.
+            release.send(()).unwrap();
+            gate.block_on(async {
+                writer.await.unwrap().unwrap();
+                tokio::time::timeout(Duration::from_secs(5), async {
+                    while chat::pending_saves(&ui.state) {
+                        tokio::task::yield_now().await;
+                    }
+                })
+                .await
+                .expect("hidden draft needed a UI callback");
+            });
+            let saved: serde_json::Value = serde_json::from_slice(
+                &std::fs::read(paths.support.join("composer_drafts.json")).unwrap(),
+            )
+            .unwrap();
+            assert_eq!(saved["drafts"][""], "Unrelated");
+            assert_eq!(
+                saved["drafts"][&session].as_str(),
+                (!latest.is_empty()).then_some(latest)
+            );
+
+            drop(ui);
+            drop(gate);
+            let reopened = reopen_after_drop(paths);
+            let mut ui = crate::test_app_with_runtime("legacy", size, reopened)
+                .headless_runtime(size, rune::Env::default());
+            until(&mut ui, |s| {
+                s.chat.automatic_speech().is_some() && chat::persist(s).is_some()
+            });
+            assert_eq!(ui.state.session_id, session);
+            assert_eq!(ui.state.chat.input.text, latest);
+            let handle = ui.state.runtime_handle().unwrap();
+            assert!(
+                ui.state
+                    .executor
+                    .block_on(handle.history(&session))
+                    .unwrap()
+                    .is_empty()
+            );
+        }
+    }
+
+    #[test]
+    fn background_flush_failure_keeps_the_composer_and_retries_the_newest_text() {
+        let size = (980., 760.);
+        let mut ui = crate::test_app("legacy", size).headless_runtime(size, rune::Env::default());
+        until(&mut ui, |s| {
+            s.chat.automatic_speech().is_some() && !chat::pending_saves(s)
+        });
+        let root = ui.state.temp.take().unwrap();
+        let paths = ProfilePaths::preview(root.path()).unwrap();
+        let file = paths.support.join("composer_drafts.json");
+        std::fs::create_dir(&file).unwrap();
+        ui.click("composer");
+        ui.key(KeyEvent::from(Key::Text("Keep this".into())));
+        // Rune queues key events, but visibility changes call the handler
+        // synchronously. Hide after the editor accepts the text, not before.
+        ui.frame(0.);
+        assert_eq!(ui.state.chat.input.text, "Keep this");
+        ui.set_live_visible(false);
+        until(&mut ui, |s| !chat::pending_saves(s));
+        assert!(ui.state.chat.draft_save_error().is_some());
+        ui.set_live_visible(true);
+        until(&mut ui, |s| {
+            !s.refresh_busy && s.chat.automatic_speech().is_some()
+        });
+        assert_eq!(ui.state.chat.input.text, "Keep this");
+        assert!(ui.find("chat-error").is_some());
+        assert!(ui.find("chat-retry").is_some());
+        ui.state
+            .chat
+            .input
+            .replace_text("Keep the revision instead");
+        ui.frame(0.);
+        ui.update(|s, _| {
+            s.navigate(Screen::Settings);
+            s.notice = Some("Another notice".into());
+        });
+        ui.frame(0.);
+        assert!(ui.find("app-notice").is_some());
+        assert!(ui.find("draft-save-error").is_some());
+        ui.update(|s, _| s.navigate(Screen::Stage));
+        ui.frame(0.);
+        assert!(ui.find("draft-save-error").is_some());
+        std::fs::remove_dir(&file).unwrap();
+        ui.click("retry-draft-save");
+        until(&mut ui, |s| !chat::pending_saves(s));
+        assert!(ui.find("draft-save-error").is_none());
+        let saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+        let session = ui.state.session_id.clone();
+        assert_eq!(saved["drafts"][&session], "Keep the revision instead");
+        drop(ui);
+        let mut ui = crate::test_app_with_runtime("legacy", size, reopen_after_drop(paths))
+            .headless_runtime(size, rune::Env::default());
+        until(&mut ui, |s| s.chat.automatic_speech().is_some());
+        assert_eq!(ui.state.session_id, session);
+        assert_eq!(ui.state.chat.input.text, "Keep the revision instead");
+    }
+
     #[test]
     fn closing_a_detach_candidate_during_save_restores_the_attached_draft_and_last_close() {
         let size = (970., 640.);
@@ -4205,6 +4550,76 @@ mod tests {
     }
 
     #[test]
+    fn reply_poses_follow_consumption_and_retire_with_their_ticket() {
+        let size = (450., 600.);
+        let mut ui = crate::test_app("stage", size).headless_runtime(size, rune::Env::default());
+        until(&mut ui, |s| stage::capture_ready(s, "stage"));
+        pause_delivery(&mut ui);
+        let s = &mut ui.state;
+        let handle = s.runtime_handle().unwrap();
+        let reply = s
+            .executor
+            .block_on(handle.send(request(&s.session_id, "A quiet word")))
+            .unwrap();
+        s.spoken_message = Some(reply.message_id);
+        let playing = |s: &mut State| {
+            let (sender, progress) = watch::channel((0, 0, MouthPose::default(), 0));
+            let (cancel, cancelled) = std::sync::mpsc::channel();
+            s.speech = Some(ReplySpeech::Playing {
+                route: handle.voice_route().unwrap(),
+                cancel: Box::new(move || cancel.send(()).unwrap()),
+                progress,
+                mode: CaptionMode::Off,
+                position: None,
+            });
+            (sender, cancelled)
+        };
+        let a = MouthPose {
+            level: 0.6,
+            vowels: Some([0.6, 0., 0., 0., 0.]),
+        };
+        let i = MouthPose {
+            level: 0.6,
+            vowels: Some([0., 0.6, 0., 0., 0.]),
+        };
+        let (first, cancelled) = playing(s);
+        let generation = s.speech_generation();
+        assert!(!s.poll_speech(false));
+        assert_eq!(s.stage.mouth_pose(), MouthPose::default());
+        for (sequence, pose) in [(1, a), (2, i)] {
+            first.send((0, 0, pose, sequence)).unwrap();
+            assert!(s.poll_speech(false));
+            assert_eq!(s.stage.mouth_pose(), pose);
+        }
+        s.retire_speech();
+        cancelled.try_recv().unwrap();
+        assert_eq!(s.stage.mouth_pose(), MouthPose::default());
+        let (second, _cancelled) = playing(s);
+        second.send((0, 0, a, 1)).unwrap();
+        assert!(s.poll_speech(false));
+        first.send_replace((0, 0, i, 3));
+        s.speech_finished(generation, Some(VoiceError::Cancelled));
+        s.apply_events(vec![AppEvent::Voice(VoiceEvent::Stopped)]);
+        assert!(!s.poll_speech(false));
+        assert_eq!(s.stage.mouth_pose(), a);
+        s.speech_finished(s.speech_generation(), None);
+        assert_eq!(s.stage.mouth_pose(), MouthPose::default());
+
+        // The same card resolves back to its stored no-model selection. A live
+        // ticket from the replaced skeleton must not drive the new actor.
+        s.stage.prepare_spine_test();
+        let (old_pose, cancelled) = playing(s);
+        old_pose.send((0, 0, a, 1)).unwrap();
+        assert!(s.poll_speech(false));
+        assert_eq!(s.stage.mouth_pose(), a);
+        stage::refresh(s);
+        until(&mut ui, |s| stage::capture_ready(s, "stage"));
+        cancelled.try_recv().unwrap();
+        assert!(old_pose.send((0, 0, i, 2)).is_err());
+        assert_eq!(ui.state.stage.mouth_pose(), MouthPose::default());
+    }
+
+    #[test]
     fn folded_resync_retires_a_prefix_and_reads_the_actual_failed_turn_without_replaying_it() {
         let size = (450., 600.);
         let mut ui =
@@ -4240,7 +4655,10 @@ mod tests {
         });
         ui.update(|s, _| {
             s.speech_finished(old_generation, Some(VoiceError::Failed));
-            s.apply_events(vec![AppEvent::Voice(VoiceEvent::Level(0.8))]);
+            s.apply_events(vec![AppEvent::Voice(VoiceEvent::Level(MouthPose {
+                level: 0.8,
+                vowels: None,
+            }))]);
         });
         ui.frame(0.);
         assert!(ui.find("stage-captions").is_none());
@@ -4369,6 +4787,15 @@ mod tests {
             .await
             .unwrap()
         });
+        ui.state.stage.prepare_spine_test();
+        let [motion]: [ActCue; 1] = anima_runtime::events::CueParser::default()
+            .feed("<|ACT:motion=Wave#loop|>", true)
+            .try_into()
+            .unwrap();
+        stage::cue(&mut ui.state, motion);
+        ui.state.stop_reply_effects(&session_id, "stale");
+        ui.state.stop_reply_effects("other", &message_id);
+        assert_eq!(ui.state.stage.pending_motion(), (false, 1));
         ui.click("stop");
         ui.frame(0.);
         assert!(!ui.state.chat.accepts_effects());
@@ -4407,6 +4834,7 @@ mod tests {
                     t.message_id == message_id && t.outcome == Some(TurnOutcome::Cancelled)
                 })
         });
+        assert_eq!(ui.state.stage.pending_motion(), (true, 0));
         ui.update(|s, _| s.apply_events(vec![admission, cue, finish]));
         ui.frame(0.);
         assert!(ui.find("stage-cue").is_none());

@@ -168,6 +168,12 @@ int32_t airi_render_output(struct airi_render_backend *backend,
                            float delta_seconds,
                            airi_render_page *out_page);
 
+// Top-left-origin head position relative to the last shaded page. Writes two
+// floats on success (0); a model without a current head returns nonzero.
+int32_t airi_render_head_uv(const struct airi_render_backend *backend,
+                            airi_render_handle handle,
+                            float *out_uv);
+
 /* Sinks -------------------------------------------------------------- */
 
 // Additive skeletal-motion API. Names may end in #loop; loop_mode is
@@ -180,6 +186,10 @@ int32_t airi_render_play_motion(struct airi_render_backend *backend,
                                 airi_render_handle handle, const char *name,
                                 int32_t loop_mode, float crossfade_secs,
                                 float time_scale);
+// Literal catalog name, never interpreted as a stop command or loop suffix.
+int32_t airi_render_play_spine_clip(struct airi_render_backend *backend,
+                                    airi_render_handle handle, const char *name,
+                                    int32_t looping);
 int32_t airi_render_stop_motion(struct airi_render_backend *backend,
                                 airi_render_handle handle, float fade_secs);
 // Outputs may be NULL. The returned name belongs to the backend until its

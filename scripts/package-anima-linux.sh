@@ -31,8 +31,9 @@ if [ "$#" -eq 2 ]; then
         cp -L -- "$library" "$stage/lib/"
     done
 fi
-cp -- "$repo/apps/flutter/assets/backgrounds/cute-streaming-room-with-pastel-decor.jpg" "$stage/assets/backgrounds/"
-cp -- "$repo/apps/flutter/assets/backgrounds/cozy-tea-corner-in-pastel-hues.jpg" "$stage/assets/backgrounds/"
+for background in cozy-tea-corner-in-pastel-hues.jpg cute-streaming-room-with-pastel-decor.jpg; do
+    cp -- "$repo/crates/anima-runtime/assets/backgrounds/$background" "$stage/assets/backgrounds/"
+done
 python3 "$repo/scripts/anima_notices.py" stage --flat "$stage"
 
 cat > "$stage/launch-anima" <<'LAUNCHER'

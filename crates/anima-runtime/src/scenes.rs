@@ -16,17 +16,13 @@ const BUILTINS: [BuiltinScene; 2] = [
         id: COZY_ID,
         label: "Cozy tea corner in pastel hues",
         file_name: "cozy-tea-corner-in-pastel-hues.jpg",
-        bytes: include_bytes!(
-            "../../../apps/flutter/assets/backgrounds/cozy-tea-corner-in-pastel-hues.jpg"
-        ),
+        bytes: include_bytes!("../assets/backgrounds/cozy-tea-corner-in-pastel-hues.jpg"),
     },
     BuiltinScene {
         id: STREAMING_ID,
         label: "Cute streaming room with pastel decor",
         file_name: "cute-streaming-room-with-pastel-decor.jpg",
-        bytes: include_bytes!(
-            "../../../apps/flutter/assets/backgrounds/cute-streaming-room-with-pastel-decor.jpg"
-        ),
+        bytes: include_bytes!("../assets/backgrounds/cute-streaming-room-with-pastel-decor.jpg"),
     },
 ];
 
@@ -64,8 +60,16 @@ struct StoredSceneEntry {
     image_path: Option<String>,
     #[serde(default)]
     fingerprint: Option<String>,
-    #[serde(default)]
-    builtin: bool,
+    #[serde(default, deserialize_with = "explicit_builtin")]
+    builtin: Option<bool>,
+}
+
+// Only an absent flag denotes a legacy entry. Reject malformed flags (including
+// null) instead of granting permission to overwrite a fingerprinted image.
+fn explicit_builtin<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<bool>, D::Error> {
+    bool::deserialize(deserializer).map(Some)
 }
 
 #[derive(Serialize, Deserialize)]
@@ -165,8 +169,9 @@ impl SceneLibrary {
             let label = stored_entry
                 .label
                 .unwrap_or_else(|| stored_entry.id.clone());
-            let seeded_builtin = stored_entry.builtin
-                || (stored_entry.fingerprint.is_some() && stored_entry.id.starts_with("builtin:"));
+            let seeded_builtin = stored_entry.builtin.unwrap_or_else(|| {
+                stored_entry.fingerprint.is_some() && stored_entry.id.starts_with("builtin:")
+            });
             let entry = match stored_entry.kind.as_str() {
                 "image" => {
                     let Some(image_path) = stored_entry.image_path else {
@@ -465,7 +470,7 @@ impl From<&SceneEntry> for StoredSceneEntry {
                     .ok()
                     .map(|metadata| format!("{path}:{}", metadata.len()))
             }),
-            builtin: entry.builtin,
+            builtin: Some(entry.builtin),
         }
     }
 }
@@ -533,30 +538,10 @@ fn clear_card_backgrounds(tx: &rusqlite::Transaction<'_>, id: &str) -> anyhow::R
         tx.prepare("update cards set document = ?1, updated_at = ?2 where rowid = ?3")?;
     let mut changed = false;
     while let Some(row) = rows.next()? {
-        let mut document: serde_json::Value = serde_json::from_slice(row.get_ref(1)?.as_bytes()?)?;
-        let mut cleared = false;
-        for pointer in [
-            "/extensions/airi/active_state/activeBackgroundId",
-            "/extensions/airi/modules/activeBackgroundId",
-            "/data/extensions/airi/active_state/activeBackgroundId",
-            "/data/extensions/airi/modules/activeBackgroundId",
-        ] {
-            if let Some(value) = document.pointer_mut(pointer) {
-                if value.as_str().is_some_and(|selected| selected.trim() == id) {
-                    *value = serde_json::Value::String("none".into());
-                    cleared = true;
-                }
-            }
-        }
-        if cleared {
+        let source = std::str::from_utf8(row.get_ref(1)?.as_bytes()?)?;
+        if let Some(document) = crate::cards::clear_card_background(source, id)? {
             let rowid: i64 = row.get(0)?;
-            anyhow::ensure!(
-                save.execute(rusqlite::params![
-                    serde_json::to_string(&document)?,
-                    now,
-                    rowid
-                ])? == 1
-            );
+            anyhow::ensure!(save.execute(rusqlite::params![document, now, rowid])? == 1);
             changed = true;
         }
     }

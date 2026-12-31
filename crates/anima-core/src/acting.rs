@@ -147,7 +147,7 @@ fn parse_act_body_for_actor(body: &str, active_actor: &str) -> Vec<ActCue> {
                 continue;
             };
             let name = value.as_str().or_else(|| value.get("name")?.as_str());
-            let Some(name) = name.filter(|name| is_safe_tag(name)) else {
+            let Some(name) = name.filter(|name| is_safe_cue_tag(name, kind)) else {
                 continue;
             };
             // Canonical emotions fold to their lowercase keys; custom JSON
@@ -289,18 +289,37 @@ fn short_act_fields(mut body: &str) -> Vec<(&str, &str)> {
     fields
 }
 
+const MAX_TAG_LEN: usize = 32;
+
 fn is_safe_tag(value: &str) -> bool {
     // NOTICE: legacy ACT tag grammar requires a leading ASCII letter
     // (`[A-Za-z][A-Za-z0-9_-]*`), so numeric-only names like `emotion=7`
     // never become executable cues.
     let mut chars = value.chars();
     matches!(chars.next(), Some(first) if first.is_ascii_alphabetic())
-        && value.len() <= 32
+        && value.len() <= MAX_TAG_LEN
         && chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
 }
 
+fn is_safe_cue_tag(value: &str, kind: CueKind) -> bool {
+    if kind != CueKind::Motion {
+        return is_safe_tag(value);
+    }
+    // Quoted motion labels may contain words separated by ASCII spaces.
+    // Keep the entire label within the ACT limit, including the modifier.
+    if value.len() > MAX_TAG_LEN {
+        return false;
+    }
+    let name = match value.split_once('#') {
+        None => value,
+        Some((name, suffix)) if suffix.eq_ignore_ascii_case("loop") => name,
+        Some(_) => return false,
+    };
+    name.split(' ').all(is_safe_tag)
+}
+
 fn normalize_cue_tag(value: &str, kind: CueKind) -> Option<String> {
-    if !is_safe_tag(value) {
+    if !is_safe_cue_tag(value, kind) {
         return None;
     }
     let lower = value.to_ascii_lowercase();
@@ -396,6 +415,64 @@ mod tests {
             Some("wave-at")
         );
         assert_eq!(normalize_cue_tag("bad tag", CueKind::Vfx), None);
+    }
+
+    #[test]
+    fn split_motion_loop_preserves_json_case_and_short_form_actor_scope() {
+        let mut parser = CueParser::default();
+        assert!(parser
+            .feed("<|ACTOR:hero|><|ACT:motion=Wave#lo", false)
+            .is_empty());
+        let short = parser.feed(r#"op|><|ACT:{"motion":{"name":"ArmUp#L"#, false);
+        assert_eq!(short.len(), 1);
+        assert_eq!(short[0].kind, CueKind::Motion);
+        assert_eq!(short[0].tag, "wave#loop");
+        assert_eq!(short[0].actor_id, "hero");
+        let json = parser.feed(r#"OOP"}}|>"#, true);
+        assert_eq!(json.len(), 1);
+        assert_eq!(json[0].kind, CueKind::Motion);
+        assert_eq!(json[0].tag, "ArmUp#LOOP");
+        assert_eq!(json[0].actor_id, "hero");
+    }
+
+    #[test]
+    fn only_motion_accepts_bounded_multiword_labels() {
+        let mut parser = CueParser::default();
+        assert!(parser.feed(r#"<|ACT:motion="Big "#, false).is_empty());
+        let cues = parser.feed(r#"Wave#loop"|><|ACT:{"motion":"Big Wave"}|>"#, true);
+        assert_eq!(cues.len(), 2);
+        assert_eq!(cues[0].tag, "big wave#loop");
+        assert_eq!(cues[1].tag, "Big Wave");
+        for body in [
+            r#"emotion="Big Wave" aura="Big Wave" vfx="Big Wave""#,
+            r#"{"motion":"Big  Wave"}"#,
+            r#"{"motion":"Big\tWave"}"#,
+            r#"motion="Big /Wave""#,
+            r#"motion="Big Wave #loop""#,
+            r#"motion="Big Wave Beyond The Limit Of Thirty Two""#,
+        ] {
+            assert!(parse_act_body(body).is_empty(), "{body}");
+        }
+    }
+
+    #[test]
+    fn loop_suffix_is_terminal_bounded_and_motion_only() {
+        for body in [
+            "emotion=happy#loop vfx=glow#loop aura=fire#loop",
+            r#"{"emotion":"happy#loop","vfx":{"name":"glow#loop"},"aura":"fire#loop"}"#,
+            "motion=#loop motion=3#loop motion=bad/tag#loop motion=wave#loop#loop",
+            r#"{"motion":"wave#looping"}"#,
+            "motion=wave# motion=wave#lo motion=wave#loop-2",
+        ] {
+            let mut parser = CueParser::default();
+            let (first, tail) = body.split_once('#').unwrap();
+            assert!(parser.feed(&format!("<|ACT:{first}#"), false).is_empty());
+            assert!(parser.feed(&format!("{tail}|>"), true).is_empty(), "{body}");
+        }
+        assert!(parse_act_body(&format!("motion={}#loop", "x".repeat(28))).is_empty());
+        let valid = parse_act_body(&format!("actor=hero#loop motion={}#loop", "x".repeat(27)));
+        assert_eq!(valid.len(), 1);
+        assert_eq!(valid[0].actor_id, DEFAULT_ACTOR_ID);
     }
 
     #[test]

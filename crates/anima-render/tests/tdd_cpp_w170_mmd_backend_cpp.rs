@@ -8,7 +8,7 @@
 //! other branch mmd_backend.cpp can take on real input:
 //! - load: rc 2 mapped to `airi_render_load_with_options failed:
 //!   airi_mmd_load: <driver error>` for missing / empty / garbage /
-//!   vowel-less / unsupported-morph files, with zero textures minted, and
+//!   unsupported-morph files, with zero textures minted, and
 //!   `mmdRenderScale` option handling (0.5 -> 256, 0 -> clamped 51,
 //!   wrong-typed / broken JSON -> default 512).
 //! - pages: exact names (`mmd-page-0` ... `mmd-output`), sizes, format,
@@ -304,12 +304,6 @@ fn invalid_loads_fail_with_cpp_load_prefix_and_mint_nothing() {
     let err = err_string(backend.load(&garbage).unwrap_err());
     assert!(err.starts_with("airi_render_load_with_options failed: airi_mmd_load: "), "garbage: {err}");
 
-    // Parses, but has no vowel morph: lip-sync could never move the mouth.
-    let mute = write_model(dir.path(), "mute.pmx", &build_pmx(&[("まばたき", "blink")]));
-    let err = err_string(backend.load(&mute).unwrap_err());
-    assert!(err.contains("airi_mmd_load:"), "vowel-less: {err}");
-    assert!(err.contains("no vowel"), "vowel-less detail: {err}");
-
     // Vowel-bearing but carrying an unsupported flip morph: rejected before
     // any texture is minted, with the morph named in the error.
     let flip = write_model(dir.path(), "flip.pmx", &build_pmx_with_flip_morph());
@@ -321,8 +315,15 @@ fn invalid_loads_fail_with_cpp_load_prefix_and_mint_nothing() {
     assert_eq!(minted(state), 0, "failed loads must mint no textures");
     assert!(released_sorted(state).is_empty(), "failed loads release nothing");
 
-    // The same backend stays usable: a valid model loads afterwards.
-    let handle = load_vowel_model(&mut backend, dir.path());
+    // A blink-only model remains usable without treating blink as a vowel.
+    let mute = write_model(dir.path(), "mute.pmx", &build_pmx(&[("まばたき", "blink")]));
+    let handle = backend.load(&mute).unwrap();
+    let baseline = backend.render(handle, 0.0).unwrap().geometry.vertices[0].x;
+    backend.set_visemes(handle, [0.8; 5]).unwrap();
+    assert_eq!(
+        backend.render(handle, 0.0).unwrap().geometry.vertices[0].x,
+        baseline
+    );
     assert_ne!(handle.id, 0);
     assert_eq!(minted(state), 2, "one base page + one output page");
     backend.dispose(handle).expect("dispose");
@@ -459,6 +460,13 @@ fn lip_sync_clamps_and_deforms_only_vertex0() {
     assert_eq!(backend.get_lip_sync(handle).expect("clamped low"), 0.0);
     let restored = backend.render(handle, 0.0).expect("restored frame").geometry;
     assert_eq!(restored.vertices, baseline.vertices, "zero lip-sync restores rest geometry exactly");
+
+    // The analyzer supplies final weights, not levels to scale a second time.
+    backend.set_visemes(handle, [1.0, 0.0, 0.0, 0.0, 0.0]).unwrap();
+    let vowel = backend.render(handle, 0.0).unwrap().geometry;
+    assert_eq!(vowel.vertices[0].x, -0.5);
+    backend.set_visemes(handle, [0.0; 5]).unwrap();
+    assert_eq!(backend.render(handle, 0.0).unwrap().geometry.vertices, baseline.vertices);
 
     backend.dispose(handle).expect("dispose");
     drop(backend);

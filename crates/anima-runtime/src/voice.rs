@@ -9,12 +9,13 @@
 use anima_core::settings::{AudioDeviceSettings, HearingSettings, SettingsSection, SpeechSettings};
 use async_trait::async_trait;
 use regex::{Captures, Regex, RegexBuilder};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::Instant;
 use tokio::sync::{watch, Notify};
 
 mod captions;
+pub(crate) mod visemes;
 use captions::SentenceCuts;
 pub use captions::{
     caption_chunks, caption_sentences, caption_text, CaptionMode, CAPTION_CHUNK_CHARS,
@@ -80,11 +81,29 @@ impl Pcm {
     }
 }
 
+/// One coherent measurement of played audio. Default means immediate rest.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct MouthPose {
+    /// RMS after output gain and hardware quantization.
+    pub level: f32,
+    /// Smoothed aa, ih, ou, ee, oh weights, or scalar-only output.
+    pub vowels: Option<[f32; 5]>,
+}
+
+impl From<f32> for MouthPose {
+    fn from(level: f32) -> Self {
+        Self {
+            level,
+            vowels: None,
+        }
+    }
+}
+
 /// Invalidations for the current output only; `Stopped` also resets the mouth.
 #[derive(Clone, Debug)]
 pub enum VoiceEvent {
-    /// The latest bounded RMS from samples actually consumed by the device.
-    Level(f32),
+    /// The latest pose from samples actually consumed by the device.
+    Level(MouthPose),
     /// Playback finished or was canceled; discard the previous RMS immediately.
     Stopped,
     /// A genuine preparation or output failure, never a stale canceled result.
@@ -181,8 +200,8 @@ pub struct SpeechReceipt {
     pub chunks: usize,
 }
 
-/// Latest-only RMS callback. Implementations must not call it from preparation.
-pub type Meter = Arc<dyn Fn(f32) + Send + Sync + 'static>;
+/// Latest-only playback callback. Never called from preparation or the audio thread.
+pub type Meter = Arc<dyn Fn(MouthPose) + Send + Sync + 'static>;
 
 /// Saved output preferences and the selected voice profile's speech transform.
 #[derive(Clone, Debug)]
@@ -238,13 +257,13 @@ struct Progress {
     outcome: Option<Result<SpeechReceipt, VoiceError>>,
 }
 
-type CaptionMeter = dyn Fn(usize, usize, f32) + Send + Sync + 'static;
+type CaptionMeter = dyn Fn(usize, usize, MouthPose) + Send + Sync + 'static;
 type ReplyMeter = Option<(CaptionMode, Box<CaptionMeter>)>;
 type ClipMeter<'a> = Option<(&'a CaptionMeter, usize, usize)>;
 
 enum Input {
     Text(Arc<str>, ReplyMeter),
-    Pcm(Pcm),
+    Pcm(Pcm, ReplyMeter),
 }
 
 struct Job {
@@ -259,8 +278,6 @@ struct Job {
     finished: Notify,
     progress: Mutex<Progress>,
     playing: AtomicBool,
-    meter_state: AtomicU64,
-    level_changed: Notify,
 }
 
 struct Revision(watch::Sender<()>);
@@ -436,7 +453,6 @@ struct PlaybackWindow<'a>(&'a Job);
 impl Drop for PlaybackWindow<'_> {
     fn drop(&mut self) {
         self.0.playing.store(false, Ordering::Release);
-        self.0.meter_state.fetch_add(1u64 << 32, Ordering::AcqRel);
     }
 }
 
@@ -508,7 +524,7 @@ impl Voice {
         text: String,
         options: IntentOptions,
         mode: CaptionMode,
-        on_progress: impl Fn(usize, usize, f32) + Send + Sync + 'static,
+        on_progress: impl Fn(usize, usize, MouthPose) + Send + Sync + 'static,
     ) -> Result<SpeechIntent, VoiceError> {
         self.enqueue_bound(
             backend,
@@ -530,7 +546,7 @@ impl Voice {
         let input = match input {
             SpeechInput::Pcm(pcm) => {
                 pcm.validate()?;
-                Input::Pcm(pcm)
+                Input::Pcm(pcm, on_progress)
             }
             SpeechInput::Text(text) => {
                 if text.trim().is_empty() || text.chars().count() > MAX_TEXT_CHARS {
@@ -569,7 +585,7 @@ impl Voice {
         }
         let text = match &input {
             Input::Text(text, _) => Some(Arc::clone(text)),
-            Input::Pcm(_) => None,
+            Input::Pcm(..) => None,
         };
         let job = Arc::new(Job {
             id,
@@ -583,8 +599,6 @@ impl Voice {
             finished: Notify::new(),
             progress: Mutex::new(Progress::default()),
             playing: AtomicBool::new(false),
-            meter_state: AtomicU64::new(u32::MAX.into()),
-            level_changed: Notify::new(),
         });
         let preempt = queue.active.as_ref().is_some_and(|active| {
             options.behavior == IntentBehavior::Replace
@@ -768,7 +782,10 @@ impl Voice {
         }
         let input = lock(&job.input).take().ok_or(VoiceError::Failed)?;
         match input {
-            Input::Pcm(pcm) => self.play(job, &*backend, pcm, &settings, None).await,
+            Input::Pcm(pcm, on_progress) => {
+                let progress = on_progress.as_ref().map(|(_, report)| (&**report, 0, 0));
+                self.play(job, &*backend, pcm, &settings, progress).await
+            }
             Input::Text(text, on_progress) => {
                 if !settings.speech_enabled {
                     return Err(VoiceError::Denied);
@@ -809,32 +826,25 @@ impl Voice {
         &self,
         job: &Arc<Job>,
         backend: &dyn VoiceBackend,
-        generation: u64,
-        last: &mut u64,
+        pose: MouthPose,
         progress: ClipMeter<'_>,
     ) {
         let queue = lock(&self.inner.queue);
-        let state = job.meter_state.load(Ordering::Acquire);
         if queue
             .active
             .as_ref()
             .is_some_and(|active| Arc::ptr_eq(active, job))
             && !job.cancel.load(Ordering::Acquire)
-            && state >> 32 == generation
-            && state as u32 != u32::MAX
-            && state != *last
         {
-            *last = state;
-            let level = f32::from_bits(state as u32);
             if let Some((report, sentence, subchunk)) = progress {
                 // A private meter replaces the unowned Level event. Never call
                 // application code under the queue lock or on the audio thread.
                 drop(queue);
                 if !job.cancel.load(Ordering::Acquire) {
-                    report(sentence, subchunk, level);
+                    report(sentence, subchunk, pose);
                 }
             } else {
-                backend.event(VoiceEvent::Level(level));
+                backend.event(VoiceEvent::Level(pose));
             }
         }
     }
@@ -861,46 +871,44 @@ impl Voice {
             job.playing.store(true, Ordering::Release);
         }
         let _window = PlaybackWindow(job);
-        let generation = (job.meter_state.fetch_add(1u64 << 32, Ordering::AcqRel) >> 32) + 1;
-        job.meter_state
-            .store((generation << 32) | u64::from(u32::MAX), Ordering::Release);
-        let mut last_level = job.meter_state.load(Ordering::Acquire);
-        let weak = Arc::downgrade(job);
-        let meter: Meter = Arc::new(move |level| {
-            if let Some(job) = weak.upgrade() {
-                if job.cancel.load(Ordering::Acquire) || !level.is_finite() {
-                    return;
-                }
-                let mut previous = job.meter_state.load(Ordering::Acquire);
-                loop {
-                    if previous >> 32 != generation {
-                        return;
-                    }
-                    let value = (generation << 32) | u64::from(level.clamp(0.0, 1.0).to_bits());
-                    match job.meter_state.compare_exchange_weak(
-                        previous,
-                        value,
-                        Ordering::AcqRel,
-                        Ordering::Acquire,
-                    ) {
-                        Ok(_) => break,
-                        Err(current) => previous = current,
-                    }
-                }
-                job.level_changed.notify_one();
+        // A fresh mailbox per clip makes a retained callback incapable of
+        // overwriting the next clip, even when both belong to the same job.
+        let (sender, mut poses) = watch::channel(None);
+        let meter: Meter = Arc::new(move |mut pose| {
+            if !pose.level.is_finite() {
+                return;
             }
+            pose.level = pose.level.clamp(0., 1.);
+            if pose.level == 0. {
+                pose = MouthPose::default();
+            }
+            sender.send_if_modified(|last| {
+                if *last == Some(pose) {
+                    return false;
+                }
+                *last = Some(pose);
+                true
+            });
         });
         let playback = backend.play(pcm, settings, Arc::clone(&job.cancel), meter);
         tokio::pin!(playback);
+        let mut last = None;
         let result = loop {
-            tokio::select! {
+            let result = tokio::select! {
                 biased;
                 _ = cancelled(job) => return Err(VoiceError::Cancelled),
-                result = &mut playback => break result,
-                _ = job.level_changed.notified() => self.emit_level(job, backend, generation, &mut last_level, progress),
+                result = &mut playback => Some(result),
+                Ok(()) = poses.changed() => None,
+            };
+            let pose = *poses.borrow_and_update();
+            if let Some(value) = pose.filter(|_| pose != last) {
+                self.emit_level(job, backend, value, progress);
+                last = pose;
+            }
+            if let Some(result) = result {
+                break result;
             }
         };
-        self.emit_level(job, backend, generation, &mut last_level, progress);
         if result.is_ok() {
             let queue = lock(&self.inner.queue);
             if queue
@@ -1061,7 +1069,7 @@ impl VoiceRoute {
 
     /// Admit one complete source reply on this route. Each consumed meter
     /// update carries the zero-based [`caption_sentences`] and [`caption_chunks`]
-    /// indices (after [`caption_text`]) and RMS instead of a global `Level`.
+    /// indices (after [`caption_text`]) and pose instead of a global `Level`.
     /// Only [`CaptionMode::Plank`] uses subchunks; both indices stay zero when
     /// off. Muted spans can be skipped and successive clips can share an index.
     ///
@@ -1073,12 +1081,26 @@ impl VoiceRoute {
         text: String,
         options: IntentOptions,
         mode: CaptionMode,
-        on_progress: impl Fn(usize, usize, f32) + Send + Sync + 'static,
+        on_progress: impl Fn(usize, usize, MouthPose) + Send + Sync + 'static,
     ) -> Result<SpeechIntent, VoiceError> {
         self.enqueue_voice(
             SpeechInput::Text(text),
             options,
             Some((mode, Box::new(on_progress))),
+        )
+    }
+
+    /// Queue a nonpreemptive audition. Only consumed samples notify its owner;
+    /// previews never drive an unrelated character or caption meter.
+    pub fn preview_intent(
+        &self,
+        pcm: Pcm,
+        on_playing: impl Fn() + Send + Sync + 'static,
+    ) -> Result<SpeechIntent, VoiceError> {
+        self.enqueue_voice(
+            SpeechInput::Pcm(pcm),
+            IntentOptions::default(),
+            Some((CaptionMode::Off, Box::new(move |_, _, _| on_playing()))),
         )
     }
 
@@ -1170,7 +1192,7 @@ mod tests {
 
     struct HeldOutput {
         spoken: mpsc::UnboundedSender<(String, oneshot::Sender<()>)>,
-        playing: mpsc::UnboundedSender<(Arc<AtomicBool>, oneshot::Sender<()>)>,
+        playing: mpsc::UnboundedSender<(Arc<AtomicBool>, Meter, oneshot::Sender<()>)>,
     }
 
     #[async_trait]
@@ -1193,10 +1215,10 @@ mod tests {
             _: Pcm,
             _: &VoiceSettings,
             cancel: Arc<AtomicBool>,
-            _: Meter,
+            meter: Meter,
         ) -> Result<(), VoiceError> {
             let (release, held) = oneshot::channel();
-            self.playing.send((cancel, release)).unwrap();
+            assert!(self.playing.send((cancel, meter, release)).is_ok());
             held.await.map_err(|_| VoiceError::Failed)
         }
         fn event(&self, _: VoiceEvent) {}
@@ -1207,6 +1229,64 @@ mod tests {
             .await
             .unwrap()
             .unwrap()
+    }
+
+    #[tokio::test]
+    async fn preview_cancel_spares_chat_and_only_consumed_pcm_reports_playing() {
+        let root = tempfile::tempdir().unwrap();
+        let runtime =
+            crate::Runtime::open(crate::ProfilePaths::preview(root.path()).unwrap()).unwrap();
+        let handle = runtime.handle();
+        let voice = handle.acquire().unwrap().voice.clone();
+        let (spoken, mut clips) = mpsc::unbounded_channel();
+        let (playing, mut playback) = mpsc::unbounded_channel();
+        let backend = Arc::new(HeldOutput { spoken, playing });
+        let chat = voice
+            .enqueue(
+                backend.clone(),
+                SpeechInput::Text("Reply.".into()),
+                IntentOptions::default(),
+            )
+            .unwrap();
+        let (_, ready) = next(&mut clips).await;
+        ready.send(()).unwrap();
+        let (cancel, _, finish) = next(&mut playback).await;
+        let pcm = || Pcm {
+            samples: vec![0.25],
+            rate: 16_000,
+            channels: 1,
+        };
+        let preview = handle
+            .voice_route()
+            .unwrap()
+            .preview_intent(pcm(), || panic!("queued audio"))
+            .unwrap();
+        preview.canceller()();
+        assert!(matches!(preview.wait().await, Err(VoiceError::Cancelled)));
+        assert!(!cancel.load(Ordering::Acquire));
+        finish.send(()).unwrap();
+        assert!(!chat.wait().await.unwrap().aborted);
+
+        let (report, mut progress) = mpsc::unbounded_channel();
+        let preview = voice
+            .enqueue_bound(
+                backend,
+                SpeechInput::Pcm(pcm()),
+                IntentOptions::default(),
+                None,
+                Some((
+                    CaptionMode::Off,
+                    Box::new(move |_, _, pose| report.send(pose).unwrap()),
+                )),
+            )
+            .unwrap();
+        let (_, meter, finish) = next(&mut playback).await;
+        assert!(progress.try_recv().is_err());
+        meter(0.25.into());
+        assert_eq!(next(&mut progress).await.level, 0.25);
+        finish.send(()).unwrap();
+        assert_eq!(preview.wait().await.unwrap().chunks, 1);
+        runtime.shutdown().await.unwrap();
     }
 
     #[tokio::test]
@@ -1262,7 +1342,7 @@ mod tests {
             let (text, ready) = next(&mut clips).await;
             assert_eq!(text, "A first sentence.");
             ready.send(()).unwrap();
-            let (cancel, release) = next(&mut playback).await;
+            let (cancel, _, release) = next(&mut playback).await;
             let queued = submit("Queued before changing the output.");
             match change {
                 0 => {
@@ -1317,7 +1397,7 @@ mod tests {
             let (text, ready) = next(&mut clips).await;
             assert_eq!(text, "Fresh utterance.");
             ready.send(()).unwrap();
-            let (_, complete) = next(&mut playback).await;
+            let (_, _, complete) = next(&mut playback).await;
             complete.send(()).unwrap();
             assert!(!fresh.wait().await.unwrap().aborted);
         }

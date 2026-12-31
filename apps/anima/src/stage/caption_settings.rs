@@ -641,7 +641,7 @@ pub(crate) fn view(s: &State) -> El {
         }).disabled(style.reset_trigger == u64::MAX));
     let head = col().w_full().gap(12.).padding(16.).radius(12.).fill(t.surface)
         .child(theme::title(t, "Head captions"))
-        .child(theme::hint(t, "Head docking uses the top of the stage plus your offsets. No head tracking or tilt is available. Strength is saved only."))
+        .child(theme::hint(t, "On supported VRM models, head captions follow the character’s head. At 0% strength or when no head is available, they stay at the top centre of the stage. Your offsets apply in both cases."))
         .child(switch(t, "caption-tether", "Head tether", style.head_tethered_caption_enabled, TETHER, |c| &mut c.head_tethered_caption_enabled))
         .child(theme::hint(t, "Add a second caption to top or bottom docking."))
         .child(theme::field_changed(t, "caption-strength", "Follow strength (0–100%)", &d.strength,

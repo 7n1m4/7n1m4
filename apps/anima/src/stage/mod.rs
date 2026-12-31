@@ -3,6 +3,7 @@
 pub(crate) mod caption_settings;
 pub(crate) mod captions;
 pub(crate) mod customizer;
+mod spine_motion;
 pub(crate) mod stickers;
 pub(crate) mod strip;
 mod worker;
@@ -21,6 +22,7 @@ use anima_runtime::models::{
     Aura, MODEL_ASSET_PREFIX, ModelImport, local_path, resolve_asset, valid_remote,
 };
 use anima_runtime::scenes::SceneLibrary;
+use anima_runtime::voice::MouthPose;
 use anima_types::{CatalogDescriptor, CatalogFormat, CueKind};
 use rune::{
     Beat, Cx, El, FileDialogOptions, FileHandle, Pixels, ScrollSpec, Sequence, SurfaceFit,
@@ -103,14 +105,20 @@ struct Cue {
     fresh: bool,
 }
 
+struct OutfitLayer {
+    id: String,
+    z: i64,
+    visible: bool,
+    pixels: Pixels,
+}
+
 #[derive(Default)]
 struct Portrait {
     base: Option<Pixels>,
     expressions: BTreeMap<String, Pixels>,
     mouths: BTreeMap<String, Pixels>,
     blink: Option<Pixels>,
-    layers: Vec<(String, i64, bool, Pixels)>,
-    selected_outfits: Option<HashSet<String>>,
+    layers: Vec<OutfitLayer>,
     scale: f32,
     offset: [f32; 2],
 }
@@ -161,7 +169,7 @@ pub(crate) struct Stage {
     tint: TextEdit,
     saving: bool,
     message: Option<&'static str>,
-    mouth: f32,
+    mouth: MouthPose,
     spoken_sequence: Option<u64>,
     visibility_revision: u64,
     visibility_saving: bool,
@@ -294,28 +302,58 @@ impl Stage {
 
     /// Consumed samples of the shell's current reply ticket only. A quiet
     /// frame advances the sequence even when the mouth is already closed.
-    pub(crate) fn spoken_sample(&mut self, actor: &str, seq: u64, level: f32) {
+    pub(crate) fn spoken_sample(&mut self, actor: &str, seq: u64, pose: MouthPose) {
         if self.paused
             || self.hidden
             || actor.is_empty()
             || self.actor != actor
-            || !level.is_finite()
+            || !pose.level.is_finite()
             || self.spoken_sequence.is_some_and(|last| seq <= last)
         {
             return;
         }
         self.spoken_sequence = Some(seq);
-        self.set_mouth(level.clamp(0., 1.));
+        self.set_mouth(pose);
     }
 
-    fn set_mouth(&mut self, weight: f32) {
-        if self.mouth == weight {
+    fn set_mouth(&mut self, mut pose: MouthPose) {
+        pose.level = pose.level.clamp(0., 1.);
+        if self.mouth == pose {
             return;
         }
-        self.mouth = weight;
+        self.mouth = pose;
         if self.player.pixels().is_some() || self.player.loading() {
-            self.player.lip_sync(weight);
+            self.player.lip_sync(pose);
         }
+    }
+
+    #[cfg(all(test, feature = "ui-test"))]
+    pub(crate) fn mouth_pose(&self) -> MouthPose {
+        self.mouth
+    }
+
+    /// Chat owns the turn fence. A stop for that turn must not reach a new actor.
+    pub(crate) fn stop_motion(&mut self, actor: &str) {
+        if !actor.is_empty() && self.actor == actor {
+            self.player.stop_motion();
+        }
+    }
+
+    #[cfg(all(test, feature = "ui-test"))]
+    pub(crate) fn prepare_spine_test(&mut self) {
+        // Keep the native worker asleep so the shell test can inspect the
+        // actual commands before a frame drains them.
+        assert!(self.descriptor.is_none());
+        let document = serde_json::json!({"extensions":{"airi":{"spine":{
+            "file":concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/test-models/synthetic/synthetic.zip")
+        }}}});
+        self.descriptor = descriptor(card_model(&document), &[], None).unwrap();
+        self.player.prepare_spine_test();
+    }
+
+    #[cfg(all(test, feature = "ui-test"))]
+    pub(crate) fn pending_motion(&self) -> (bool, usize) {
+        self.player.pending_motion()
     }
 
     fn clear_actor(&mut self) {
@@ -330,7 +368,7 @@ impl Stage {
         self.descriptor = None;
         self.card_override = false;
         self.cue = None;
-        self.mouth = 0.0;
+        self.mouth = MouthPose::default();
         self.spoken_sequence = None;
         self.error = None;
     }
@@ -547,7 +585,7 @@ pub(crate) fn refresh(s: &mut State) {
         if generation != s.stage.generation { return; }
         s.stage.resolving = false;
         match result {
-            Err(message) => { s.stage.clear_actor(); s.stage.error = Some(message); }
+            Err(message) => { clear_replaced_model(s); s.stage.error = Some(message); }
             Ok((card, card_override, catalogue, window, scenes, placement, options, max_fps, (background, selected, replacement))) => {
                 if s.card_id != card { return; }
                 s.stage.actor = card;
@@ -561,7 +599,7 @@ pub(crate) fn refresh(s: &mut State) {
                 s.stage.catalogue = catalogue;
                 s.stage.placement = placement;
                 if let Some(prepared) = replacement {
-                    s.stage.clear_actor();
+                    clear_replaced_model(s);
                     s.stage.descriptor = selected;
                     s.stage.options = options;
                     s.stage.max_fps = max_fps;
@@ -583,6 +621,15 @@ pub(crate) fn refresh(s: &mut State) {
         if !s.stage.player.loading() { finish_loading(&mut s.stage); }
         arm_blink(s);
     });
+}
+
+fn clear_replaced_model(s: &mut State) {
+    // A new model for the same card keeps the actor ID. Retire the old ticket
+    // before resetting its sample sequence, but not on the first model load.
+    if s.stage.descriptor.is_some() {
+        s.cancel_pending_speech();
+    }
+    s.stage.clear_actor();
 }
 
 fn finish_loading(stage: &mut Stage) {
@@ -653,7 +700,8 @@ pub(crate) fn interrupt(s: &mut State) {
     s.stage.stickers.cancel_gesture();
     s.stage.captions.stop();
     s.stage.clear_cue();
-    spoken_level(s, 0.0);
+    s.stage.player.stop_motion();
+    spoken_level(s, MouthPose::default());
 }
 
 /// Pause native cadence without losing the selected character or scene.
@@ -679,7 +727,7 @@ pub(crate) fn targets_actor(actor: &str, value: &ActCue) -> bool {
 
 /// Apply only cues belonging to the visible stage actor. Motion and VFX never become morphs.
 pub(crate) fn cue(s: &mut State, value: ActCue) {
-    if !s.stage.accept_cue(&s.card_id, value) {
+    if s.stage.spine_motion(&s.card_id, &value) || !s.stage.accept_cue(&s.card_id, value) {
         return;
     }
     let active = s.stage.cue.as_ref().unwrap();
@@ -751,14 +799,14 @@ fn apply_hidden(s: &mut State, hidden: bool) {
 }
 
 /// Stop or unscoped PCM. Neither is a sample from the current reply.
-pub(crate) fn spoken_level(s: &mut State, weight: f32) {
-    let weight = if weight.is_finite() && accepts_reply(s) {
-        weight.clamp(0.0, 1.0)
+pub(crate) fn spoken_level(s: &mut State, pose: MouthPose) {
+    let pose = if pose.level.is_finite() && accepts_reply(s) {
+        pose
     } else {
-        0.0
+        MouthPose::default()
     };
     s.stage.spoken_sequence = None;
-    s.stage.set_mouth(weight);
+    s.stage.set_mouth(pose);
 }
 
 pub(crate) fn poll(s: &mut State, tx: &mut Tx) -> bool {
@@ -825,7 +873,7 @@ fn card_model(document: &Value) -> CardModel<'_> {
             ModelKind::Tachie,
         ] {
             if let Some(value) = extension.get(kind.key()).filter(|value| !value.is_null()) {
-                return CardModel::Inline(kind, value, extension);
+                return CardModel::Inline(kind, value, document);
             }
         }
     }
@@ -883,7 +931,7 @@ fn descriptor(
             };
             id
         }
-        CardModel::Inline(kind, value, extension) => {
+        CardModel::Inline(kind, value, document) => {
             if kind != ModelKind::Tachie && !value.is_object() {
                 return Err(INVALID_MODEL);
             }
@@ -914,18 +962,7 @@ fn descriptor(
                     "The character names a model but has no model file. Choose a model file.",
                 );
             }
-            let outfits = extension
-                .get("outfits")
-                .and_then(Value::as_array)
-                .map(|outfits| {
-                    outfits
-                        .iter()
-                        .filter(|outfit| {
-                            outfit.get("defaultEnabled").and_then(Value::as_bool) == Some(true)
-                        })
-                        .filter_map(|outfit| nonempty(outfit.get("id")).map(str::to_owned))
-                        .collect()
-                });
+            let outfits = sprite.as_ref().and_then(|_| portrait_defaults(document));
             return Ok(Some(Descriptor {
                 kind,
                 source: source.to_owned(),
@@ -1071,6 +1108,11 @@ fn playable_tag<'a>(
     let Some(rows) = rows.filter(|rows| !rows.is_empty()) else {
         return Some(tag);
     };
+    let (key, usable) = matching_capability(rows, tag)?;
+    usable.then_some(key)
+}
+
+fn matching_capability<'a>(rows: &'a [Value], tag: &str) -> Option<(&'a str, bool)> {
     for row in rows {
         let Some(key) = nonempty(row.get("rawKey")) else {
             continue;
@@ -1080,11 +1122,8 @@ fn playable_tag<'a>(
         {
             // Older catalogs can contain colliding aliases. The first matching
             // row owns the cue even when disabled; never play a later alias.
-            return row
-                .get("usable")
-                .and_then(Value::as_bool)
-                .unwrap_or(true)
-                .then_some(key);
+            let usable = row.get("usable").and_then(Value::as_bool).unwrap_or(true);
+            return Some((key, usable));
         }
     }
     None
@@ -1117,6 +1156,25 @@ fn decode_image(path: &Path) -> Result<Pixels, &'static str> {
         image.height(),
         image.into_raw(),
     ))
+}
+
+fn portrait_defaults(document: &Value) -> Option<HashSet<String>> {
+    // The card editor prefers the wrapped AIRI object, even when the sprite
+    // itself came from the flat extension. A null list inherits root outfits.
+    let rows = airi(document)
+        .last()
+        .and_then(|extension| extension.get("outfits"))
+        .filter(|value| !value.is_null())
+        .or_else(|| document.get("outfits"))?
+        .as_array()?;
+    Some(
+        rows.iter()
+            .filter(|row| row.get("defaultEnabled").and_then(Value::as_bool) == Some(true))
+            .filter_map(|row| row.get("id")?.as_str())
+            .filter(|id| !id.trim().is_empty())
+            .map(str::to_owned)
+            .collect(),
+    )
 }
 
 fn load_portrait(model: &Descriptor, cache: &Path) -> Result<Portrait, &'static str> {
@@ -1202,8 +1260,10 @@ fn load_portrait(model: &Descriptor, cache: &Path) -> Result<Portrait, &'static 
     let mut layers = Vec::new();
     let mut ids = HashSet::new();
     let mut layer = |id: Option<&str>, value: &Value| -> Result<(), &'static str> {
-        let id = nonempty(value.get("id"))
-            .or(id)
+        let id = value
+            .get("id")
+            .map_or(id, Value::as_str)
+            .filter(|id| !id.trim().is_empty())
             .ok_or("A portrait outfit is missing its name.")?;
         let z = value
             .get("zIndex")
@@ -1222,16 +1282,19 @@ fn load_portrait(model: &Descriptor, cache: &Path) -> Result<Portrait, &'static 
         if !ids.insert(id.to_owned()) {
             return Err("The portrait has duplicate outfit names.");
         }
-        layers.push((
-            id.to_owned(),
+        layers.push(OutfitLayer {
+            id: id.to_owned(),
             z,
-            enabled,
-            sprite(
+            visible: model
+                .outfits
+                .as_ref()
+                .map_or(enabled, |ids| ids.contains(id)),
+            pixels: sprite(
                 value
                     .get("path")
                     .ok_or("A portrait outfit image is missing.")?,
             )?,
-        ));
+        });
         Ok(())
     };
     match raw.get("outfitLayers") {
@@ -1248,7 +1311,7 @@ fn load_portrait(model: &Descriptor, cache: &Path) -> Result<Portrait, &'static 
         Some(_) => return Err("The portrait outfit layers are invalid."),
         None => {}
     }
-    layers.sort_by_key(|layer| layer.1);
+    layers.sort_by_key(|layer| layer.z);
     let scale = number("scale", 1.0)?;
     if scale <= 0.0 {
         return Err("The portrait scale must be greater than zero.");
@@ -1259,7 +1322,6 @@ fn load_portrait(model: &Descriptor, cache: &Path) -> Result<Portrait, &'static 
         mouths: maps("mouthSprites")?,
         blink: raw.get("blinkSprite").map(sprite).transpose()?,
         layers,
-        selected_outfits: model.outfits.clone(),
         scale,
         offset: [number("offsetX", 0.0)?, number("offsetY", 0.0)?],
     })
@@ -2118,12 +2180,12 @@ fn playback_meter(s: &State) -> El {
     let mut dot = el().key("stage-playback-dot").size(10., 10.).radius(5.);
     let label = if let Some(seq) = s.stage.spoken_sequence {
         if !t.reduced_motion {
-            dot = dot.scale(1. + 0.7 * s.stage.mouth);
+            dot = dot.scale(1. + 0.7 * s.stage.mouth.level);
         }
         dot = dot.fill(t.accent);
         text(format!(
             "{} · level {:.2} · frame {seq}",
-            s.card_name, s.stage.mouth
+            s.card_name, s.stage.mouth.level
         ))
     } else {
         dot = dot.fill(t.muted);
@@ -2145,6 +2207,57 @@ fn playback_meter(s: &State) -> El {
                 .max_lines(2)
                 .elide_head(),
         )
+}
+
+/// Switch only decoded layers on this mounted portrait, never the card defaults.
+pub(crate) fn outfit_controls(s: &State) -> El {
+    let t = &s.theme;
+    let Some(portrait) = s.stage.portrait.as_ref().filter(|p| !p.layers.is_empty()) else {
+        return theme::hint(t, "Outfits require a Tachie portrait with outfit layers.")
+            .key("stage-outfits-unavailable");
+    };
+    let epoch = s.stage.actor_epoch;
+    let mut controls = col()
+        .key(format!("stage-outfits-{epoch}"))
+        .w_full()
+        .gap(8.)
+        .child(theme::hint(
+            t,
+            "Outfits · temporary until you switch characters",
+        ));
+    for (index, layer) in portrait.layers.iter().enumerate() {
+        let status = if layer.visible { "On" } else { "Off" };
+        controls = controls.child(
+            theme::tx_button(
+                t,
+                &format!("stage-outfit-{index}"),
+                &format!("{status} · {}", layer.id),
+                move |s, tx| {
+                    if s.stage.actor_epoch != epoch || s.stage.actor != s.card_id {
+                        return;
+                    }
+                    let Some(layer) = s
+                        .stage
+                        .portrait
+                        .as_mut()
+                        .and_then(|p| p.layers.get_mut(index))
+                    else {
+                        return;
+                    };
+                    layer.visible = !layer.visible;
+                    if s.mobile {
+                        crate::adaptive::back(s);
+                    } else {
+                        back(s);
+                    }
+                    tx.focus(menu_key(s), tx.by_keys());
+                },
+            )
+            .role("switch")
+            .checked(layer.visible),
+        );
+    }
+    controls
 }
 
 fn more(s: &State, cx: &Cx<State>) -> El {
@@ -2176,6 +2289,7 @@ fn more(s: &State, cx: &Cx<State>) -> El {
             |s| s.navigate(Screen::Voice),
         ))
         .child(playback_meter(s))
+        .child(outfit_controls(s))
         .child(theme::button(
             t,
             "stage-more-visibility",
@@ -2300,30 +2414,24 @@ fn portrait_view(s: &State, portrait: &Portrait) -> El {
         el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
             .pixels_fit(pixels, SurfaceFit::Fit)
     };
-    for (id, z, enabled, pixels) in &portrait.layers {
-        if *z < 0
-            && portrait
-                .selected_outfits
-                .as_ref()
-                .map_or(*enabled, |ids| ids.contains(id))
-        {
-            view = view.child(layer(pixels));
+    // Inserting an outfit must not remount the sprites above it. Index in
+    // the complete, z-sorted wardrobe, not in the visible subset.
+    let mut outfits = portrait.layers.iter().enumerate().peekable();
+    let outfit = |index: usize, part: &OutfitLayer| {
+        layer(&part.pixels).key(format!("stage-portrait-layer-{index}"))
+    };
+    while let Some((index, part)) = outfits.next_if(|(_, part)| part.z < 0) {
+        if part.visible {
+            view = view.child(outfit(index, part));
         }
     }
     if let Some(base) = base {
-        view = view.child(layer(base));
+        view = view.child(layer(base).key("stage-portrait-base"));
     }
-    for (id, z, enabled, pixels) in &portrait.layers {
-        if *z >= 0
-            && portrait
-                .selected_outfits
-                .as_ref()
-                .map_or(*enabled, |ids| ids.contains(id))
-        {
-            view = view.child(layer(pixels));
-        }
+    for (index, part) in outfits.filter(|(_, part)| part.visible) {
+        view = view.child(outfit(index, part));
     }
-    let mouth = if s.stage.mouth >= 0.1 {
+    let mouth = if s.stage.mouth.level >= 0.1 {
         portrait.mouths.get("open").or_else(|| {
             portrait
                 .mouths
@@ -2335,27 +2443,43 @@ fn portrait_view(s: &State, portrait: &Portrait) -> El {
         portrait.mouths.get("closed")
     };
     if let Some(mouth) = mouth {
-        view = view.child(layer(mouth));
+        view = view.child(layer(mouth).key("stage-portrait-mouth"));
     }
     if s.stage.blinking
         && let Some(blink) = &portrait.blink
     {
-        view = view.child(layer(blink));
+        view = view.child(layer(blink).key("stage-portrait-blink"));
     }
-    let impulse = s
-        .stage
-        .cue
-        .as_ref()
-        .filter(|cue| cue.value.kind == CueKind::Motion && !s.theme.reduced_motion)
-        .map_or(0.0, |cue| cue.value.intensity * 5.0);
-    view.scale(portrait.scale).transform_matrix([
-        1.0,
-        0.0,
-        0.0,
-        1.0,
-        portrait.offset[0],
-        portrait.offset[1] - impulse,
-    ])
+    view
+}
+
+fn placed_actor(s: &State, model: El) -> El {
+    let stage = &s.stage;
+    let scale = stage.placement.scale.clamp(0.1, 5.0) as f32;
+    let mut x = stage.placement.x as f32;
+    let mut y = stage.placement.y as f32;
+    let mut model_scale = scale;
+    if let Some(portrait) = &stage.portrait {
+        let impulse = stage
+            .cue
+            .as_ref()
+            .filter(|cue| cue.value.kind == CueKind::Motion && !s.theme.reduced_motion)
+            .map_or(0.0, |cue| cue.value.intensity * 5.0);
+        x += portrait.offset[0];
+        y += portrait.offset[1] - impulse;
+        model_scale *= portrait.scale;
+    }
+    // Move the fitted frame, not just its paint transform. Opposite insets
+    // preserve the fit box; the unscaled backdrop clips the enlarged artwork.
+    let (dx, dy) = (x * scale, y * scale);
+    el().pin(
+        Some(16.0 + dx),
+        Some(64.0 + dy),
+        Some(16.0 - dx),
+        Some(24.0 - dy),
+    )
+    .center()
+    .child(model.scale(model_scale))
 }
 
 /// All stage panes share the same artwork and overlays. The dock and chat sit above them.
@@ -2421,11 +2545,8 @@ pub(crate) fn backdrop(s: &State, cx: &mut Cx<State>) -> El {
                             .disabled(stage.saving),
                         )
                         .child(
-                            theme::button(t, "stage-retry-model", "Retry", |s| {
-                                s.stage.descriptor = None;
-                                refresh(s);
-                            })
-                            .disabled(stage.saving),
+                            theme::button(t, "stage-retry-model", "Retry", refresh)
+                                .disabled(stage.saving),
                         ),
                 )
         } else if let Some(pixels) = stage.player.pixels() {
@@ -2502,22 +2623,7 @@ pub(crate) fn backdrop(s: &State, cx: &mut Cx<State>) -> El {
                 )
         };
         if error.is_none() && (stage.player.pixels().is_some() || stage.portrait.is_some()) {
-            let actor = el()
-                .pin(Some(16.0), Some(64.0), Some(16.0), Some(24.0))
-                .center()
-                .child(
-                    model
-                        .scale(stage.placement.scale.clamp(0.1, 5.0) as f32)
-                        .transform_matrix([
-                            1.0,
-                            0.0,
-                            0.0,
-                            1.0,
-                            stage.placement.x as f32,
-                            stage.placement.y as f32,
-                        ]),
-                );
-            root = root.child(actor);
+            root = root.child(placed_actor(s, model));
         } else {
             // Placement belongs to artwork, never to a picker or error action.
             let [left, top, right, bottom] = overlay_insets(s, cx).map(|v| v.max(8.0));
@@ -3209,14 +3315,158 @@ mod tests {
             portrait
                 .layers
                 .iter()
-                .map(|layer| layer.0.as_str())
+                .map(|layer| (layer.id.as_str(), layer.visible))
                 .collect::<Vec<_>>(),
-            ["back", "coat"]
+            [("back", false), ("coat", true)]
         );
-        assert_eq!(
-            portrait.selected_outfits.unwrap(),
-            HashSet::from(["coat".to_owned()])
-        );
+    }
+
+    #[test]
+    fn portrait_outfit_defaults_follow_wrapped_card_precedence_and_exact_ids() {
+        let dir = tempfile::tempdir().unwrap();
+        let sprite = dir.path().join("layer.png");
+        image::RgbaImage::from_pixel(1, 1, image::Rgba([255, 0, 0, 255]))
+            .save(&sprite)
+            .unwrap();
+        let mut document = card(json!({
+            "tachie":{"baseSprite":sprite,"outfitLayers":[
+                {"id":"Coat", "path":sprite}, {"id":" Coat ", "path":sprite}
+            ]},
+            "outfits":[{"id":"Coat", "defaultEnabled":true}]
+        }));
+        document["outfits"] = json!([]);
+        document["data"] = json!({"extensions":{"airi":{
+            "outfits":[{"id":" Coat ", "defaultEnabled":true}]
+        }}});
+        let visible = |document: &Value| {
+            let model = descriptor(card_model(document), &[], None)
+                .unwrap()
+                .unwrap();
+            let portrait = load_portrait(&model, dir.path()).unwrap();
+            [portrait.layers[0].visible, portrait.layers[1].visible]
+        };
+        assert_eq!(visible(&document), [false, true]);
+        document["data"]["extensions"]["airi"]["outfits"] = Value::Null;
+        assert_eq!(visible(&document), [false, false]);
+    }
+
+    #[test]
+    fn temporary_outfit_pixels_follow_only_the_current_portrait_on_desktop_and_phone() {
+        use anima_core::settings::CardsSettings;
+        use anima_runtime::{ProfilePaths, Runtime};
+
+        // Sample both halves of the fitted square, well away from filtering at the seam.
+        fn colours(ui: &mut rune::Runtime<State>) -> [[u8; 3]; 2] {
+            // Capture the committed stack after menu dismissal or actor mount,
+            // never a zero-time intermediate frame of the newly inserted layer.
+            ui.settle_all();
+            ui.frame(1.0 / 60.0);
+            ui.capture_subtree_pixels("stage-model-frame")
+                .unwrap()
+                .with_rgba(|w, h, rgba| {
+                    let offset = w.min(h) / 4;
+                    [w / 2 - offset, w / 2 + offset].map(|x| {
+                        let start = ((h / 2 * w + x) * 4) as usize;
+                        rgba[start..start + 3].try_into().unwrap()
+                    })
+                })
+                .unwrap()
+        }
+
+        let blue = [0, 0, 255];
+        let red = [255, 0, 0];
+        let green = [0, 255, 0];
+        for (scene, size, menu) in [
+            ("stage", (960., 720.), "stage-more"),
+            ("phone", (390., 844.), "mobile-menu"),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = |name: &str| dir.path().join(name);
+            image::RgbaImage::from_pixel(16, 16, image::Rgba([0, 0, 255, 255]))
+                .save(path("base.png"))
+                .unwrap();
+            for (name, left, colour) in [("coat.png", true, red), ("pin.png", false, green)] {
+                image::RgbaImage::from_fn(16, 16, |x, _| {
+                    let [r, g, b] = colour;
+                    image::Rgba([r, g, b, if (x < 8) == left { 255 } else { 0 }])
+                })
+                .save(path(name))
+                .unwrap();
+            }
+            let sprite = json!({"baseSprite":path("base.png"), "outfitLayers":[
+                {"id":"Coat", "path":path("coat.png")},
+                {"id":"Pin", "path":path("pin.png")}
+            ]});
+            let profile = Runtime::open(ProfilePaths::preview(dir.path()).unwrap()).unwrap();
+            let h = profile.handle();
+            let executor = crate::executor().unwrap();
+            let select = |id: String| h.update::<CardsSettings>(move |s| s.active_card_id = id);
+            let (a, b, original) = executor.block_on(async {
+                h.skip_onboarding().await.unwrap();
+                let mut document = card(json!({"tachie":sprite}));
+                document["outfits"] = json!([{"id":"Pin", "defaultEnabled":true}]);
+                let a = h.create_card("Aster", document.to_string()).await.unwrap();
+                let b = h
+                    .create_card(
+                        "Mira",
+                        json!({"name":"Mira", "extensions":{
+                    "airi":{"tachie":sprite}}})
+                        .to_string(),
+                    )
+                    .await
+                    .unwrap();
+                select(a.id.clone()).await.unwrap();
+                let original = h.export_card(&a.id).await.unwrap();
+                (a.id, b.id, original)
+            });
+            let mut ui = crate::test_app_with_runtime(scene, size, profile)
+                .headless_runtime(size, rune::Env::new(true, 1.));
+            settled(&mut ui);
+            assert_eq!(colours(&mut ui), [blue, green]);
+            for expected in [[red, green], [blue, green], [red, green]] {
+                ui.click(menu);
+                ui.update(|_, tx| tx.scroll_into_view("stage-outfit-0"));
+                ui.settle_all();
+                ui.frame(0.);
+                ui.click("stage-outfit-0");
+                ui.frame(0.);
+                assert!(ui.find("stage-outfit-0").is_none());
+                assert_eq!(colours(&mut ui), expected);
+            }
+            assert_eq!(executor.block_on(h.export_card(&a)).unwrap(), original);
+            for (actor, expected) in [(&b, [blue, blue]), (&a, [blue, green])] {
+                executor.block_on(select(actor.clone())).unwrap();
+                let deadline = Instant::now() + Duration::from_secs(5);
+                loop {
+                    ui.frame(0.);
+                    if ui.state.stage.actor == *actor && !ui.state.stage.resolving {
+                        break;
+                    }
+                    assert!(Instant::now() < deadline, "portrait did not switch");
+                    std::thread::yield_now();
+                }
+                assert_eq!(colours(&mut ui), expected);
+            }
+            assert_eq!(executor.block_on(h.export_card(&a)).unwrap(), original);
+        }
+    }
+
+    #[test]
+    fn stage_without_outfit_layers_explains_why_switching_is_unavailable() {
+        let size = (450., 600.);
+        let mut ui =
+            crate::test_app("stage", size).headless_runtime(size, rune::Env::new(true, 1.));
+        settled(&mut ui);
+        ui.click("stage-more");
+        assert!(ui.find("stage-outfits-unavailable").is_some());
+        assert!(ui.find("stage-outfit-0").is_none());
+    }
+
+    fn level(level: f32) -> MouthPose {
+        MouthPose {
+            level,
+            vowels: None,
+        }
     }
 
     fn meter_stage(dark: bool) -> rune::Runtime<State> {
@@ -3272,13 +3522,13 @@ mod tests {
     fn reply_meter_scales_with_played_levels_and_retires_silence_on_stop() {
         let mut ui = meter_stage(false);
         assert_meter(&ui, 1., "No lip-sync frames yet");
-        ui.update(|s, _| s.stage.spoken_sample(&s.card_id, 0, 1.));
+        ui.update(|s, _| s.stage.spoken_sample(&s.card_id, 0, level(1.)));
         ui.frame(0.);
         assert_meter(&ui, 1.7, "Neko · level 1.00 · frame 0");
         ui.update(|s, _| {
-            s.stage.spoken_sample(&s.card_id, 1, 0.);
-            s.stage.spoken_sample(&s.card_id, 2, 0.);
-            s.stage.spoken_sample(&s.card_id, 2, 0.9);
+            s.stage.spoken_sample(&s.card_id, 1, level(0.));
+            s.stage.spoken_sample(&s.card_id, 2, level(0.));
+            s.stage.spoken_sample(&s.card_id, 2, level(0.9));
         });
         ui.frame(0.);
         assert_meter(&ui, 1., "Neko · level 0.00 · frame 2");
@@ -3287,7 +3537,7 @@ mod tests {
         assert_meter(&ui, 1., "No lip-sync frames yet");
         ui.set_system_reduced_motion(true);
         ui.frame(0.);
-        ui.update(|s, _| s.stage.spoken_sample(&s.card_id, 1, 0.8));
+        ui.update(|s, _| s.stage.spoken_sample(&s.card_id, 1, level(0.8)));
         ui.frame(0.);
         assert_meter(&ui, 1., "Neko · level 0.80 · frame 1");
     }
@@ -3296,25 +3546,25 @@ mod tests {
     fn reply_meter_rejects_foreign_and_non_monotonic_samples_in_the_dark_menu() {
         let mut ui = meter_stage(true);
         ui.update(|s, _| {
-            spoken_level(s, 0.9);
-            s.stage.spoken_sample("other", 0, 0.9);
+            spoken_level(s, level(0.9));
+            s.stage.spoken_sample("other", 0, level(0.9));
         });
         ui.frame(0.);
         assert_meter(&ui, 1., "No lip-sync frames yet");
-        ui.update(|s, _| s.stage.spoken_sample(&s.card_id, 1, 0.5));
+        ui.update(|s, _| s.stage.spoken_sample(&s.card_id, 1, level(0.5)));
         ui.frame(0.);
         assert_meter(&ui, 1.35, "Neko · level 0.50 · frame 1");
         ui.update(|s, _| {
-            s.stage.spoken_sample("other", 2, 0.9);
-            s.stage.spoken_sample(&s.card_id, 1, 0.1);
-            s.stage.spoken_sample(&s.card_id, 0, 0.1);
-            s.stage.spoken_sample(&s.card_id, 2, f32::NAN);
+            s.stage.spoken_sample("other", 2, level(0.9));
+            s.stage.spoken_sample(&s.card_id, 1, level(0.1));
+            s.stage.spoken_sample(&s.card_id, 0, level(0.1));
+            s.stage.spoken_sample(&s.card_id, 2, level(f32::NAN));
         });
         ui.frame(0.);
         assert_meter(&ui, 1.35, "Neko · level 0.50 · frame 1");
         ui.update(|s, _| {
             pause(s, true);
-            s.stage.spoken_sample(&s.card_id, 2, 0.8);
+            s.stage.spoken_sample(&s.card_id, 2, level(0.8));
         });
         ui.frame(0.);
         assert_meter(&ui, 1., "No lip-sync frames yet");

@@ -1699,13 +1699,18 @@ fn choosing_an_outfit_keeps_other_json_edits_local_and_rejects_unreadable_entrie
     wait_for(&mut rt, |rt| {
         has(rt, "card-detail") && !has(rt, "library-working")
     });
-    let mut draft = original.clone();
-    draft["privateEdit"] = json!("still drafting");
-    draft["extensions"]["airi"]["outfits"]
-        .as_array_mut()
-        .unwrap()
-        .push(json!({"id":"draft-only", "defaultEnabled":true}));
-    replace(&mut rt, "card-document", &draft.to_string());
+    let draft = r#"{
+        "name":"Wardrobe", "privateEdit":"still drafting",
+        "extensions":{
+            "airi":{"outfits":[
+                {"id":"a","defaultEnabled":true},
+                {"id":"b","texture":"blue","defaultEnabled":false},
+                {"id":"draft-only","defaultEnabled":true}
+            ]},
+            "vendor":{"keep":true,"vendorId":18446744073709551617}
+        }
+    }"#;
+    replace(&mut rt, "card-document", draft);
     rt.activate("card-outfit-1");
     wait_for(&mut rt, |rt| !has(rt, "library-working"));
     let persisted = executor.block_on(runtime.card(&card.id)).unwrap().unwrap();
@@ -1723,6 +1728,7 @@ fn choosing_an_outfit_keeps_other_json_edits_local_and_rejects_unreadable_entrie
         Some(&json!("blue"))
     );
     assert!(persisted.get("privateEdit").is_none());
+    assert!(persisted.pointer("/extensions/vendor/vendorId").is_none());
     assert!(
         node(&rt.accessibility_json(), "card-document")
             .unwrap()
@@ -1734,8 +1740,13 @@ fn choosing_an_outfit_keeps_other_json_edits_local_and_rejects_unreadable_entrie
     wait_for(&mut rt, |rt| {
         has(rt, "library-status") && !has(rt, "library-working")
     });
-    let persisted = executor.block_on(runtime.card(&card.id)).unwrap().unwrap();
-    let persisted: serde_json::Value = serde_json::from_str(&persisted.document).unwrap();
+    let saved = executor.block_on(runtime.card(&card.id)).unwrap().unwrap();
+    assert!(
+        regex::Regex::new(r#""vendorId"\s*:\s*18446744073709551617\s*[,}]"#)
+            .unwrap()
+            .is_match(&saved.document)
+    );
+    let persisted: serde_json::Value = serde_json::from_str(&saved.document).unwrap();
     assert_eq!(persisted["privateEdit"], "still drafting");
     assert_eq!(
         persisted.pointer("/extensions/airi/outfits/1/defaultEnabled"),
@@ -1745,15 +1756,13 @@ fn choosing_an_outfit_keeps_other_json_edits_local_and_rejects_unreadable_entrie
         persisted.pointer("/extensions/airi/outfits/2"),
         Some(&json!({"id":"draft-only", "defaultEnabled":false}))
     );
-    draft["extensions"]["airi"]["outfits"] = json!([{"id":"a"}, "unreadable", {"id":"b"}]);
-    replace(&mut rt, "card-document", &draft.to_string());
+    let mut malformed = original;
+    malformed["extensions"]["airi"]["outfits"] = json!([{"id":"a"}, "unreadable", {"id":"b"}]);
+    replace(&mut rt, "card-document", &malformed.to_string());
     rt.activate("card-outfit-2");
     assert!(has(&rt, "library-error"));
     let unchanged = executor.block_on(runtime.card(&card.id)).unwrap().unwrap();
-    assert_eq!(
-        serde_json::from_str::<serde_json::Value>(&unchanged.document).unwrap(),
-        persisted
-    );
+    assert_eq!(unchanged.document, saved.document);
     rt.activate("card-close");
     rt.activate(&format!("card-{}", card.id));
     wait_for(&mut rt, |rt| {

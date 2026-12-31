@@ -250,21 +250,21 @@ fn an_emotion_switch_does_not_fade_the_lip_sync_channel() {
 }
 
 #[test]
-fn a_model_without_vowel_morphs_is_rejected_loudly() {
-    let dir = tempfile::tempdir().expect("temp dir");
-    let path = dir.path().join("mute.pmx");
-    std::fs::write(&path, build_pmx(&[("まばたき", "blink")])).expect("write model");
-
-    let mut harness = Harness::new();
-    let mut renderer = MmdNativeRenderer::create(harness.take());
-    match renderer.load(path.to_str().expect("utf-8")) {
-        Err(MmdNativeError::NoVowelMorphs(_)) => {}
-        other => panic!("expected NoVowelMorphs, got {other:?}"),
-    }
-    // No texture was minted for a model that cannot lip-sync.
-    let raw = harness.raw;
-    let minted = unsafe { &*raw };
-    assert_eq!(minted.load(Ordering::SeqCst), 1, "only the counter seed");
+fn partial_vowels_preserve_channel_order_and_scalar_fallback_during_a_fade() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut renderer, handle) = load(dir.path(), "partial.pmx", &[("い", "i"), ("お", "o")]);
+    renderer
+        .set_visemes(handle, [1.0, 0.2, 0.0, 0.0, 0.6])
+        .unwrap();
+    let x = |r: &mut MmdNativeRenderer, dt| r.render(handle, dt).unwrap().geometry.vertices[0].x;
+    assert!((x(&mut renderer, 0.0) + 0.6).abs() < 1e-5);
+    renderer
+        .set_emotion(handle, "happy", "emotion", 1.0, CueStamp::default())
+        .unwrap();
+    renderer.set_lip_sync(handle, 1.0).unwrap();
+    assert!((x(&mut renderer, 0.1) + 0.65).abs() < 1e-5);
+    renderer.set_lip_sync(handle, 0.0).unwrap();
+    assert_eq!(x(&mut renderer, 0.1), -1.0);
 }
 
 #[test]

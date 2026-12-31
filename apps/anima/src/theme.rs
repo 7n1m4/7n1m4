@@ -27,7 +27,27 @@ pub struct Theme {
     pub kit: Kit,
 }
 
+/// Match Kit's bounds and near-default tolerance so a host value outside
+/// the representable range cannot keep scheduling palette rebuilds.
+pub(crate) fn system_text_scale(scale: f32) -> f32 {
+    let (min, max) = rune_kit::TEXT_SCALES;
+    if (scale - 1.0).abs() < 1e-6 {
+        1.0
+    } else {
+        scale.clamp(min, max)
+    }
+}
+
 impl Theme {
+    /// Keep the stage and settings on the base palette. Only a non-default
+    /// conversation needs a second set of typography and control metrics.
+    pub(crate) fn scaled_conversation(&self, scale: f32) -> Option<Self> {
+        (scale != 1.0).then(|| Self {
+            kit: self.kit.with_text_scale(scale),
+            ..*self
+        })
+    }
+
     /// Don't schedule ticks or read the clock when the accent cannot change.
     /// Invalid chroma falls back to the normal, nonzero vibrancy below.
     pub(crate) fn cycles(settings: &ThemeSettings, reduced_motion: bool) -> bool {
@@ -272,6 +292,46 @@ fn action<S: 'static>(
         .press_scale(if t.reduced_motion { 1.0 } else { 0.95 })
 }
 
+/// For actions whose full label must remain visible in a narrow conversation.
+/// Kit's standard button has a fixed single-line height even with a custom label.
+pub(crate) fn wrapping_button(
+    t: &Theme,
+    key: &str,
+    label: &str,
+    primary: bool,
+    press: impl Fn(&mut crate::State) + 'static,
+) -> El {
+    let ink = if primary { t.on_accent } else { t.text };
+    rune::row()
+        .key(key)
+        .role("button")
+        .label(label)
+        .focusable(true)
+        .press_on_return()
+        .on_press(press)
+        .focus_ring(2., 2., t.accent)
+        .min_w(48.)
+        .max_w_full()
+        .min_h(48.)
+        .px(16.)
+        .py(8.)
+        .center()
+        .radius(8.)
+        .fill(if primary { t.accent } else { t.subtle })
+        .hover_fill(ink.alpha(0.05))
+        .press_fill(ink.alpha(0.08))
+        .press_scale(if t.reduced_motion { 1.0 } else { 0.95 })
+        .child(
+            text(label)
+                .font(t.kit.ty.ui_medium)
+                .color(ink)
+                .shrink()
+                .min_w(0.)
+                .wrap_anywhere()
+                .a11y_hidden(),
+        )
+}
+
 pub fn button(
     t: &Theme,
     key: &str,
@@ -454,9 +514,11 @@ pub fn field_changed(
 pub fn title(t: &Theme, value: &str) -> El {
     text(value)
         .font(
-            TextStyle::new(20.0, 600.0)
-                .lh(28.0)
-                .family(Family::Named("Nunito")),
+            t.kit.text(
+                TextStyle::new(20.0, 600.0)
+                    .lh(28.0)
+                    .family(Family::Named("Nunito")),
+            ),
         )
         .color(t.text)
         .wrap()

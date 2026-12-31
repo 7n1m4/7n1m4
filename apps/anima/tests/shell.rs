@@ -767,6 +767,7 @@ fn appearance_preview_never_recolors_a_detached_conversation_or_leaks_after_back
         .unwrap()
     };
     let original = chat_color(&mut ui);
+    let original_stage = painted(&ui, "stage-backdrop");
     assert!(original.luminance() < 0.02);
     ui.update(|s, _| s.navigate(Screen::Appearance));
     ui.frame(0.);
@@ -786,7 +787,7 @@ fn appearance_preview_never_recolors_a_detached_conversation_or_leaks_after_back
     ui.key(KeyEvent::from(Key::BrowserBack));
     ui.frame(0.);
     assert_eq!(ui.state.screen, Screen::Chat);
-    assert_eq!(painted(&ui, "stage-backdrop"), original);
+    assert_eq!(painted(&ui, "stage-backdrop"), original_stage);
     assert_eq!(chat_color(&mut ui), original);
 }
 

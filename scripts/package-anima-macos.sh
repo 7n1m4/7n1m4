@@ -119,7 +119,7 @@ plutil -replace AnimaBuildMetadata.BUILT_ON -string "${BUILT_ON:-unstamped}" "$p
 
 # These are the two shipped scene exports, not the user model or test asset trees.
 for background in cozy-tea-corner-in-pastel-hues.jpg cute-streaming-room-with-pastel-decor.jpg; do
-    cp "$ROOT/apps/flutter/assets/backgrounds/$background" "$resources/assets/backgrounds/"
+    cp "$ROOT/crates/anima-runtime/assets/backgrounds/$background" "$resources/assets/backgrounds/"
 done
 python3 "$ROOT/scripts/anima_notices.py" stage "$resources/assets/notices"
 

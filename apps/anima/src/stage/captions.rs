@@ -210,7 +210,10 @@ fn has_plank(style: &CaptionsSettings) -> bool {
 
 const GUTTER: f32 = 8.;
 const MARGIN: f32 = 12.;
-const PANEL_INSET: f32 = 18.; // vertical padding + border on both sides
+// Rune paints the border inside the panel; only padding adds to text size.
+const PANEL_PX: f32 = 12.;
+const PANEL_PY: f32 = 8.;
+const PANEL_INSET: f32 = 2. * PANEL_PY;
 
 struct Ink<'a> {
     theme: &'a Theme,
@@ -255,8 +258,8 @@ impl<'a> Ink<'a> {
         let opacity = self.style.opacity.clamp(0., 100.) as f32 / 100.;
         col()
             .min_w(0.)
-            .px(12.)
-            .py(8.)
+            .px(PANEL_PX)
+            .py(PANEL_PY)
             .radius(12.)
             .fill(self.theme.surface.alpha(0.85 * opacity))
             .border(1., self.theme.text.alpha(0.12 * opacity))
@@ -339,22 +342,29 @@ impl<'a> Ink<'a> {
         Some(bar)
     }
 
+    fn plank_font(&self) -> TextStyle {
+        TextStyle {
+            weight: 600.,
+            ..self.body
+        }
+    }
+
+    fn plank_lines(&self, height: f32) -> usize {
+        (((height - PANEL_INSET) / self.body.line_height.ceil()) as usize).min(8)
+    }
+
     fn plank(&self, height: f32) -> Option<El> {
-        let lines = ((height - PANEL_INSET) / self.body.line_height.ceil()) as usize;
+        let lines = self.plank_lines(height);
         if lines == 0 || self.cache.phrase.is_empty() {
             return None;
         }
-        let font = TextStyle {
-            weight: 600.,
-            ..self.body
-        };
         Some(
             self.panel().key("stage-caption-plank").max_w(300.).child(
                 self.line(
                     &self.source[self.cache.phrase.clone()],
-                    font,
+                    self.plank_font(),
                     self.active(),
-                    lines.min(8),
+                    lines,
                 )
                 .key("stage-caption-phrase"),
             ),
@@ -380,6 +390,21 @@ pub(crate) fn preview(t: &Theme, style: &CaptionsSettings) -> Option<El> {
         stack = stack.child(ink.plank(240.)?.w_full());
     }
     Some(stack)
+}
+
+/// The actor's layout already includes placement. SurfaceFit::Fit centres
+/// the square VRM page; only its visual scale remains to be applied.
+fn head_anchor(s: &State, cx: &Cx<State>) -> Option<[f32; 2]> {
+    if s.stage.resolving || !super::character_visible(s) {
+        return None;
+    }
+    let [u, v] = s.stage.player.head_uv()?;
+    let [x, y, w, h] = cx.layout("stage-model-frame")?;
+    let side = w.min(h) * s.stage.placement.scale.clamp(0.1, 5.) as f32;
+    Some([
+        x + w * 0.5 + (u - 0.5) * side,
+        y + h * 0.5 + (v - 0.5) * side,
+    ])
 }
 
 pub(crate) fn overlay(s: &State, cx: &mut Cx<State>) -> Option<El> {
@@ -428,26 +453,43 @@ pub(crate) fn overlay(s: &State, cx: &mut Cx<State>) -> Option<El> {
             }
         }
     }
-    // The live renderer exposes no head point or tilt. Use only the actual
-    // stage pane's top centre, with the user's offsets, and no pose transform.
     if tether
-        && let Some([pane, _]) = cx.layout_size("stage-backdrop")
+        && let Some([pane_x, pane_y, pane, _]) = cx.layout("stage-backdrop")
+        && pane > left + right + 2. * MARGIN
         && let Some(plank) = ink.plank(end_y - min_y)
     {
         let available = pane - left - right;
-        let width = (available - 2. * MARGIN).clamp(0., 300.);
-        let offset = style.head_tethered_caption_offset;
-        let x = (f64::from((available - width) / 2.) + offset.x).clamp(
-            f64::from(MARGIN),
-            f64::from((available - width - MARGIN).max(MARGIN)),
+        let max_width = (available - 2. * MARGIN).min(300.);
+        let strength = style.head_tethered_caption_follow_strength.clamp(0., 100.) as f32 * 0.01;
+        let head = (strength > 0.).then(|| head_anchor(s, cx)).flatten();
+        // Shape the current phrase, not the previous frame's plank. A short
+        // phrase needs room to move horizontally even alongside a phone dock.
+        const HORIZONTAL_INSET: f32 = 2. * PANEL_PX;
+        let font = ink.plank_font();
+        let (text_width, text_height) = rune::text::measure_with(
+            &ink.source[ink.cache.phrase.clone()],
+            &[],
+            font,
+            Some((max_width - HORIZONTAL_INSET).max(1.)),
+            rune::text::RichLayoutOptions::new().wrap_anywhere(),
         );
-        let h = cx
-            .layout_size("stage-caption-plank")
-            .map_or(0., |size| size[1]);
-        let y = offset
-            .y
-            .clamp(f64::from(min_y), f64::from((end_y - h).max(min_y)));
-        layer = layer.child(plank.absolute(x as f32, y as f32).w(width));
+        let width = if head.is_some() && text_height <= font.line_height.ceil() {
+            (text_width.ceil() + HORIZONTAL_INSET).min(max_width)
+        } else {
+            max_width
+        };
+        let line_budget = ink.plank_lines(end_y - min_y) as f32 * font.line_height.ceil();
+        let h = PANEL_INSET + text_height.ceil().min(line_budget);
+        let mut x = (available - width) * 0.5;
+        let mut y = 0.;
+        if let Some([head_x, head_y]) = head {
+            x += (head_x - pane_x - left - available * 0.5) * strength;
+            y = (head_y - pane_y - top - h - GUTTER) * strength;
+        }
+        let offset = style.head_tethered_caption_offset;
+        let x = (x + offset.x as f32).clamp(MARGIN, (available - width - MARGIN).max(MARGIN));
+        let y = (y + offset.y as f32).clamp(min_y, (end_y - h).max(min_y));
+        layer = layer.child(plank.absolute(x, y).w(width).max_h(end_y - y));
     }
     Some(layer)
 }
@@ -458,6 +500,8 @@ mod tests {
     use crate::{chat, stage, test_app};
     use rune::{Color, ElementInfo, Env, Pick, Runtime};
     use std::time::{Duration, Instant};
+
+    mod head;
 
     fn app(scene: &str, size: (f32, f32)) -> Runtime<State> {
         let mut ui = test_app(scene, size).headless_runtime(size, Env::new(true, 1.));

@@ -52,6 +52,7 @@ void airi_spine_set_animation_speed(airi_spine_session *session, float speed);
 void airi_spine_set_render_scale(airi_spine_session *session, float scale);
 int32_t airi_spine_has_animation(const airi_spine_session *session, const char *name);
 int32_t anima_vrm_output(VrmCInstance *, uint64_t, float, airi_render_page *);
+int32_t anima_vrm_head_uv(const VrmCInstance *, uint64_t, float *);
 int32_t anima_mmd_output(MmdCInstance *, uint64_t, float, airi_render_page *);
 int32_t anima_vrm_set_visemes(VrmCInstance *renderer, uint64_t id, float aa, float ih, float ou, float ee, float oh);
 int32_t anima_mmd_set_visemes(MmdCInstance *renderer, uint64_t id, float aa, float ih, float ou, float ee, float oh);
@@ -527,6 +528,13 @@ extern "C" int32_t airi_render_render(airi_render_backend *backend,
     return 0;
 }
 
+extern "C" int32_t airi_render_head_uv(const airi_render_backend *backend,
+                                         airi_render_handle handle,
+                                         float *out_uv) {
+    if (!backend || backend->kind != AIRI_RENDER_KIND_VRM) return 1;
+    return anima_vrm_head_uv(static_cast<const VrmCInstance *>(backend->vrm), handle.id, out_uv);
+}
+
 extern "C" int32_t airi_render_output(airi_render_backend *backend,
                                       airi_render_handle handle,
                                       float delta_seconds,
@@ -725,8 +733,13 @@ extern "C" int32_t airi_render_set_emotion(airi_render_backend *backend,
     it->second.emotionIntensity = clamp01(intensity);
     it->second.emotionSeq = seq;
     it->second.emotionTsMs = ts_ms;
-    if (it->second.emotionKind != "motion" && !it->second.emotionTag.empty()) {
-        airi_spine_set_animation(it->second.session, 2, it->second.emotionTag.c_str(), 0);
+    if (it->second.emotionKind != "motion") {
+        if (it->second.emotionIntensity == 0.0f) {
+            // Release the overlay even on skeletons without a named neutral clip.
+            airi_spine_set_empty_animation(it->second.session, 2, 0.0f);
+        } else if (!it->second.emotionTag.empty()) {
+            airi_spine_set_animation(it->second.session, 2, it->second.emotionTag.c_str(), 0);
+        }
     }
     return 0;
 }
@@ -788,6 +801,19 @@ extern "C" int32_t airi_render_stop_motion(airi_render_backend *backend,
     return 0;
 }
 
+static int32_t play_spine_clip(airi_render_backend *backend, airi_render_handle handle,
+                               const std::string &key, bool looping, float fade, float speed);
+
+extern "C" int32_t airi_render_play_spine_clip(airi_render_backend *backend,
+    airi_render_handle handle, const char *name, int32_t looping) {
+    if (!motion_backend(backend, handle)) return 1;
+    if (backend->kind != AIRI_RENDER_KIND_SPINE || !name || !*name || (looping != 0 && looping != 1)) {
+        backend->lastError = "expected a Spine clip name and a boolean loop flag";
+        return 1;
+    }
+    return play_spine_clip(backend, handle, name, looping != 0, 0.0f, 1.0f);
+}
+
 extern "C" int32_t airi_render_play_motion(airi_render_backend *backend,
     airi_render_handle handle, const char *name, int32_t loop_mode,
     float crossfade_secs, float time_scale) {
@@ -807,6 +833,14 @@ extern "C" int32_t airi_render_play_motion(airi_render_backend *backend,
     if (suffix) key.resize(key.size() - 5);
     if (key.empty() || motion_equal(key, "stop") || motion_equal(key, "__STOP__"))
         return airi_render_stop_motion(backend, handle, 0.3f);
+    const float fade = crossfade_secs < 0.0f ? 0.5f : motion_option(crossfade_secs, 0.5f, 60.0f);
+    const float speed = motion_option(time_scale, 1.0f, 100.0f);
+    const bool looping = loop_mode == -1 ? suffix : loop_mode == 1;
+    return play_spine_clip(backend, handle, key, looping, fade, speed);
+}
+
+static int32_t play_spine_clip(airi_render_backend *backend, airi_render_handle handle,
+                               const std::string &key, bool looping, float fade, float speed) {
     auto &model = backend->models.at(handle.id);
     const char *canonical = nullptr;
     float duration = 0.0f;
@@ -821,9 +855,6 @@ extern "C" int32_t airi_render_play_motion(airi_render_backend *backend,
         }
     }
     if (!canonical) { backend->lastError = "unknown Spine motion: " + key; return 1; }
-    const float fade = crossfade_secs < 0.0f ? 0.5f : motion_option(crossfade_secs, 0.5f, 60.0f);
-    const float speed = motion_option(time_scale, 1.0f, 100.0f);
-    const bool looping = loop_mode == -1 ? suffix : loop_mode == 1;
     if (!airi_spine_play_motion(model.session, canonical, looping, fade, speed)) {
         backend->lastError = "could not play Spine motion: " + key;
         return 1;

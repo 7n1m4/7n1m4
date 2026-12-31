@@ -288,6 +288,31 @@ impl Synthesis {
     }
 }
 
+/// A reviewed speech destination without credentials, endpoint or model configuration.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AuditionAccount {
+    selector: String,
+    label: String,
+    revision: i64,
+}
+
+impl AuditionAccount {
+    /// Exact account, including an explicit `:*` for the default row.
+    pub fn selector(&self) -> &str {
+        &self.selector
+    }
+
+    /// Account name for display alongside the unambiguous selector.
+    pub fn label(&self) -> &str {
+        &self.label
+    }
+
+    /// Piper chooses a voice through the configured model, not a speaker ID.
+    pub fn accepts_voice(&self) -> bool {
+        normalize_speech(split_selection(&self.selector).0) != "piper-local"
+    }
+}
+
 impl VoiceRoute {
     async fn synthesis_plan(&self) -> Result<(Synthesis, UstOptions), VoiceError> {
         let route = self.clone();
@@ -319,6 +344,47 @@ impl VoiceRoute {
         self.render_preview(plan, &spoken).await
     }
 
+    /// Render explicit playground text on exactly the reviewed account. Any
+    /// voice override lasts only for this call. No chat profile rules apply.
+    pub async fn synthesize_audition(
+        &self,
+        account: AuditionAccount,
+        voice: String,
+        text: &str,
+    ) -> Result<Pcm, VoiceError> {
+        if text.trim().is_empty() || text.len() > MAX_TEXT_BYTES {
+            return Err(VoiceError::InvalidAudio);
+        }
+        if voice.len() > 256
+            || voice.chars().any(char::is_control)
+            || (!account.accepts_voice() && !voice.trim().is_empty())
+        {
+            return Err(VoiceError::Unavailable);
+        }
+        let _permit = self.handle.acquire()?;
+        let route = self.clone();
+        let plan = self
+            .handle
+            .write(move |services| {
+                route.check_output()?;
+                let mut settings = saved_speech(services)?;
+                if !(settings.output_volume > 0.0 && settings.output_volume <= 1.0) {
+                    return Err(VoiceError::Denied);
+                }
+                // A saved profile's model and voice may belong to another account.
+                settings.active_provider = account.selector;
+                settings.active_model.clear();
+                settings.voice = if voice.trim().len() == voice.len() {
+                    voice
+                } else {
+                    voice.trim().to_owned()
+                };
+                engine_plan(services, settings, Some(account.revision))
+            })
+            .await?;
+        self.render_preview(plan, &caption_text(text)).await
+    }
+
     /// Synthesize only the disclosed setup sentence using the uncommitted
     /// selection. A virtual profile could redirect the request or transform
     /// its text; no profile, UST replacements or chat content enter this call.
@@ -340,7 +406,7 @@ impl VoiceRoute {
                 request
                     .apply(&mut settings)
                     .map_err(|_| VoiceError::Unavailable)?;
-                engine_plan(services, settings)
+                engine_plan(services, settings, None)
             })
             .await?;
         self.render_preview(plan, SETUP_SPEECH_SAMPLE).await
@@ -431,6 +497,47 @@ impl Transcription {
 }
 
 impl RuntimeHandle {
+    /// Enabled, configured speech accounts for a one-off audition. Do not infer
+    /// a primary, start a model, discover voices over the network or save edits.
+    pub async fn audition_accounts(&self) -> Result<Vec<AuditionAccount>, VoiceError> {
+        let accounts = self
+            .providers()
+            .await
+            .map_err(|_| VoiceError::Unavailable)?;
+        Ok(accounts
+            .into_iter()
+            .filter_map(|row| {
+                if !row.enabled || row.instance_id.as_deref() == Some("*") {
+                    return None;
+                }
+                let family = normalize_speech(&row.id);
+                let available = match family {
+                    "piper-local" => !cfg!(any(target_os = "android", target_os = "ios")),
+                    "kokoro-local" => cfg!(feature = "kokoro"),
+                    _ => anima_speech::find_tts_provider(family).is_some_and(|def| {
+                        !matches!(
+                            def.kind,
+                            TtsProviderKind::Unsupported | TtsProviderKind::Noop
+                        )
+                    }),
+                };
+                if !available {
+                    return None;
+                }
+                let instance = row.instance_id.as_deref().unwrap_or_default();
+                let selector = crate::providers::validation_identity(&row.id, instance);
+                if engine_selection(&selector) != Some((row.id.as_str(), Some(instance))) {
+                    return None;
+                }
+                Some(AuditionAccount {
+                    selector,
+                    label: row.label.unwrap_or_default(),
+                    revision: row.updated_at,
+                })
+            })
+            .collect())
+    }
+
     /// Synthesize bounded media with the selected voice transform, without playback.
     pub async fn synthesize(&self, text: &str) -> Result<Pcm, VoiceError> {
         self.voice_route()?.synthesize(text).await
@@ -480,7 +587,7 @@ impl Identity {
     ) -> Result<bool, VoiceError> {
         let account = match reviewed {
             Some(config) => Account::from_config(self, config)?,
-            None => account(services, &self.family, Some(&self.instance), true)?,
+            None => account(services, &self.family, Some(&self.instance), true, None)?,
         };
         let spec = native_spec(services, &account)?;
         Engines::prepare(services, &account.identity, spec)?;
@@ -599,6 +706,7 @@ fn account(
     family: &str,
     instance: Option<&str>,
     local: bool,
+    reviewed_revision: Option<i64>,
 ) -> Result<Account, VoiceError> {
     let repo = services.core.provider_repo();
     let row = match instance {
@@ -610,6 +718,9 @@ fn account(
     .map_err(|_| VoiceError::Runtime(RuntimeError::Store))?;
     match row {
         Some(row) => {
+            if reviewed_revision.is_some_and(|revision| revision != row.updated_at) {
+                return Err(VoiceError::Cancelled);
+            }
             // Resolve the original row first. Filtering before selection could
             // redirect a retired primary's text or recording to the default.
             if !row.enabled
@@ -784,10 +895,14 @@ pub(crate) fn synthesis(
     } else {
         UstOptions::from_settings(&settings)
     };
-    Ok((engine_plan(services, settings)?, ust))
+    Ok((engine_plan(services, settings, None)?, ust))
 }
 
-fn engine_plan(services: &Services, settings: SpeechSettings) -> Result<Synthesis, VoiceError> {
+fn engine_plan(
+    services: &Services,
+    settings: SpeechSettings,
+    reviewed_revision: Option<i64>,
+) -> Result<Synthesis, VoiceError> {
     let (saved_family, instance) =
         engine_selection(&settings.active_provider).ok_or(VoiceError::Unavailable)?;
     let family = normalize_speech(saved_family);
@@ -797,7 +912,7 @@ fn engine_plan(services: &Services, settings: SpeechSettings) -> Result<Synthesi
     // Only an unqualified local family can use machine-local defaults. In
     // particular, a deleted account pinned to `family:*` stays unavailable.
     let local = instance.is_none() && matches!(family, "kokoro-local" | "piper-local");
-    let account = account(services, saved_family, instance, local)?;
+    let account = account(services, saved_family, instance, local, reviewed_revision)?;
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     if family == "piper-local" {
         let model = chosen_path(
@@ -903,7 +1018,7 @@ fn transcription(
     let (family, instance) = engine_selection(hearing_provider(&settings.active_provider))
         .ok_or(VoiceError::Unavailable)?;
     let local = family == "whisper-local" && instance.is_none();
-    let account = account(services, family, instance, local)?;
+    let account = account(services, family, instance, local, None)?;
     let language = text_field(&account.config, &["language"])?.map(str::to_owned);
     // A setup grant covers a sample, not the user's normal dictation prompt.
     let prompt = if sample {
@@ -1688,7 +1803,7 @@ mod tests {
                 let speech = engine_plan(services, SpeechSettings {
                     active_provider: format!("openai-audio-speech{suffix}"),
                     ..Default::default()
-                });
+                }, None);
                 let hearing = transcription(services, Some(SetupHearing {
                     provider: format!("openai-audio-transcription{suffix}"),
                     model: Some("whisper-1".into()),

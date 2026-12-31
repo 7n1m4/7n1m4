@@ -46,6 +46,9 @@ pub struct Mobile {
     overlay: Option<Overlay>,
     return_to: ReturnTo,
     chat_width: f32,
+    contacts_visit: u64,
+    creation_failed: bool,
+    focus_after_load: Option<u64>,
 }
 
 impl Default for Mobile {
@@ -54,6 +57,9 @@ impl Default for Mobile {
             overlay: None,
             return_to: ReturnTo::Menu,
             chat_width: 384.0,
+            contacts_visit: 0,
+            creation_failed: false,
+            focus_after_load: None,
         }
     }
 }
@@ -61,6 +67,11 @@ impl Default for Mobile {
 fn activate(s: &mut State, overlay: Overlay, return_to: ReturnTo) {
     if s.adaptive.overlay.is_none() {
         s.adaptive.return_to = return_to;
+    }
+    s.adaptive.focus_after_load = None;
+    if overlay == Overlay::Contacts {
+        s.adaptive.contacts_visit = s.adaptive.contacts_visit.wrapping_add(1);
+        s.adaptive.creation_failed = false;
     }
     s.adaptive.overlay = Some(overlay);
     stage::pause(s, true);
@@ -108,6 +119,30 @@ pub(crate) fn back(s: &mut State) -> bool {
     let paused = s.window_hidden() || !matches!(s.screen, Screen::Stage | Screen::Chat);
     stage::pause(s, paused);
     true
+}
+
+/// Dismissing and reopening Contacts does not change the shell's navigation ID.
+pub(crate) fn contacts_visit(s: &State) -> Option<u64> {
+    (s.mobile && s.adaptive.overlay == Some(Overlay::Contacts)).then_some(s.adaptive.contacts_visit)
+}
+
+pub(crate) fn chat_failed(s: &mut State) {
+    s.adaptive.creation_failed = true;
+}
+
+pub(crate) fn chat_opened(s: &mut State) {
+    back(s);
+    // The composer is disabled until the new session's first read completes.
+    s.adaptive.focus_after_load = Some(s.chat_navigation());
+}
+
+pub(crate) fn focus_new_chat(s: &mut State, tx: &mut Tx) {
+    if s.adaptive.focus_after_load.take() == Some(s.chat_navigation())
+        && !s.window_hidden()
+        && !s.selecting_chat()
+    {
+        tx.focus("composer", false);
+    }
 }
 
 fn dismiss(s: &mut State, tx: &mut Tx) {
@@ -172,7 +207,7 @@ fn initial(name: &str) -> String {
 }
 
 fn header(s: &State) -> El {
-    let t = &s.theme;
+    let t = s.conversation_theme();
     let title = if s.chat_name.is_empty() {
         "Your companion"
     } else {
@@ -183,6 +218,7 @@ fn header(s: &State) -> El {
         .role("button")
         .label("Open contacts")
         .focusable(true)
+        .press_on_return()
         .size(48.0, 48.0)
         .absolute(0.0, 4.0)
         .center()
@@ -203,6 +239,7 @@ fn header(s: &State) -> El {
         .role("button")
         .label("Open menu")
         .focusable(true)
+        .press_on_return()
         .size(48.0, 48.0)
         .pin(None, Some(4.0), Some(0.0), None)
         .center()
@@ -228,7 +265,7 @@ fn header(s: &State) -> El {
 }
 
 fn rail(s: &State, key: &str) -> El {
-    let t = &s.theme;
+    let t = s.conversation_theme();
     let mut cards = col()
         .key(key)
         .w(RAIL_WIDTH)
@@ -248,6 +285,7 @@ fn rail(s: &State, key: &str) -> El {
                 .label(card.name.clone())
                 .checked(selected)
                 .focusable(true)
+                .press_on_return()
                 .size(48.0, 48.0)
                 .radius(24.0)
                 .fill(if selected { t.subtle } else { t.surface })
@@ -274,6 +312,7 @@ fn rail(s: &State, key: &str) -> El {
             .role("button")
             .label("Manage characters")
             .focusable(true)
+            .press_on_return()
             .size(48.0, 48.0)
             .radius(24.0)
             .fill(t.subtle)
@@ -285,7 +324,7 @@ fn rail(s: &State, key: &str) -> El {
 }
 
 fn contacts(s: &State) -> El {
-    let t = &s.theme;
+    let t = s.conversation_theme();
     let mut sessions = col()
         .key("mobile-contact-sessions")
         .grow(1.0)
@@ -294,46 +333,84 @@ fn contacts(s: &State) -> El {
         .padding(16.0)
         .gap(12.0)
         .scroll(ScrollSpec::default())
-        .child(theme::title(t, "Conversations"));
-    let mut any = false;
-    for session in s.chat_sessions() {
-        if session
-            .metadata
-            .get("characterId")
-            .and_then(serde_json::Value::as_str)
-            != Some(s.chat_card_id.as_str())
-        {
-            continue;
+        .child(theme::title(t, "Conversations").wrap_anywhere());
+    let character = chat::new_chat_character(s);
+    if let Some(id) = character {
+        sessions = sessions.child(
+            col()
+                .key(format!("mobile-new-chat-for-{id}"))
+                .w_full()
+                .child(
+                    theme::primary(t, "mobile-new-chat", "New chat", |s| {
+                        s.adaptive.creation_failed = false;
+                        chat::create_conversation(s, None);
+                    })
+                    .w_full()
+                    .disabled(s.selecting_chat() || s.chat.creating()),
+                ),
+        );
+        if s.adaptive.creation_failed {
+            sessions = sessions.child(
+                theme::hint(t, "Could not create a conversation. Tap New chat to retry.")
+                    .key("mobile-new-chat-error")
+                    .role("alert")
+                    .color(t.danger),
+            );
         }
-        any = true;
-        let id = session.id.clone();
-        let title = if session.title.is_empty() {
-            "Untitled conversation"
-        } else {
-            &session.title
-        };
-        sessions = sessions.child(action(
-            t,
-            &format!("mobile-session-{}", session.id),
-            title,
-            move |s, tx| {
-                back(s);
-                s.open_session(id.clone());
-                tx.focus("composer", false);
-            },
-        ));
-    }
-    if !any {
+    } else {
         sessions = sessions.child(theme::hint(
             t,
             "Choose a character to start a conversation.",
         ));
     }
+    // The unsaved composer and unscoped conversations inherit the stage speaker,
+    // not whichever character was most recently opened from the rail.
+    let resume = character == Some(s.card_id.as_str()) && s.chat.has_parked_draft();
+    if resume {
+        sessions = sessions.child(theme::wrapping_button(
+            t,
+            "mobile-resume-draft",
+            "Resume unsent draft",
+            false,
+            |s| {
+                s.open_session(String::new());
+                chat_opened(s);
+            },
+        ));
+    }
+    let rows = chat::session_row::Rows::new(s);
+    let mut any = resume;
+    for session in s.chat_sessions() {
+        let speaker = session
+            .metadata
+            .get("characterId")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .unwrap_or(&s.card_id);
+        if speaker.is_empty() || speaker != s.chat_card_id {
+            continue;
+        }
+        any = true;
+        sessions = sessions.child(rows.button(
+            session,
+            format!("mobile-session-{}", session.id),
+            |s, tx, id| {
+                back(s);
+                s.open_session(id);
+                tx.focus("composer", false);
+            },
+        ));
+    }
+    if !any && character.is_some() {
+        sessions = sessions.child(theme::hint(t, "No conversations yet."));
+    }
     sessions = sessions
-        .child(theme::button(
+        .child(theme::wrapping_button(
             t,
             "mobile-all-sessions",
             "All conversations",
+            false,
             |s| navigate(s, Screen::Sessions),
         ))
         .child(action(t, "mobile-contacts-menu", "Menu", |s, tx| {
@@ -364,6 +441,7 @@ fn menu(s: &State) -> El {
             "Choose a model file",
             stage::choose_model,
         ))
+        .child(stage::outfit_controls(s))
         .child(theme::button(
             t,
             "mobile-menu-view",
@@ -422,7 +500,11 @@ fn menu(s: &State) -> El {
 }
 
 fn overlay(s: &State, kind: Overlay, size: (f32, f32), safe: [f32; 4], bottom: f32) -> El {
-    let t = &s.theme;
+    let t = if kind == Overlay::Contacts {
+        s.conversation_theme()
+    } else {
+        &s.theme
+    };
     let width = (size.0 - safe[1] - safe[3]).max(0.0);
     let height = (size.1 - safe[0] - bottom).max(0.0);
     let (key, title) = match kind {
@@ -435,8 +517,8 @@ fn overlay(s: &State, kind: Overlay, size: (f32, f32), safe: [f32; 4], bottom: f
         .w_full()
         .gap(16.0)
         .center_y()
-        .child(theme::title(t, title).grow(1.0))
-        .child(action(t, "mobile-overlay-close", "Close", dismiss));
+        .child(theme::title(t, title).min_w(0.0).grow(1.0).shrink())
+        .child(theme::tx_button(t, "mobile-overlay-close", "Close", dismiss));
     let mut panel = col()
         .key(key)
         .role("dialog")
@@ -562,11 +644,11 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .justify_end()
                 .hidden(!no_card)
                 .child(theme::hint(
-                    &s.theme,
+                    s.conversation_theme(),
                     "Choose a character to start chatting.",
                 ))
                 .child(theme::primary(
-                    &s.theme,
+                    s.conversation_theme(),
                     "mobile-choose-character",
                     "Choose a character",
                     |s| {

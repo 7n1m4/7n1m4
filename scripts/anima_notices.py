@@ -14,6 +14,8 @@ import tarfile
 from zipfile import ZipFile
 
 ROOT = Path(__file__).resolve().parent.parent
+BACKGROUND_DIR = ROOT / "crates/anima-runtime/assets/backgrounds"
+BACKGROUNDS = ("cozy-tea-corner-in-pastel-hues.jpg", "cute-streaming-room-with-pastel-decor.jpg")
 RUNE_REV = "080b6271e3f0d3e15b2d7c0a718265217a6a8084"
 RUNE_SOURCE = f"git+https://github.com/anomalyco/rune?rev={RUNE_REV}#{RUNE_REV}"
 DESKTOP = {
@@ -40,6 +42,7 @@ def notice_files(rune: Path, *, flat: bool = False) -> dict[str, Path]:
              for path in (ROOT / "LICENSES").rglob("*") if path.is_file()}
     files.update({
         "THIRD_PARTY_NOTICES.md": ROOT / "THIRD_PARTY_NOTICES.md",
+        "LICENSES/AIRI-backgrounds.txt": BACKGROUND_DIR / "AIRI-backgrounds.txt",
         "LICENSE" if flat else "LICENSES/Anima-MIT.txt": ROOT / "LICENSE",
         "LICENSES/Rune-MIT.txt": rune / "LICENSE",
         "LICENSES/Rune-Inter-OFL.txt": rune / "crates/rune-text-fonts/assets/Inter-LICENSE.txt",
@@ -62,11 +65,23 @@ def verify_mobile(package: ZipFile, files: dict[str, Path]) -> None:
             raise ValueError(f"{package.filename}: missing notice {name}") from exc
         if data != source.read_bytes():
             raise ValueError(f"{package.filename}: changed notice {name}")
+    # Android embeds the JPEGs in the native library; iOS also ships loose copies.
+    if Path(package.filename).suffix == ".ipa":
+        for name in BACKGROUNDS:
+            path = f"Payload/AnimaPreview.app/assets/backgrounds/{name}"
+            try:
+                data = package.read(path)
+            except KeyError as exc:
+                raise ValueError(f"{package.filename}: missing background {name}") from exc
+            if data != (BACKGROUND_DIR / name).read_bytes():
+                raise ValueError(f"{package.filename}: changed background {name}")
 
 
 def verify_desktop(archive: Path, platform: str, files: dict[str, Path]) -> None:
     prefix, programs = DESKTOP[platform]
-    notices = {prefix + name: source for name, source in files.items()}
+    expected = {prefix + name: source for name, source in files.items()}
+    assets = prefix.removesuffix("notices/") if prefix else "assets/"
+    expected.update({assets + "backgrounds/" + name: BACKGROUND_DIR / name for name in BACKGROUNDS})
     binaries = set(programs)
     # Stream once. Inspect the actual download, not permissions in the staging tree.
     stage = None
@@ -84,12 +99,12 @@ def verify_desktop(archive: Path, platform: str, files: dict[str, Path]) -> None
                 if not member.size or (platform != "windows-msvc-x64" and not member.mode & stat.S_IXUSR):
                     raise ValueError(f"empty or non-executable program: {name}")
                 binaries.remove(name)
-            elif name in notices:
+            elif name in expected:
                 with package.extractfile(member) as stream:
-                    if stream.read() != notices.pop(name).read_bytes():
-                        raise ValueError(f"changed notice: {name}")
-    if binaries or notices:
-        raise ValueError(f"missing desktop files: {sorted(binaries | notices.keys())}")
+                    if stream.read() != expected.pop(name).read_bytes():
+                        raise ValueError(f"changed desktop file: {name}")
+    if binaries or expected:
+        raise ValueError(f"missing desktop files: {sorted(binaries | expected.keys())}")
 
 
 def main() -> None:

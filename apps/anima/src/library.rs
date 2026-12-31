@@ -3,9 +3,9 @@
 
 use std::collections::HashSet;
 
-use anima_core::cards::{AiriCompactionStrategy, AiriOutfit, CARD_IMPORT_MAX_BYTES, WrappedCard};
+use anima_core::cards::{AiriCompactionStrategy, CARD_IMPORT_MAX_BYTES, WrappedCard};
 use anima_core::settings::CardsSettings;
-use anima_runtime::cards::{CardCursor, CardImport, CardImportOutcome};
+use anima_runtime::cards::{CardCursor, CardImport, CardImportOutcome, select_outfit_document};
 use anima_runtime::profile::ProfileHealth;
 use anima_runtime::sessions::{ForkPoint, PageSize, SessionCursor};
 use anima_store::{CardMetadata, StoredCard, StoredSession};
@@ -1096,30 +1096,7 @@ fn choose_outfit(s: &mut State, outfit_id: String) {
     };
     // A draft can have more outfits than the saved card. Clear competing
     // defaults there too, but commit only the selection on the stored card.
-    let draft = (|| {
-        let mut value: Value = serde_json::from_str(&editor.document.text).ok()?;
-        let path = outfit_path(&value);
-        let items = value.pointer_mut(path)?.as_array_mut()?;
-        let mut ids = HashSet::with_capacity(items.len());
-        for item in items {
-            if !item.is_object() {
-                return None;
-            }
-            let outfit = AiriOutfit::deserialize(&*item).ok()?;
-            if outfit.id.trim().is_empty() {
-                return None;
-            }
-            item["defaultEnabled"] = Value::Bool(outfit.id == outfit_id);
-            if !ids.insert(outfit.id) {
-                return None;
-            }
-        }
-        if !ids.contains(&outfit_id) {
-            return None;
-        }
-        serde_json::to_string_pretty(&value).ok()
-    })();
-    let Some(draft) = draft else {
+    let Ok(draft) = select_outfit_document(&editor.document.text, &outfit_id) else {
         s.library.status = None;
         s.library.error = Some("Fix and save the outfit list in the JSON document before choosing an outfit. No outfit was changed.".into());
         return;

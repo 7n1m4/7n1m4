@@ -139,7 +139,7 @@ frameworks="$app/Frameworks"
 mkdir -p "$frameworks" "$app/assets/backgrounds"
 mv "$stage/notices" "$app/assets/notices"
 for background in cozy-tea-corner-in-pastel-hues.jpg cute-streaming-room-with-pastel-decor.jpg; do
-    cp "$ROOT/apps/flutter/assets/backgrounds/$background" "$app/assets/backgrounds/"
+    cp "$ROOT/crates/anima-runtime/assets/backgrounds/$background" "$app/assets/backgrounds/"
 done
 
 macho_files=("$app/anima")

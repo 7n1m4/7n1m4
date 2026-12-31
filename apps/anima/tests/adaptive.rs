@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MIT
 #![cfg(feature = "ui-test")]
 
-use anima_app::{Screen, State, test_app};
+use anima_app::{Screen, State, test_app, test_app_with_runtime};
+use anima_core::settings::CardsSettings;
+use anima_runtime::{ProfilePaths, Runtime as Companion};
 use rune::rune_json::Value;
 use rune::{BackGestureEvent, BackSwipeEdge, ElementInfo, Env, Key, KeyEvent, Runtime, TouchPhase};
 use std::time::{Duration, Instant};
@@ -31,6 +33,15 @@ fn node<'a>(tree: &'a Value, key: &str) -> Option<&'a Value> {
         .find_map(|child| node(child, key))
 }
 
+fn enabled(rt: &Runtime<State>, key: &str) -> bool {
+    node(&rt.accessibility_json(), key).is_some_and(|button| {
+        !button
+            .get("states")
+            .and_then(Value::as_array)
+            .is_some_and(|states| states.iter().any(|s| s.as_str() == Some("disabled")))
+    })
+}
+
 fn draft(rt: &Runtime<State>) -> String {
     let tree = rt.accessibility_json();
     node(&tree, "composer")
@@ -45,6 +56,17 @@ fn type_text(rt: &mut Runtime<State>, text: &str) {
     for ch in text.chars() {
         rt.key(KeyEvent::from(Key::Text(ch.to_string())));
     }
+    rt.frame(DT);
+}
+
+fn press_return(rt: &mut Runtime<State>, key: &str) {
+    let key = key.to_owned();
+    rt.update(move |_, tx| {
+        tx.scroll_into_view(key.clone());
+        tx.focus(key, true);
+    });
+    rt.frame(DT);
+    rt.key(Key::Enter.into());
     rt.frame(DT);
 }
 
@@ -459,6 +481,317 @@ fn sibling_sheets_replace_each_other_and_back_closes_only_the_top_overlay() {
         "Back must not reopen a sibling"
     );
     assert_eq!(draft(&rt), "Keep this draft");
+}
+
+#[track_caller]
+fn until(rt: &mut Runtime<State>, ready: impl Fn(&Runtime<State>) -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        rt.frame(DT);
+        if ready(rt) {
+            return;
+        }
+        assert!(Instant::now() < deadline, "mobile chat did not settle");
+        std::thread::yield_now();
+    }
+}
+
+#[test]
+fn contacts_new_chat_preserves_the_original_history_and_draft() {
+    let mut rt = app("phone", (360.0, 844.0));
+    let handle = rt.state.runtime_handle().unwrap();
+    let executor = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let old = executor.block_on(handle.active_session()).unwrap().unwrap();
+    until(&mut rt, |rt| rt.find("chat-empty").is_some());
+    type_text(&mut rt, "Remember the observatory");
+    rt.click("send");
+    until(&mut rt, |rt| rt.find("chat-retry-reply").is_some());
+    let history = executor.block_on(handle.history(&old.id)).unwrap();
+    let message = format!("message-{}", history[0].id);
+    assert_eq!(history[0].content, "Remember the observatory");
+    assert!(element(&rt, &message).visible[3] > 0.0);
+    type_text(&mut rt, "Unsent question");
+    rt.click("mobile-contacts-open");
+    assert!(rt.back_gesture(BackGestureEvent::Committed));
+    rt.frame(DT);
+    assert!(element(&rt, "mobile-contacts-open").focused);
+    assert_eq!(draft(&rt), "Unsent question");
+    rt.click("mobile-contacts-open");
+    rt.click("mobile-new-chat");
+    until(&mut rt, |rt| {
+        rt.find("mobile-contacts").is_none()
+            && rt.find("chat-empty").is_some()
+            && element(rt, "composer").focused
+            && executor
+                .block_on(handle.active_session())
+                .unwrap()
+                .is_some_and(|session| session.id != old.id)
+    });
+    let new = executor.block_on(handle.active_session()).unwrap().unwrap();
+    assert_eq!(new.metadata["characterId"], old.metadata["characterId"]);
+    assert!(draft(&rt).is_empty());
+    assert!(rt.find(&message).is_none());
+    type_text(&mut rt, "A new thought");
+    rt.click("mobile-contacts-open");
+    rt.click(&format!("mobile-session-{}", old.id));
+    until(&mut rt, |rt| rt.find(&message).is_some());
+    assert!(element(&rt, &message).visible[3] > 0.0);
+    assert_eq!(draft(&rt), "Unsent question");
+    rt.click("mobile-contacts-open");
+    rt.click(&format!("mobile-session-{}", new.id));
+    until(&mut rt, |rt| rt.find("chat-empty").is_some());
+    assert_eq!(draft(&rt), "A new thought");
+    assert!(rt.find(&message).is_none());
+}
+
+#[test]
+fn enlarged_contacts_at_320_keeps_the_heading_and_draft_actions_readable() {
+    let mut rt = app("phone", (320.0, 844.0));
+    rt.set_safe_area([0.0, 16.0, 0.0, 16.0]);
+    rt.update(|s, _| s.open_session(String::new()));
+    until(&mut rt, |rt| rt.find("chat-empty").is_some());
+    type_text(&mut rt, "A parked draft");
+    rt.click("mobile-contacts-open");
+    rt.click("mobile-new-chat");
+    until(&mut rt, |rt| {
+        rt.find("mobile-contacts").is_none() && element(rt, "composer").focused
+    });
+    press_return(&mut rt, "mobile-contacts-open");
+    rt.set_system_text_scale(1.5);
+    rt.frame(DT);
+    rt.frame(DT);
+    rt.settle_all();
+    rt.frame(DT);
+    let panel = element(&rt, "mobile-contact-sessions");
+    let elements = rt.elements();
+    for (label, size) in [
+        ("Conversations", 30.0),
+        ("Resume unsent draft", 21.0),
+        ("All conversations", 21.0),
+    ] {
+        let text = elements
+            .iter()
+            .find(|e| {
+                !e.exiting
+                    && !e.flying
+                    && e.path.starts_with(&panel.path)
+                    && e.text.as_deref() == Some(label)
+            })
+            .unwrap_or_else(|| panic!("missing {label}"));
+        close(text.text_style.as_ref().unwrap().size, size);
+        assert!(!text.text_cut, "truncated {label}");
+        let [x, _, w, h] = text.rect;
+        assert!(x >= panel.rect[0] && x + w <= panel.rect[0] + panel.rect[2] + 0.5);
+        assert!(
+            text.visible[2] >= w - 0.5 && text.visible[3] >= h - 0.5,
+            "cropped {label}"
+        );
+    }
+    press_return(&mut rt, "mobile-resume-draft");
+    until(&mut rt, |rt| draft(rt) == "A parked draft");
+    press_return(&mut rt, "mobile-contacts-open");
+    press_return(&mut rt, "mobile-all-sessions");
+    assert!(rt.state.screen == Screen::Sessions);
+}
+
+#[test]
+fn contacts_recovers_unsaved_and_unscoped_drafts_only_for_the_stage_speaker() {
+    let root = tempfile::tempdir().unwrap();
+    let executor = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let profile = executor.block_on(async {
+        let profile = Companion::open(ProfilePaths::preview(root.path()).unwrap()).unwrap();
+        let handle = profile.handle();
+        handle.skip_onboarding().await.unwrap();
+        let card = handle
+            .create_card("Aria", r#"{"name":"Aria"}"#.into())
+            .await
+            .unwrap();
+        handle
+            .update::<CardsSettings>(move |settings| settings.active_card_id = card.id)
+            .await
+            .unwrap();
+        profile
+    });
+    let size = (360.0, 844.0);
+    let mut rt = test_app_with_runtime("phone", size, profile)
+        .headless_runtime_with_on_ready(size, Env::new(true, 1.0));
+    until(&mut rt, |rt| rt.find("chat-empty").is_some());
+    type_text(&mut rt, "Before my first conversation");
+    press_return(&mut rt, "mobile-contacts-open");
+    assert!(rt.find("mobile-contacts").is_some());
+    press_return(&mut rt, "mobile-new-chat");
+    until(&mut rt, |rt| {
+        rt.find("mobile-contacts").is_none()
+            && element(rt, "composer").focused
+            && draft(rt).is_empty()
+    });
+    let handle = rt.state.runtime_handle().unwrap();
+    let (unscoped, other, unrelated) = executor.block_on(async {
+        let unscoped = handle.create_session("Unscoped").await.unwrap();
+        let other = handle
+            .create_card("June", r#"{"name":"June"}"#.into())
+            .await
+            .unwrap();
+        let unrelated = handle
+            .create_session_with_metadata("June only", serde_json::json!({"characterId":other.id}))
+            .await
+            .unwrap();
+        (unscoped, other, unrelated)
+    });
+    let unscoped_row = format!("mobile-session-{}", unscoped.id);
+    let other_row = format!("mobile-session-{}", unrelated.id);
+    let other_contact = format!("mobile-contact-{}", other.id);
+    rt.update(|s, _| s.refresh());
+    press_return(&mut rt, "mobile-contacts-open");
+    until(&mut rt, |rt| {
+        rt.find(&unscoped_row).is_some() && rt.find(&other_contact).is_some()
+    });
+    assert!(rt.find(&other_row).is_none());
+    assert!(rt.find("mobile-resume-draft").is_some());
+    press_return(&mut rt, &unscoped_row);
+    until(&mut rt, |rt| rt.find("chat-empty").is_some());
+    type_text(&mut rt, "An unscoped thought");
+    rt.click("mobile-contacts-open");
+    rt.click("mobile-new-chat");
+    until(&mut rt, |rt| {
+        rt.find("mobile-contacts").is_none()
+            && element(rt, "composer").focused
+            && draft(rt).is_empty()
+    });
+    rt.click("mobile-contacts-open");
+    rt.click(&unscoped_row);
+    until(&mut rt, |rt| draft(rt) == "An unscoped thought");
+    rt.click("mobile-contacts-open");
+    press_return(&mut rt, &other_contact);
+    until(&mut rt, |rt| {
+        rt.find("mobile-contacts").is_none() && rt.find("chat-empty").is_some()
+    });
+    rt.click("mobile-contacts-open");
+    assert!(rt.find(&other_row).is_some());
+    assert!(rt.find(&unscoped_row).is_none());
+    assert!(rt.find("mobile-resume-draft").is_none());
+    let aria = rt
+        .elements()
+        .into_iter()
+        .find(|el| el.label.as_deref() == Some("Aria") && el.role == "button")
+        .and_then(|el| el.key)
+        .unwrap();
+    press_return(&mut rt, &aria);
+    until(&mut rt, |rt| {
+        rt.find("mobile-contacts").is_none() && rt.find("chat-empty").is_some()
+    });
+    rt.click("mobile-contacts-open");
+    press_return(&mut rt, "mobile-resume-draft");
+    until(&mut rt, |rt| {
+        element(rt, "composer").focused && draft(rt) == "Before my first conversation"
+    });
+}
+
+#[test]
+fn contacts_without_a_character_offers_selection_instead_of_a_blank_chat() {
+    let root = tempfile::tempdir().unwrap();
+    let executor = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let profile = executor.block_on(async {
+        let profile = Companion::open(ProfilePaths::preview(root.path()).unwrap()).unwrap();
+        profile.handle().skip_onboarding().await.unwrap();
+        profile
+    });
+    let size = (360.0, 844.0);
+    let mut rt = test_app_with_runtime("phone", size, profile)
+        .headless_runtime_with_on_ready(size, Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt.click("mobile-contacts-open");
+    assert!(rt.find("mobile-new-chat").is_none());
+    assert!(
+        rt.accessibility_json()
+            .to_string()
+            .contains("Choose a character to start a conversation.")
+    );
+    rt.click("mobile-manage-contacts");
+    assert!(rt.state.screen == Screen::Cards);
+}
+
+#[test]
+fn contacts_creation_failure_allows_retry_and_back_disowns_a_pending_result() {
+    let root = tempfile::tempdir().unwrap();
+    let paths = ProfilePaths::preview(root.path()).unwrap();
+    let path = paths.data.join("airi.sqlite");
+    let executor = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let (profile, old) = executor.block_on(async {
+        let profile = Companion::open(paths).unwrap();
+        let handle = profile.handle();
+        handle.skip_onboarding().await.unwrap();
+        let card = handle
+            .create_card("Aria", r#"{"name":"Aria"}"#.into())
+            .await
+            .unwrap();
+        let old = handle
+            .create_session_with_metadata("Original", serde_json::json!({"characterId":card.id}))
+            .await
+            .unwrap();
+        handle.activate_session(Some(&old.id)).await.unwrap();
+        (profile, old)
+    });
+    let size = (360.0, 844.0);
+    let mut rt = test_app_with_runtime("phone", size, profile)
+        .headless_runtime_with_on_ready(size, Env::new(true, 1.0));
+    until(&mut rt, |rt| rt.find("chat-empty").is_some());
+    let handle = rt.state.runtime_handle().unwrap();
+    let db = rusqlite::Connection::open(path).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER reject_chat BEFORE INSERT ON sessions BEGIN
+         SELECT RAISE(ABORT, 'creation rejected'); END;",
+    )
+    .unwrap();
+    type_text(&mut rt, "Still here");
+    rt.click("mobile-contacts-open");
+    rt.click("mobile-new-chat");
+    until(&mut rt, |rt| rt.find("mobile-new-chat-error").is_some());
+    assert!(rt.find("mobile-contacts").is_some());
+    assert_eq!(executor.block_on(handle.sessions()).unwrap().len(), 1);
+
+    // Keep the insert pending through the repeated press and a new Contacts visit.
+    db.execute_batch("DROP TRIGGER reject_chat; BEGIN IMMEDIATE;")
+        .unwrap();
+    rt.click("mobile-new-chat");
+    rt.click("mobile-new-chat");
+    assert!(rt.back_gesture(BackGestureEvent::Committed));
+    rt.frame(DT);
+    rt.click("mobile-contacts-open");
+    db.execute_batch("COMMIT;").unwrap();
+    until(&mut rt, |rt| enabled(rt, "mobile-new-chat"));
+    assert!(rt.find("mobile-new-chat-error").is_none());
+    assert_eq!(executor.block_on(handle.sessions()).unwrap().len(), 2);
+    let active = executor.block_on(handle.active_session()).unwrap().unwrap();
+    assert_eq!(active.id, old.id);
+    escape(&mut rt);
+    assert!(element(&rt, "mobile-contacts-open").focused);
+    assert_eq!(draft(&rt), "Still here");
+
+    // Unlike the header, a swipe from the focused editor returns to the editor
+    // before the dismissed request finishes, not just on its eventual receipt.
+    rt.click("composer");
+    swipe(&mut rt, "mobile-conversation", 80.0, 0.0, false);
+    db.execute_batch("BEGIN IMMEDIATE;").unwrap();
+    rt.click("mobile-new-chat");
+    assert!(rt.back_gesture(BackGestureEvent::Committed));
+    rt.frame(DT);
+    assert!(element(&rt, "composer").focused);
+    db.execute_batch("COMMIT;").unwrap();
+    until(&mut rt, |rt| enabled(rt, "send"));
+    assert!(element(&rt, "composer").focused);
+    assert_eq!(draft(&rt), "Still here");
 }
 
 #[test]

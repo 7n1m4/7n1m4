@@ -237,6 +237,63 @@ fn the_phone_hint_and_action_fit_at_320_by_600() {
     assert_eq!(ui.state.screen, Screen::Providers);
 }
 
+#[test]
+fn enlarged_phone_setup_and_recovery_labels_fit_inside_their_actions() {
+    let size = (320., 1100.);
+    let mut ui = test_app("phone", size).headless_runtime(size, Env::new(true, 1.));
+    ui.set_system_text_scale(2.);
+    expect_hint(&mut ui, Some(PROVIDER));
+    wait(&mut ui, |ui| {
+        element(ui, "composer").is_some_and(|el| !el.disabled) && ui.find("chat-empty").is_some()
+    });
+    let check = |ui: &mut Runtime<State>, key: &str, name: &str| {
+        ui.settle_all();
+        ui.frame(0.);
+        let button = element(ui, key).unwrap();
+        let [x, y, w, h] = button.rect;
+        let [left, top, right, bottom] = button.inset;
+        assert!(!button.disabled && x >= -0.5 && x + w <= size.0 + 0.5);
+        assert!(button.visible[2] >= 48. && button.visible[3] >= 48.);
+        let label = ui
+            .elements()
+            .into_iter()
+            .find(|el| {
+                !el.exiting && el.path.starts_with(&button.path) && el.text.as_deref() == Some(name)
+            })
+            .unwrap();
+        let [lx, ly, lw, lh] = label.rect;
+        assert!(!label.text_cut && lw > 0. && lh > 0., "clipped {name}");
+        assert!(
+            lx >= x + left - 0.5 && lx + lw <= x + w - right + 0.5,
+            "{name}"
+        );
+        assert!(
+            ly >= y + top - 0.5 && ly + lh <= y + h - bottom + 0.5,
+            "{name}"
+        );
+        assert!(
+            label.visible[2] >= lw - 0.5 && label.visible[3] >= lh - 0.5,
+            "{name}"
+        );
+        if key == OPEN {
+            assert!(lh > label.text_style.as_ref().unwrap().line_height);
+        }
+    };
+    check(&mut ui, OPEN, "Open provider settings");
+    ui.click("composer");
+    ui.key(Key::Text("A saved question".into()).into());
+    ui.frame(DT);
+    ui.click("send");
+    wait(&mut ui, |ui| {
+        element(ui, "chat-retry-reply").is_some_and(|el| !el.disabled)
+    });
+    check(&mut ui, "chat-open-providers", "Set up a provider");
+    check(&mut ui, "chat-retry-reply", "Try reply again");
+    ui.click("chat-open-providers");
+    ui.frame(DT);
+    assert_eq!(ui.state.screen, Screen::Providers);
+}
+
 fn seeded() -> (tempfile::TempDir, Connection, Profile) {
     let root = tempfile::tempdir().unwrap();
     let paths = ProfilePaths::preview(root.path()).unwrap();

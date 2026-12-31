@@ -56,7 +56,7 @@ fn choose(s: &mut State, mode: ChatSendMode) {
 }
 
 pub(super) fn trigger(s: &State) -> El {
-    let kit = &s.theme.kit;
+    let kit = &s.conversation_theme().kit;
     let enabled = available(s);
     let open_menu = enabled && s.chat.send_key_return.is_some();
     let description = match &s.chat.shortcuts {
@@ -109,6 +109,7 @@ pub(super) fn overlay(s: &State, layout: El) -> El {
         menu = menu.item(
             MenuItem::new(label(mode))
                 .key(key)
+                .wrap(true)
                 .radio(prefs.send_mode == mode)
                 .on_select(move |s: &mut State| choose(s, mode)),
         );
@@ -116,7 +117,7 @@ pub(super) fn overlay(s: &State, layout: El) -> El {
     // Keep the composer mounted and the modal above the entire conversation,
     // outside the wrapping action row and transcript viewport.
     let mut layer = Vec::new();
-    menu.build_overlay(&s.theme.kit, &mut layer);
+    menu.build_overlay(&s.conversation_theme().kit, &mut layer);
     // A pointer held across dismissal must not select a row in a newly opened
     // menu, even when its mode and screen coordinates happen to match.
     layout.child(

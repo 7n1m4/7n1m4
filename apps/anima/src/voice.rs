@@ -2,6 +2,8 @@
 
 //! Voice profiles, explicit playback, and consent-bound draft dictation.
 
+mod audition;
+mod mic_test;
 mod presets;
 mod profiles;
 
@@ -232,8 +234,10 @@ pub struct VoiceView {
     loading: Option<Work>,
     serial: u64,
     test_text: TextEdit,
+    audition: audition::Audition,
     playback: Option<Work>,
     picking: Option<Work>,
+    mic_test: mic_test::MicTest,
     capture: Option<Capture>,
     listing: Option<Work>,
     pending_mic: Option<MicRequest>,
@@ -257,6 +261,8 @@ impl VoiceView {
     fn select_panel(&mut self, panel: Panel) {
         self.reveal_hearing_provider = false;
         if self.panel != panel {
+            self.cancel_preview();
+            self.mic_test.cancel();
             self.device_visit = self.device_visit.wrapping_add(1);
             self.device_saved = false;
             self.panel = panel;
@@ -382,7 +388,7 @@ impl VoiceView {
             return None;
         }
         self.status = None;
-        self.playback_status = None;
+        self.cancel_preview();
         self.error = None;
         if self.test_text.text.trim().is_empty() {
             self.error = Some("Enter some text to try this voice.");
@@ -399,24 +405,21 @@ impl VoiceView {
         ticket: &Ticket,
         result: Result<PlaybackSummary, VoiceError>,
     ) -> bool {
-        if !self
-            .playback
-            .as_ref()
-            .is_some_and(|work| work.ticket.same(ticket))
-        {
+        if !self.owns_preview(ticket) {
             return false;
         }
-        self.playback = None;
+        let output = self.audition.output_pending();
+        self.cancel_preview();
         match result {
             Ok(summary) => {
                 self.playback_status = Some(format!(
-                    "Played {:.1} seconds · {} Hz · {} channel(s).",
+                    "Completed · Played {:.1} seconds · {} Hz · {} channel(s).",
                     summary.samples as f64 / summary.channels as f64 / summary.rate as f64,
                     summary.rate,
                     summary.channels
                 ))
             }
-            Err(error) => self.error = Some(audio_error(&error)),
+            Err(error) => self.audition.failure = Some(audition::failure(&error, output)),
         }
         true
     }
@@ -484,8 +487,9 @@ impl VoiceView {
 
     fn cancel(&mut self) {
         self.reveal_hearing_provider = false;
-        self.playback = None;
+        self.cancel_preview();
         self.picking = None;
+        self.mic_test.cancel();
         self.cancel_dictation();
         self.listing = None;
         self.loading = None;
@@ -497,7 +501,6 @@ impl VoiceView {
         self.device_visit = self.device_visit.wrapping_add(1);
         self.device_saved = false;
         self.status = None;
-        self.playback_status = None;
     }
 }
 
@@ -573,7 +576,24 @@ pub(crate) fn devices_ready(s: &State) -> bool {
 
 fn reload(s: &mut State) {
     s.voice.pending_mic = None;
+    s.voice.cancel_preview();
+    s.voice.mic_test.cancel();
     refresh(s);
+}
+
+/// Provider events do not name the account. Ignore unrelated edits, but
+/// retire revoked consent even when no capture worker has started yet.
+pub(crate) fn providers_changed(s: &mut State) {
+    s.voice.mic_test.cancel_if_revoked();
+    s.voice.cancel_revoked_preview();
+    if s.voice.loading.is_some()
+        || s.voice
+            .input_route
+            .as_ref()
+            .is_none_or(|route| route.input_changed() || route.output_changed())
+    {
+        refresh(s);
+    }
 }
 
 /// Refresh saved settings independently. This does not enumerate or open devices.
@@ -582,9 +602,16 @@ pub(crate) fn refresh(s: &mut State) {
         return;
     }
     speech_changed(s);
-    // Revoke before installing a fresh route. The settings event and a click
-    // can arrive in either order; authorized_input covers the click-first case.
-    if s.voice.pending_mic.take().is_some() {
+    s.voice.cancel_revoked_preview();
+    s.voice.mic_test.cancel_if_revoked();
+    // A lag resnapshot may cover unrelated edits. Only revoke consent tied
+    // to a superseded input; authorized_input covers the click-first case.
+    if s.voice
+        .input_route
+        .as_ref()
+        .is_none_or(VoiceRoute::input_changed)
+        && s.voice.pending_mic.take().is_some()
+    {
         s.voice.error = Some(INPUT_CHANGED);
     }
     let route = s.runtime_handle().and_then(|h| h.voice_route().ok());
@@ -593,20 +620,19 @@ pub(crate) fn refresh(s: &mut State) {
     s.voice.loading = Some(work);
     s.task(
         move |runtime| async move {
-            // A closed panel can retire this work before its first poll. Once
-            // admitted, both independent reads run together; there is no tail
-            // of dependent section reads to launch after navigation.
+            // A closed panel can retire this work before its first poll.
             if ticket.cancelled() {
                 return None;
             }
-            let (hearing, audio) = tokio::join!(
+            let (hearing, audio, accounts) = tokio::join!(
                 runtime.settings::<HearingSettings>(),
-                runtime.settings::<AudioDeviceSettings>()
+                runtime.settings::<AudioDeviceSettings>(),
+                runtime.audition_accounts(),
             );
-            Some((ticket, hearing, audio))
+            Some((ticket, hearing, audio, accounts))
         },
         |s, result| {
-            let Some((ticket, hearing, audio)) = result else {
+            let Some((ticket, hearing, audio, accounts)) = result else {
                 return;
             };
             if ticket.cancelled() {
@@ -614,6 +640,7 @@ pub(crate) fn refresh(s: &mut State) {
             }
             let v = &mut s.voice;
             v.loading = None;
+            v.audition.install(accounts);
             v.input_route = route;
             v.load_errors[1] = hearing.is_err();
             v.load_errors[2] = audio.is_err();
@@ -688,7 +715,7 @@ fn save_speech(s: &mut State) {
     let language = (dirty & LANGUAGE != 0).then(|| e.language.text.trim().to_owned());
     let enabled = e.enabled;
     s.cancel_pending_speech();
-    s.voice.playback = None;
+    s.voice.cancel_preview();
     let edit = s.voice.edits[0];
     s.voice.begin_speech_write();
     s.task(
@@ -909,7 +936,7 @@ fn save_devices(s: &mut State) {
     let output = (dirty & OUTPUT != 0).then(|| e.output.text.trim().to_owned());
     let enabled = e.input_enabled;
     s.cancel_pending_speech();
-    s.voice.playback = None;
+    s.voice.cancel_preview();
     s.voice.picking = None;
     s.voice.cancel_dictation();
     let edit = s.voice.edits[2];
@@ -1025,55 +1052,12 @@ fn list_devices(s: &mut State) {
     );
 }
 
-fn synthesize(s: &mut State) {
-    let Some(runtime) = s.runtime_handle() else {
-        s.voice.error = Some("Open your local profile before trying voice.");
-        return;
-    };
-    if s.voice.saving[0] || s.voice.saving[2] {
-        s.voice.error = Some("Wait for voice settings to finish saving before trying this voice.");
-        return;
-    }
-    let Ok(route) = runtime.voice_route() else {
-        return;
-    };
-    let Some((ticket, text)) = s.voice.prepare_playback() else {
-        return;
-    };
-    let app = s.app.clone();
-    let worker_ticket = ticket.clone();
-    let job = s.executor.spawn(async move {
-        let result = async {
-            let pcm = route.synthesize(&text).await?;
-            if worker_ticket.cancelled() {
-                return Err(VoiceError::Cancelled);
-            }
-            let summary = PlaybackSummary {
-                samples: pcm.samples.len(),
-                rate: pcm.rate,
-                channels: pcm.channels,
-            };
-            route.play_pcm(pcm).await?;
-            Ok(summary)
-        }
-        .await;
-        app.update(move |s, _| {
-            let result = if route.output_changed() {
-                Err(VoiceError::Cancelled)
-            } else {
-                result
-            };
-            s.voice.finish_playback(&worker_ticket, result);
-        });
-    });
-    if let Some(work) = &mut s.voice.playback
-        && work.ticket.same(&ticket)
-    {
-        work.abort = Some(job.abort_handle());
-    }
+/// Leaving Voice retires only this view's work, never unrelated reply speech.
+pub(crate) fn leave(s: &mut State) {
+    s.voice.cancel();
 }
 
-/// Nonblocking cancellation used by navigation, backgrounding, and shutdown.
+/// Explicit Stop all audio, backgrounding, and shutdown also revoke chat audio.
 pub(crate) fn stop(s: &mut State) {
     if let Some(runtime) = s.runtime_handle() {
         let _ = runtime.stop_audio();
@@ -1104,7 +1088,7 @@ fn discard_capture(s: &mut State, ticket: &Ticket) {
 
 /// Ask for microphone consent for this draft; a final never sends a chat turn.
 pub(crate) fn listen(s: &mut State) {
-    if s.voice.capture.is_some() {
+    if s.voice.capture.is_some() || s.voice.mic_test.busy() {
         return;
     }
     let target = DraftTarget::current(s);
@@ -1922,19 +1906,7 @@ fn listening_view(s: &State) -> El {
 fn playground(s: &State) -> El {
     let t = &s.theme;
     let v = &s.voice;
-    let mut body = section(t, "Speech Playground")
-        .child(theme::hint(t, "Try the saved voice before using it in a conversation. Playback status appears only when real audio has finished playing."))
-        .child(theme::button(t, "voice-open-settings", "Voice settings", |s| s.voice.select_panel(Panel::Speech)))
-        .child(theme::field(t, "voice-test-text", "Test text", &v.test_text, |s| &mut s.voice.test_text))
-        .child(theme::primary(t, "voice-synthesize", "Synthesize and play", synthesize).disabled(v.playback.is_some()));
-    if v.playback.is_some() {
-        body = body.child(
-            theme::hint(t, "Preparing or playing your voice…")
-                .key("voice-playback-busy")
-                .role("status"),
-        );
-    }
-    body = body.child(theme::title(t, "Transcribe a recording"))
+    let mut body = audition::view(s).child(theme::title(t, "Transcribe a recording"))
         .child(theme::hint(t, "Choose a WAV file, up to 8 MiB and 30 seconds. It uses your saved transcription provider; the transcript stays here."))
         .child(theme::tx_button(t, "voice-pick-wav", if v.picking.is_some() { "Reading or transcribing…" } else { "Choose WAV and transcribe" }, pick_wav).disabled(v.picking.is_some()));
     if let Some(name) = &v.picked_name {
@@ -1950,10 +1922,11 @@ fn playground(s: &State) -> El {
                 .wrap(),
         );
     }
-    body.child(theme::title(t, "Dictation"))
+    body.child(mic_test::view(s))
+        .child(theme::title(t, "Dictation"))
         .child(theme::hint(t, "Final words go to your draft, never send automatically. Review the selected input and listening settings first."))
         .child(theme::button(t, "voice-open-listening", "Microphone settings", |s| s.voice.select_panel(Panel::Listening)))
-        .child(mic_button(s))
+        .child(mic_button(s).disabled(v.mic_test.busy()))
 }
 
 pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
@@ -2016,13 +1989,6 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
         }
         if let Some(status) = &v.status {
             body = body.child(theme::hint(t, status).key("voice-status").role("status"));
-        }
-        if let Some(status) = &v.playback_status {
-            body = body.child(
-                theme::hint(t, status)
-                    .key("voice-playback-status")
-                    .role("status"),
-            );
         }
         if let Some(request) = &v.pending_mic {
             let id = request.id;
@@ -2209,7 +2175,7 @@ mod tests {
     }
 
     #[cfg(feature = "ui-test")]
-    fn ready_voice() -> rune::Runtime<State> {
+    pub(super) fn ready_voice() -> rune::Runtime<State> {
         use std::time::{Duration, Instant};
 
         let size = (960., 1800.);

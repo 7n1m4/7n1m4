@@ -568,7 +568,7 @@ fn mmd_group_morph_uses_member_weights_without_index_multiplication() {
 }
 
 #[test]
-fn mmd_native_rejects_a_model_without_vowel_morphs_loudly() {
+fn mmd_native_releases_textures_for_a_model_without_vowel_morphs() {
     let dir = tempfile::tempdir().expect("temp dir");
     write_body_png(dir.path());
     // Only a blink morph: lip-sync cannot move a mouth that has no vowel.
@@ -576,17 +576,11 @@ fn mmd_native_rejects_a_model_without_vowel_morphs_loudly() {
 
     let mut harness = Harness::new();
     let mut renderer = MmdNativeRenderer::create(harness.take());
-    match renderer.load(&path) {
-        Err(MmdNativeError::NoVowelMorphs(model)) => {
-            assert!(
-                model.contains("テストモデル"),
-                "unexpected model name {model}"
-            );
-        }
-        other => panic!("expected a loud NoVowelMorphs, got {other:?}"),
-    }
-    // Nothing was minted: the failure happened before any texture existed.
-    assert_eq!(harness.state().registered.load(Ordering::SeqCst), 0);
+    let (handle, _) = renderer.load(&path).expect("blink-only model");
+    assert!(renderer.resolved_vowels(handle).is_empty());
+    assert_eq!(harness.state().registered.load(Ordering::SeqCst), 2);
+    renderer.dispose(handle).unwrap();
+    assert_eq!(harness.state().released.load(Ordering::SeqCst), 2);
 }
 
 /// A vowel-bearing model carrying an unsupported (flip) morph must fail

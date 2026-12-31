@@ -54,7 +54,7 @@
 use std::collections::BTreeMap;
 use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 
 use ort::session::Session;
 use ort::value::Tensor;
@@ -527,9 +527,11 @@ impl KokoroSynthesizer {
         ids: Vec<i64>,
         voices_path: &Path,
         speed: f32,
+        request: &Weak<()>,
     ) -> Result<Vec<f32>, SpeechError> {
         let style = Self::style_vector(voices_path, ids.len())?;
         let n = ids.len();
+        check_request(request)?;
         let session = self.session()?;
 
         let input_ids = Tensor::from_array(([1i64, n as i64], ids))
@@ -542,6 +544,8 @@ impl KokoroSynthesizer {
         let mut guard = session
             .lock()
             .map_err(|_| SpeechError::Provider("kokoro session lock poisoned".into()))?;
+        // A stopped preview can have waited behind a chat utterance.
+        check_request(request)?;
         let outputs = guard
             .run(ort::inputs![
                 "input_ids" => input_ids,
@@ -584,6 +588,39 @@ fn hex_lower(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+fn check_request(request: &Weak<()>) -> Result<(), SpeechError> {
+    if request.strong_count() == 0 {
+        return Err(SpeechError::Provider("kokoro synthesis cancelled".into()));
+    }
+    Ok(())
+}
+
+async fn synthesize_segments(
+    text: String,
+    mut synthesize: impl FnMut(&str, &Weak<()>) -> Result<Option<Vec<f32>>, SpeechError>
+        + Send
+        + 'static,
+) -> Result<Vec<f32>, SpeechError> {
+    // Dropping a JoinHandle does not stop spawn_blocking. The caller alone
+    // owns this lifetime; an in-flight ONNX call may finish, but the worker
+    // cannot keep the request alive or cancel another user of the session.
+    let lifetime = Arc::new(());
+    let request = Arc::downgrade(&lifetime);
+    tokio::task::spawn_blocking(move || {
+        let mut all = Vec::new();
+        for segment in split_sentences(&text) {
+            check_request(&request)?;
+            if let Some(waves) = synthesize(&segment, &request)? {
+                all.extend_from_slice(&waves);
+                all.extend_from_slice(&[0.0; (SAMPLE_RATE as usize) / 10]); // 0.1 s gap
+            }
+        }
+        Ok(all)
+    })
+    .await
+    .map_err(|e| SpeechError::Provider(format!("kokoro inference task panicked: {e}")))?
+}
+
 #[async_trait::async_trait]
 impl SpeechSynthesizer for KokoroSynthesizer {
     fn id(&self) -> &str {
@@ -620,23 +657,20 @@ impl SpeechSynthesizer for KokoroSynthesizer {
                 "kokoro-local: espeak-ng not found; degraded rule-based G2P in use (install espeak-ng or set AIRI_QT_ESPEAK for full quality)"
             );
         }
-        let synth = Arc::new(self.clone_handle());
-        let samples: Vec<f32> = tokio::task::spawn_blocking(move || {
-            let mut all: Vec<f32> = Vec::new();
-            for segment in split_sentences(&text) {
-                let ipa = synth.phonemes(&segment)?;
-                let ids = encode_phonemes(&ipa);
-                if ids.len() > 2 {
-                    let voices = synth.ensure_voice(&voice)?;
-                    let waves = synth.synthesize_segment(ids, &voices, speed)?;
-                    all.extend_from_slice(&waves);
-                    all.extend_from_slice(&[0.0; (SAMPLE_RATE as usize) / 10]); // 0.1 s gap
-                }
+        let synth = self.clone_handle();
+        let samples = synthesize_segments(text, move |segment, request| {
+            let ipa = synth.phonemes(segment)?;
+            let ids = encode_phonemes(&ipa);
+            if ids.len() <= 2 {
+                return Ok(None);
             }
-            Ok::<Vec<f32>, SpeechError>(all)
+            check_request(request)?;
+            let voices = synth.ensure_voice(&voice)?;
+            synth
+                .synthesize_segment(ids, &voices, speed, request)
+                .map(Some)
         })
-        .await
-        .map_err(|e| SpeechError::Provider(format!("kokoro inference task panicked: {e}")))??;
+        .await?;
 
         if samples.is_empty() {
             return Err(SpeechError::Provider(
@@ -672,6 +706,35 @@ impl KokoroSynthesizer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn dropping_synthesis_stops_before_the_next_sentence() {
+        use std::sync::mpsc::{channel, RecvTimeoutError};
+        use std::time::Duration;
+
+        let timeout = Duration::from_secs(5);
+        let (started, segments) = channel();
+        let (resume, paused) = channel();
+        let mut preview = Box::pin(synthesize_segments(
+            "First. Second.".into(),
+            move |segment, _| {
+                started.send(segment.to_owned()).unwrap();
+                if segment == "First." {
+                    paused.recv_timeout(timeout).unwrap();
+                }
+                Ok(Some(vec![0.25]))
+            },
+        ));
+        assert!(futures_util::poll!(&mut preview).is_pending());
+        assert_eq!(segments.recv_timeout(timeout).unwrap(), "First.");
+        drop(preview);
+        resume.send(()).unwrap();
+        // Disconnection proves the worker exited, not just that it was slow.
+        assert_eq!(
+            segments.recv_timeout(timeout),
+            Err(RecvTimeoutError::Disconnected)
+        );
+    }
 
     #[tokio::test]
     async fn direct_synthesis_prepares_missing_model_with_cached_voice() {
@@ -1223,7 +1286,10 @@ mod tdd_w009_tests {
         let synth = synth_in(dir.path());
         let bad = dir.path().join("bad.bin");
         std::fs::write(&bad, b"short").unwrap();
-        let err = synth.synthesize_segment(vec![0, 72, 0], &bad, 1.0).unwrap_err();
+        let lifetime = Arc::new(());
+        let err = synth
+            .synthesize_segment(vec![0, 72, 0], &bad, 1.0, &Arc::downgrade(&lifetime))
+            .unwrap_err();
         assert!(matches!(err, SpeechError::Provider(_)), "{err}");
         assert!(err.to_string().contains("expected"));
     }
@@ -1236,8 +1302,9 @@ mod tdd_w009_tests {
         let synth = KokoroSynthesizer::with_config(cfg).unwrap();
         std::fs::remove_file(&model).unwrap();
         let good = write_voice_bin(dir.path(), "af_heart");
+        let lifetime = Arc::new(());
         let err = synth
-            .synthesize_segment(vec![0, 72, 0], &good, 1.0)
+            .synthesize_segment(vec![0, 72, 0], &good, 1.0, &Arc::downgrade(&lifetime))
             .unwrap_err();
         assert!(matches!(err, SpeechError::Provider(_)), "{err}");
     }

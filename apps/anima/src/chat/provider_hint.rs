@@ -120,7 +120,7 @@ pub(crate) fn capture_ready(s: &State) -> bool {
 }
 
 pub(super) fn view(s: &State) -> Option<El> {
-    let t = &s.theme;
+    let t = s.conversation_theme();
     // Keep the accepted message's retry until the user asks for a new reply,
     // even if settings have changed since the original send.
     if missing_reply(s) {
@@ -128,21 +128,34 @@ pub(super) fn view(s: &State) -> Option<El> {
             col()
                 .key("chat-provider-setup")
                 .role("status")
+                .w_full()
+                .min_w(0.)
                 .padding(12.0)
                 .gap(8.0)
                 .radius(16.0)
                 .fill(t.surface)
-                .child(theme::hint(
-                    t,
-                    "Your message is saved. No chat provider was available for the reply.",
-                ))
                 .child(
-                    theme::primary(t, "chat-open-providers", "Set up a provider", open)
-                        .disabled(!can_open(s)),
+                    theme::hint(
+                        t,
+                        "Your message is saved. No chat provider was available for the reply.",
+                    )
+                    .wrap_anywhere(),
                 )
                 .child(
-                    theme::button(t, "chat-retry-reply", "Try reply again", |s| send(s, true))
-                        .disabled(!can_submit(s)),
+                    theme::wrapping_button(
+                        t,
+                        "chat-open-providers",
+                        "Set up a provider",
+                        true,
+                        open,
+                    )
+                    .disabled(!can_open(s)),
+                )
+                .child(
+                    theme::wrapping_button(t, "chat-retry-reply", "Try reply again", false, |s| {
+                        send(s, true)
+                    })
+                    .disabled(!can_submit(s)),
                 ),
         );
     }
@@ -171,12 +184,19 @@ pub(super) fn view(s: &State) -> Option<El> {
             .py(4.0)
             .radius(12.0)
             .fill(t.surface)
-            .child(theme::hint(t, message).min_w(104.0).grow(1.0).shrink())
             .child(
-                theme::button(
+                theme::hint(t, message)
+                    .wrap_anywhere()
+                    .min_w(104.0)
+                    .grow(1.0)
+                    .shrink(),
+            )
+            .child(
+                theme::wrapping_button(
                     t,
                     "chat-provider-nudge-open-settings",
                     "Open provider settings",
+                    false,
                     open,
                 )
                 .disabled(!can_open(s)),

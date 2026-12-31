@@ -51,6 +51,15 @@ pub struct Camera {
     pub scale: f32,
 }
 
+impl Camera {
+    pub(crate) fn project(&self, point: [f32; 3], target: &RasterTarget) -> [f32; 2] {
+        [
+            (point[0] - self.center[0]) * self.scale + target.width as f32 * 0.5,
+            target.height as f32 * 0.5 - (point[1] - self.center[1]) * self.scale,
+        ]
+    }
+}
+
 impl Default for Camera {
     fn default() -> Self {
         Self {
@@ -145,8 +154,7 @@ pub fn rasterize_primitive<V, S>(
     let mut sy = vec![0.0f32; vertex_count];
     for v in 0..vertex_count {
         let (p, _) = vertex(v);
-        sx[v] = (p[0] - camera.center[0]) * camera.scale + target.width as f32 * 0.5;
-        sy[v] = target.height as f32 * 0.5 - (p[1] - camera.center[1]) * camera.scale;
+        [sx[v], sy[v]] = camera.project(p, target);
     }
 
     for t in 0..index_count / 3 {
