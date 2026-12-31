@@ -704,10 +704,12 @@ async fn suggestions_use_real_scoped_history_and_leave_transcript_and_draft_unto
         .await
         .unwrap();
     let before = handle.history("target").await.unwrap();
+    let revision = handle.history_revision("target").unwrap();
     let choices = handle
-        .suggest_replies("target", "Mira", " warm guidance ")
+        .suggest_replies("target", "", revision, "Mira", " warm guidance ")
         .await
-        .unwrap();
+        .unwrap()
+        .expect("unchanged conversation");
     assert_eq!(
         choices,
         vec![
@@ -723,36 +725,200 @@ async fn suggestions_use_real_scoped_history_and_leave_transcript_and_draft_unto
     );
     assert_eq!(handle.draft("target").await.unwrap(), "my own draft");
     assert_eq!(handle.history("target").await.unwrap(), before);
-    let calls = provider.calls.lock().unwrap();
-    assert_eq!(calls.len(), 1);
-    let request = &calls[0];
-    assert_eq!(request.model, "reply-model");
-    assert!(request.tools.is_empty());
-    assert_eq!(request.system, None);
+    {
+        let calls = provider.calls.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        let request = &calls[0];
+        assert_eq!(request.model, "reply-model");
+        assert!(request.tools.is_empty());
+        assert_eq!(request.system, None);
+        assert_eq!(
+            request.messages.iter().map(|m| m.role).collect::<Vec<_>>(),
+            [
+                anima_llm::Role::System,
+                anima_llm::Role::User,
+                anima_llm::Role::System
+            ]
+        );
+        assert!(request.messages[0].content.contains("chatting with Mira."));
+        assert!(request.messages[0]
+            .content
+            .contains("The user wants suggestions that feel like: \"warm guidance\""));
+        assert_eq!(
+            request.messages[1].content,
+            concat!(
+                "Here is the conversation history so far:\n",
+                "User: u3\nUser: u4\nUser: u5\nUser: u6\nUser: u7\nMira: a-last\n\n",
+                "Generate 2 options for what the User could say next."
+            )
+        );
+        assert!(request.messages[2].content.contains("\"options\""));
+        assert!(request.messages[2].content.contains("\"title\""));
+        assert!(request.messages[2].content.contains("\"message\""));
+    }
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn suggestions_reject_stale_speakers_before_dispatch_and_preserve_scoped_sessions() {
+    use anima_core::settings::CardsSettings;
+
+    let directory = tempfile::tempdir().unwrap();
+    let paths = anima_runtime::ProfilePaths::preview(directory.path()).unwrap();
+    let provider = std::sync::Arc::new(ScriptedSuggestions::new(
+        [Ok(r#"{"options":[{"title":"Ask","message":"Tell me more"}]}"#); 2],
+    ));
+    let runtime = open_suggestions(paths, provider.clone());
+    let handle = runtime.handle();
+    let mira = handle
+        .create_card("Mira", r#"{"name":"Mira"}"#.into())
+        .await
+        .unwrap()
+        .id;
+    let june = handle
+        .create_card("June", r#"{"name":"June"}"#.into())
+        .await
+        .unwrap()
+        .id;
+    let stage = mira.clone();
+    handle
+        .update::<CardsSettings>(move |s| s.active_card_id = stage)
+        .await
+        .unwrap();
+    let unscoped = handle.create_session("Unscoped").await.unwrap().id;
+    let pinned = handle
+        .create_session_with_metadata("Pinned", json!({"characterId": mira}))
+        .await
+        .unwrap()
+        .id;
+    let revision = handle.history_revision(&unscoped).unwrap();
+    let pinned_revision = handle.history_revision(&pinned).unwrap();
+    let new_revision = handle.history_revision("").unwrap();
+    let stage = june.clone();
+    handle
+        .update::<CardsSettings>(move |s| s.active_card_id = stage)
+        .await
+        .unwrap();
+
+    // A stale request is not a retryable provider error, even before setup.
     assert_eq!(
-        request.messages.iter().map(|m| m.role).collect::<Vec<_>>(),
-        [
-            anima_llm::Role::System,
-            anima_llm::Role::User,
-            anima_llm::Role::System
-        ]
+        handle
+            .suggest_replies(&unscoped, &mira, revision, "Mira", "")
+            .await
+            .unwrap(),
+        None
     );
-    assert!(request.messages[0].content.contains("chatting with Mira."));
-    assert!(request.messages[0]
-        .content
-        .contains("The user wants suggestions that feel like: \"warm guidance\""));
+    handle
+        .select_provider("scripted", "reply-model")
+        .await
+        .unwrap();
+    for (id, reviewed) in [(unscoped.as_str(), revision), ("", new_revision)] {
+        assert_eq!(
+            handle
+                .suggest_replies(id, &mira, reviewed, "Mira", "")
+                .await
+                .unwrap(),
+            None
+        );
+    }
+    // Retagging the same row does not replace its history. The old stage
+    // identity must no longer authorize suggestions for that conversation.
+    handle
+        .set_session_character(&unscoped, &mira)
+        .await
+        .unwrap();
     assert_eq!(
-        request.messages[1].content,
-        concat!(
-            "Here is the conversation history so far:\n",
-            "User: u3\nUser: u4\nUser: u5\nUser: u6\nUser: u7\nMira: a-last\n\n",
-            "Generate 2 options for what the User could say next."
-        )
+        handle
+            .suggest_replies(&unscoped, &june, revision, "June", "")
+            .await
+            .unwrap(),
+        None
     );
-    assert!(request.messages[2].content.contains("\"options\""));
-    assert!(request.messages[2].content.contains("\"title\""));
-    assert!(request.messages[2].content.contains("\"message\""));
-    drop(calls);
+    assert!(provider.calls.lock().unwrap().is_empty());
+
+    for (id, speaker, reviewed, label) in [
+        (pinned.as_str(), mira.as_str(), pinned_revision, "Mira"),
+        (" \t", june.as_str(), new_revision, "June"),
+    ] {
+        let choices = handle
+            .suggest_replies(id, speaker, reviewed, label, "")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(choices[0].message, "Tell me more");
+    }
+    {
+        let calls = provider.calls.lock().unwrap();
+        assert_eq!(calls.len(), 2);
+        assert!(calls[0].messages[0].content.contains("chatting with Mira."));
+        assert!(calls[1].messages[0].content.contains("chatting with June."));
+    }
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn suggestions_reject_missing_or_replaced_history_before_dispatch() {
+    let directory = tempfile::tempdir().unwrap();
+    let paths = anima_runtime::ProfilePaths::preview(directory.path()).unwrap();
+    let provider = std::sync::Arc::new(ScriptedSuggestions::new([Ok(
+        r#"{"options":[{"title":"Ask","message":"What happened?"}]}"#,
+    )]));
+    let runtime = open_suggestions(paths, provider.clone());
+    let handle = runtime.handle();
+    handle
+        .select_provider("scripted", "reply-model")
+        .await
+        .unwrap();
+    let id = " saved ";
+    let document = |updated_at, content: &str| {
+        let header = json!({"type":"session", "session":{
+            "id":id, "title":"Saved", "created_at":1, "updated_at":updated_at, "metadata":{}
+        }});
+        let message = json!({"type":"message", "message":{
+            "id":"question", "session_id":id, "role":"user", "content":content, "created_at":2, "metadata":{}
+        }});
+        format!("{header}\n{message}\n").into_bytes()
+    };
+    handle
+        .import_session(document(3, "Original question"))
+        .await
+        .unwrap();
+    let reviewed = handle.history_revision(id).unwrap();
+    handle
+        .import_session(document(4, "Replacement question"))
+        .await
+        .unwrap();
+
+    // A padded nonblank identifier is exact. Neither an absent row with the
+    // current revision nor a replaced row with the old revision can dispatch.
+    let missing = id.trim();
+    for (session, revision) in [
+        (missing, handle.history_revision(missing).unwrap()),
+        (id, reviewed),
+    ] {
+        assert_eq!(
+            handle
+                .suggest_replies(session, "", revision, "Mira", "")
+                .await
+                .unwrap(),
+            None
+        );
+    }
+    assert!(provider.calls.lock().unwrap().is_empty());
+    let current = handle.history_revision(id).unwrap();
+    let choices = handle
+        .suggest_replies(id, "", current, "Mira", "")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(choices[0].message, "What happened?");
+    {
+        let calls = provider.calls.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        let history = &calls[0].messages[1].content;
+        assert!(history.contains("User: Replacement question"));
+        assert!(!history.contains("Original question"));
+    }
     runtime.shutdown().await.unwrap();
 }
 
@@ -767,8 +933,9 @@ async fn blank_session_suggestions_are_non_persisting_and_provider_failures_are_
     ]));
     let runtime = open_suggestions(paths, provider.clone());
     let handle = runtime.handle();
+    let revision = handle.history_revision("").unwrap();
     assert!(matches!(
-        handle.suggest_replies("", "", "").await,
+        handle.suggest_replies("", "", revision, "", "").await,
         Err(anima_runtime::RuntimeError::Store)
     ));
     assert!(
@@ -780,24 +947,29 @@ async fn blank_session_suggestions_are_non_persisting_and_provider_failures_are_
         .await
         .unwrap();
     assert_eq!(
-        handle.suggest_replies("", "   ", "").await.unwrap(),
+        handle
+            .suggest_replies("", "", revision, "   ", "")
+            .await
+            .unwrap()
+            .unwrap(),
         vec![Suggestion {
             title: "t".into(),
             message: "m".into()
         }]
     );
-    let calls = provider.calls.lock().unwrap();
-    assert!(calls[0].messages[0]
-        .content
-        .contains("chatting with Companion."));
-    assert!(!calls[0].messages[0]
-        .content
-        .contains("wants suggestions that feel like"));
-    assert_eq!(calls[0].messages[1].content, "Here is the conversation history so far:\n\n\nGenerate 2 options for what the User could say next.");
-    drop(calls);
+    {
+        let calls = provider.calls.lock().unwrap();
+        assert!(calls[0].messages[0]
+            .content
+            .contains("chatting with Companion."));
+        assert!(!calls[0].messages[0]
+            .content
+            .contains("wants suggestions that feel like"));
+        assert_eq!(calls[0].messages[1].content, "Here is the conversation history so far:\n\n\nGenerate 2 options for what the User could say next.");
+    }
     for _ in 0..2 {
         let error = handle
-            .suggest_replies("", "Mira", "keep guidance")
+            .suggest_replies("", "", revision, "Mira", "keep guidance")
             .await
             .unwrap_err();
         assert_eq!(error.to_string(), "local operation failed");

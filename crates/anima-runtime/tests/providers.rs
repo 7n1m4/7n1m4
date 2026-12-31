@@ -1543,10 +1543,12 @@ async fn custom_account_uses_its_discovery_endpoint_for_chat_and_suggestions_aft
         let history = handle.history(&sent.session_id).await.unwrap();
         assert_eq!(history[1].id, sent.message_id);
         assert_eq!(history[1].content, "response from work");
+        let revision = handle.history_revision(&sent.session_id).unwrap();
         let choices = handle
-            .suggest_replies(&sent.session_id, "Mira", "")
+            .suggest_replies(&sent.session_id, "", revision, "Mira", "")
             .await
-            .unwrap();
+            .unwrap()
+            .expect("the completed conversation is still current");
         assert_eq!(choices[0].message, "What happened next?");
         reopened.shutdown().await.unwrap();
     };

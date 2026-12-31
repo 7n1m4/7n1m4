@@ -1391,6 +1391,12 @@ impl State {
         self.screen_profile == ScreenProfile::Failed
     }
 
+    pub(crate) fn suggestion_profile_ready(&self) -> bool {
+        // Ordinary card/session invalidations also rebind the speaker, but
+        // unlike a setup reset they don't mark the screen as refreshing.
+        !self.refresh_busy && !self.refresh_again.profile && !self.screen_profile_pending()
+    }
+
     pub(crate) fn retry_general(&mut self) {
         self.reload(Reload {
             general: true,
@@ -1657,6 +1663,7 @@ impl State {
         let changed = self.chat_card_id != card;
         if changed {
             self.chat_card_id = card.to_owned();
+            self.chat.clear_suggestions();
         }
         self.chat_name = self.name(&self.chat_card_id);
         chat::character_flags::bind(self);

@@ -451,55 +451,64 @@ pub fn parse_producer_response(
 impl crate::RuntimeHandle {
     /// Suggest next user replies from the selected session's last six entries.
     ///
-    /// A blank session has empty history. Blank character labels use Companion;
-    /// nonblank labels and guidance are trimmed. The selected provider/model
-    /// and transcript are read on a blocking worker, then the real core bounded
-    /// completion runs without holding a database or settings lock. No turn,
-    /// draft, session, tool permission, or character selection is modified.
+    /// `character_id` and [`Self::history_revision`] identify the reviewed target.
+    /// A missing session or changed speaker or revision returns `Ok(None)` before
+    /// provider selection. A blank session uses the stage and the revision of
+    /// `""` with empty history. `character` is only a display label; a blank one
+    /// uses Companion. Nonblank labels and guidance are trimmed.
+    ///
+    /// Admission and the history snapshot share Send's writer gate. Completion
+    /// runs after releasing it; callers must discard results after switching.
+    /// No turn, draft, session, tool permission or selection is modified.
     ///
     /// Missing provider, completion, and parsing failures return a value-free
     /// [`crate::RuntimeError`]; callers may display [`PRODUCER_ERROR_MESSAGE`].
     pub async fn suggest_replies(
         &self,
         session_id: &str,
+        character_id: &str,
+        revision: u64,
         character: &str,
         guidance: &str,
-    ) -> Result<Vec<Suggestion>, crate::RuntimeError> {
+    ) -> Result<Option<Vec<Suggestion>>, crate::RuntimeError> {
         let permit = self.acquire()?;
-        let session_id = session_id.to_owned();
-        let (permit, selection, history) = tokio::task::spawn_blocking(move || {
-            let selection = crate::providers::selection(&permit.core)
-                .map_err(|_| crate::RuntimeError::Store)?
-                .ok_or(crate::RuntimeError::Store)?;
-            let history = if session_id.trim().is_empty() {
-                Vec::new()
-            } else {
-                permit
-                    .core
-                    .db
-                    .with_connection(|connection| {
+        let session_id = (!session_id.trim().is_empty()).then(|| session_id.to_owned());
+        let character_id = character_id.to_owned();
+        let Some((selection, history)) = self
+            .write(move |services| -> Result<_, crate::RuntimeError> {
+                let expected = Some((character_id.as_str(), revision));
+                if crate::chat::resolve_target(services, session_id.as_deref(), expected)?.is_none()
+                {
+                    return Ok(None);
+                }
+                let selection = crate::providers::selection(&services.core)?
+                    .ok_or(crate::RuntimeError::Store)?;
+                let history = if let Some(session_id) = session_id {
+                    services.core.db.with_connection(|connection| {
                         let mut statement = connection.prepare(
                             "select role, content from messages
-                         where session_id = ?1 and role in ('user', 'assistant')
-                         order by created_at desc, rowid desc limit 6",
+                             where session_id = ?1 and role in ('user', 'assistant')
+                             order by created_at desc, rowid desc limit 6",
                         )?;
-                        let rows =
-                            statement.query_map(anima_store::params![session_id], |row| {
-                                Ok(LlmCompleteMessage {
-                                    role: row.get(0)?,
-                                    content: row.get(1)?,
-                                })
-                            })?;
+                        let rows = statement.query_map([session_id], |row| {
+                            Ok(LlmCompleteMessage {
+                                role: row.get(0)?,
+                                content: row.get(1)?,
+                            })
+                        })?;
                         let mut messages = rows.collect::<Result<Vec<_>, _>>()?;
                         messages.reverse();
                         Ok(messages)
-                    })
-                    .map_err(|_| crate::RuntimeError::Store)?
-            };
-            Ok::<_, crate::RuntimeError>((permit, selection, history))
-        })
-        .await
-        .map_err(|_| crate::RuntimeError::Worker)??;
+                    })?
+                } else {
+                    Vec::new()
+                };
+                Ok(Some((selection, history)))
+            })
+            .await?
+        else {
+            return Ok(None);
+        };
         let character = trim_producer_text(character);
         let character = if character.is_empty() {
             "Companion"
@@ -516,6 +525,7 @@ impl crate::RuntimeHandle {
             .await
             .map_err(|_| crate::RuntimeError::Store)?;
         parse_producer_response(response.json.as_ref(), &response.text, options.count)
+            .map(Some)
             .map_err(|_| crate::RuntimeError::Store)
     }
 }

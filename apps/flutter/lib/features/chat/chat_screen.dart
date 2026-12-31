@@ -1588,55 +1588,28 @@ class ChatScreenState extends State<ChatScreen> {
     if (_readStillCurrent(generation, id)) await _loadHistory();
   }
 
-  /// Fork the open session through its [messageIndex]-th message
-  /// (inclusive), mirroring the TS per-message fork actions, then open
-  /// the fork on this screen. A failed fork leaves the transcript alone.
-  Future<void> _forkFromMessage(int messageIndex) async {
+  /// Fork the first [atIndex] messages, or the whole session if omitted.
+  /// Message forks close the panel immediately and respect a later reopen;
+  /// whole-session forks close it only on success.
+  Future<void> _forkOpenSession({int? atIndex}) async {
     final sourceId = _composer.sessionId;
     if (sourceId == null || sourceId.isEmpty || _sessionActionBusy) return;
     setState(() {
       _sessionActionBusy = true;
-      _sessionPanelOpen = false;
+      if (atIndex != null) _sessionPanelOpen = false;
       _sessionActionStatus = null;
       _sessionActionError = null;
     });
     try {
       final newId = await widget.client.sessionsFork(
         sourceId,
-        atIndex: messageIndex + 1,
+        atIndex: atIndex,
       );
       if (!mounted) return;
       setState(() {
         _resetTranscript();
         _composer.sessionId = newId;
-        _sessionActionStatus = 'Forked session $sourceId into $newId';
-      });
-      await _loadHistory();
-      if (mounted) await _loadContext();
-    } on DaemonClientException catch (e) {
-      if (mounted) setState(() => _sessionActionError = e.message);
-    } finally {
-      if (mounted) setState(() => _sessionActionBusy = false);
-    }
-  }
-
-  /// Fork the whole open session from the session panel, then open the
-  /// fork. Same failure contract as [_forkFromMessage].
-  Future<void> _forkOpenSession() async {
-    final sourceId = _composer.sessionId;
-    if (sourceId == null || sourceId.isEmpty || _sessionActionBusy) return;
-    setState(() {
-      _sessionActionBusy = true;
-      _sessionActionStatus = null;
-      _sessionActionError = null;
-    });
-    try {
-      final newId = await widget.client.sessionsFork(sourceId);
-      if (!mounted) return;
-      setState(() {
-        _resetTranscript();
-        _composer.sessionId = newId;
-        _sessionPanelOpen = false;
+        if (atIndex == null) _sessionPanelOpen = false;
         _sessionActionStatus = 'Forked session $sourceId into $newId';
       });
       await _loadHistory();
@@ -1997,7 +1970,9 @@ class ChatScreenState extends State<ChatScreen> {
                                   onPressed: _sessionActionBusy
                                       ? null
                                       : () => unawaited(
-                                          _forkFromMessage(messageIndex),
+                                          _forkOpenSession(
+                                            atIndex: messageIndex + 1,
+                                          ),
                                         ),
                                 ),
                               IconButton(

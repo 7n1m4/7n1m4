@@ -1146,6 +1146,266 @@ fn suggestion_retry_reuses_guidance_without_erasing_a_replacement_draft() {
     assert_eq!(editor(&rt), "my own draft");
 }
 
+fn suggestion_speakers(
+    executor: &tokio::runtime::Runtime,
+    handle: &anima_runtime::RuntimeHandle,
+) -> (String, String) {
+    executor.block_on(async {
+        let mira = handle
+            .cards()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|card| card.name == "Mira")
+            .unwrap();
+        let june = handle
+            .create_card("June", r#"{"name":"June"}"#.into())
+            .await
+            .unwrap();
+        (mira.id, june.id)
+    })
+}
+
+fn finish_suggestion(input: &StreamInput, message: &str) {
+    let response = serde_json::json!({"options": [{"title": "Ask", "message": message}]});
+    input
+        .send(Ok(ChatChunk::text(response.to_string())))
+        .unwrap();
+    input.send(Ok(ChatChunk::finish("stop"))).unwrap();
+}
+
+fn selectable_suggestion(tree: &Value, message: &str) -> bool {
+    node(tree, "chat-suggestion-0")
+        .and_then(|choice| choice.get("description"))
+        .and_then(Value::as_str)
+        == Some(message)
+        && !is_disabled(tree, "chat-suggestion-0")
+}
+
+fn speaking_in(tree: &Value, session: &str, name: &str) -> bool {
+    composer_ready(tree)
+        && node(tree, &format!("chat-history-{session}"))
+            .and_then(|history| node(history, "chat-empty"))
+            .is_some_and(|empty| text_in(empty, name))
+}
+
+fn use_on_stage(rt: &mut Runtime<State>, id: &str, name: &str) {
+    fn activate(rt: &mut Runtime<State>, key: String) {
+        rt.update(move |_, tx| {
+            tx.instant();
+            tx.scroll_into_view(key.clone());
+            tx.focus(key, true);
+        });
+        rt.frame(0.);
+        rt.key(Key::Enter.into());
+    }
+    let open = format!("card-{id}");
+    rt.update(|s, _| s.navigate(Screen::Cards));
+    wait_for(rt, |tree| node(tree, &open).is_some());
+    activate(rt, open);
+    wait_for(rt, |tree| {
+        node(tree, "card-detail").is_some_and(|detail| detail["name"].as_str() == Some(name))
+            && node(tree, "library-working").is_none()
+    });
+    activate(rt, "card-activate".into());
+    wait_for(rt, |tree| {
+        node(tree, "library-status").is_some_and(|status| text_in(status, name))
+            && node(tree, "library-working").is_none()
+    });
+    assert!(rt.back_gesture(rune::BackGestureEvent::Committed));
+}
+
+#[test]
+fn suggestion_speaker_switch_retires_late_choices_and_retry() {
+    let (provider, inputs) = ControlledProvider::new(4);
+    let (_dir, executor, mut rt, handle, scoped, _) =
+        fixture_with_provider(ChatSendMode::Enter, Some(provider.clone()));
+    let (mira, june) = suggestion_speakers(&executor, &handle);
+    wait_for(&mut rt, |tree| speaking_in(tree, &scoped, "Mira"));
+    rt.click("composer");
+    type_text(&mut rt, "Coffee plans");
+    choose_add(&mut rt, "chat-suggest");
+    finish_suggestion(&inputs[0], "Coffee tomorrow?");
+    wait_for(&mut rt, |tree| {
+        selectable_suggestion(tree, "Coffee tomorrow?")
+    });
+
+    // Changing the stage does not replace a speaker bound to the conversation.
+    use_on_stage(&mut rt, &june, "June");
+    wait_for(&mut rt, |tree| {
+        speaking_in(tree, &scoped, "Mira") && selectable_suggestion(tree, "Coffee tomorrow?")
+    });
+    assert_eq!(editor(&rt), "Coffee plans");
+    rt.click("chat-suggestion-0");
+    assert_eq!(editor(&rt), "Coffee tomorrow?");
+
+    let session = executor
+        .block_on(handle.create_session("Unscoped"))
+        .unwrap()
+        .id;
+    rt.update(|s, _| {
+        s.refresh();
+        s.open_session(session.clone());
+    });
+    wait_for(&mut rt, |tree| speaking_in(tree, &session, "June"));
+    rt.click("composer");
+    type_text(&mut rt, "Old guidance");
+    choose_add(&mut rt, "chat-suggest");
+    wait_for(&mut rt, |tree| {
+        node(tree, "chat-suggestion-loading").is_some()
+            && provider.requests.lock().unwrap().len() == 2
+    });
+    use_on_stage(&mut rt, &mira, "Mira");
+    wait_for(&mut rt, |tree| speaking_in(tree, &session, "Mira"));
+    assert!(node(&rt.accessibility_json(), "chat-suggestions").is_none());
+    assert_eq!(editor(&rt), "Old guidance");
+    replace_draft(&mut rt, "My new draft");
+    finish_suggestion(&inputs[1], "Late answer for June?");
+    wait_for(&mut rt, |_| inputs[1].is_closed());
+
+    // Cross a later profile receipt after the terminal chunk was consumed,
+    // without starting another request that could mask a stale completion.
+    let lena = executor
+        .block_on(handle.create_card("Lena", r#"{"name":"Lena"}"#.into()))
+        .unwrap();
+    let row = format!("chat-character-{}", lena.id);
+    wait_for(&mut rt, |tree| {
+        assert!(node(tree, "chat-suggestions").is_none());
+        assert_eq!(field_value(tree, "composer"), "My new draft");
+        node(tree, &row).is_some()
+    });
+    choose_add(&mut rt, "chat-suggest");
+    inputs[2]
+        .send(Err(LlmError::Provider("offline".into())))
+        .unwrap();
+    wait_for(&mut rt, |tree| {
+        node(tree, "chat-suggestion-retry").is_some()
+    });
+    replace_draft(&mut rt, "Lunch plans");
+    use_on_stage(&mut rt, &lena.id, "Lena");
+    wait_for(&mut rt, |tree| speaking_in(tree, &session, "Lena"));
+    assert!(node(&rt.accessibility_json(), "chat-suggestions").is_none());
+    assert_eq!(editor(&rt), "Lunch plans");
+    choose_add(&mut rt, "chat-suggest");
+    finish_suggestion(&inputs[3], "Lunch tomorrow?");
+    wait_for(&mut rt, |tree| {
+        selectable_suggestion(tree, "Lunch tomorrow?")
+    });
+    wait_for(&mut rt, |_| {
+        executor.block_on(handle.draft(&session)).unwrap() == "Lunch plans"
+    });
+    rt.settle_all();
+    rt.frame(0.);
+    capture::save(&mut rt, "ANIMA_CL_CAPTURE_DIR", "chat-body", "cl1-desktop");
+    assert_eq!(editor(&rt), "Lunch plans");
+    for id in [&scoped, &session] {
+        assert!(executor.block_on(handle.history(id)).unwrap().is_empty());
+    }
+    let requests = provider.requests.lock().unwrap();
+    assert_eq!(requests.len(), 4);
+    for (request, actor) in requests.iter().zip(["Mira", "June", "Mira", "Lena"]) {
+        assert!(
+            request.messages[0]
+                .content
+                .contains(&format!("chatting with {actor}."))
+        );
+    }
+    assert!(requests[3].messages[0].content.contains("Lunch plans"));
+    assert!(!requests[3].messages[0].content.contains("My new draft"));
+}
+
+#[test]
+fn suggestion_held_choice_cannot_apply_a_replacement_speaker() {
+    let (provider, inputs) = ControlledProvider::new(2);
+    let (_dir, executor, mut rt, handle, _, _) =
+        fixture_scene("phone", ChatSendMode::CtrlEnter, Some(provider.clone()));
+    rt.set_viewport((390., 844.), 1.);
+    rt.set_keyboard_inset(240.);
+    let (mira, june) = suggestion_speakers(&executor, &handle);
+    let session = executor.block_on(async {
+        handle
+            .update::<ChatSettings>(|settings| settings.suggest_mode = ChatSuggestMode::Enter)
+            .await
+            .unwrap();
+        handle
+            .update::<CardsSettings>(move |cards| cards.active_card_id = mira)
+            .await
+            .unwrap();
+        handle.create_session("Unscoped").await.unwrap().id
+    });
+    rt.update(|s, _| {
+        s.refresh();
+        s.open_session(session.clone());
+    });
+    wait_for(&mut rt, |tree| {
+        speaking_in(tree, &session, "Mira")
+            && node(tree, "chat-add")
+                .and_then(|add| add.get("description"))
+                .and_then(Value::as_str)
+                .is_some_and(|hint| hint.contains("Press Enter with a draft"))
+    });
+    rt.click("composer");
+    type_text(&mut rt, "My own draft");
+    rt.key(Key::Enter.into());
+    finish_suggestion(&inputs[0], "Morning, Mira?");
+    wait_for(&mut rt, |tree| {
+        selectable_suggestion(tree, "Morning, Mira?")
+    });
+    reveal_phone_action(&mut rt, "chat-suggestion-0");
+    let (x, y) = rt.find("chat-suggestion-0").unwrap();
+    rt.pointer_down(x, y);
+    rt.frame(DT);
+    assert!(rt.pressing());
+    executor
+        .block_on(handle.update::<CardsSettings>(move |cards| cards.active_card_id = june))
+        .unwrap();
+    wait_for(&mut rt, |tree| speaking_in(tree, &session, "June"));
+    let tree = rt.accessibility_json();
+    assert!(node(&tree, "chat-suggestions").is_none());
+    assert!(has_state(&tree, "composer", "focused"));
+    // Request a new preview without issuing a second pointer gesture.
+    rt.key(Key::Enter.into());
+    finish_suggestion(&inputs[1], "Morning, June?");
+    wait_for(&mut rt, |tree| {
+        selectable_suggestion(tree, "Morning, June?")
+    });
+    reveal_phone_action(&mut rt, "chat-suggestion-0");
+    assert_eq!(rt.find("chat-suggestion-0"), Some((x, y)));
+    rt.pointer_up(x, y);
+    rt.frame(DT);
+    assert_eq!(editor(&rt), "My own draft");
+    assert!(selectable_suggestion(
+        &rt.accessibility_json(),
+        "Morning, June?"
+    ));
+    rt.settle_all();
+    rt.frame(0.);
+    capture::save(&mut rt, "ANIMA_CL_CAPTURE_DIR", "chat-body", "cl1-phone");
+    rt.click("chat-suggestion-0");
+    assert_eq!(editor(&rt), "Morning, June?");
+    wait_for(&mut rt, |_| {
+        executor.block_on(handle.draft(&session)).unwrap() == "Morning, June?"
+    });
+    assert!(
+        executor
+            .block_on(handle.history(&session))
+            .unwrap()
+            .is_empty()
+    );
+    let requests = provider.requests.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    assert!(
+        requests[0].messages[0]
+            .content
+            .contains("chatting with Mira.")
+    );
+    assert!(
+        requests[1].messages[0]
+            .content
+            .contains("chatting with June.")
+    );
+}
+
 #[test]
 fn enter_while_streaming_stops_the_reply_without_sending_the_next_draft() {
     let (provider, inputs) = ControlledProvider::new(1);

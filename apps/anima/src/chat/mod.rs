@@ -442,7 +442,7 @@ impl Chat {
         self.suggesting || self.suggestion_error || !self.suggestions.is_empty()
     }
 
-    fn clear_suggestions(&mut self) {
+    pub(crate) fn clear_suggestions(&mut self) {
         self.suggestion_generation = self.suggestion_generation.wrapping_add(1);
         self.suggesting = false;
         self.suggestions.clear();
@@ -1198,6 +1198,8 @@ fn suggest(s: &mut State, retry: bool) {
         s.chat.input.text.clone()
     };
     let session = s.chat.session.clone();
+    let character_id = s.chat_card_id.clone();
+    let revision = s.chat.history_revision;
     let character = s.chat_name.clone();
     let generation = s.chat.generation;
     s.chat.suggestion_generation = s.chat.suggestion_generation.wrapping_add(1);
@@ -1210,7 +1212,7 @@ fn suggest(s: &mut State, retry: bool) {
     s.task(
         move |runtime| async move {
             runtime
-                .suggest_replies(&session, &character, &guidance)
+                .suggest_replies(&session, &character_id, revision, &character, &guidance)
                 .await
         },
         move |s, result| {
@@ -1218,14 +1220,18 @@ fn suggest(s: &mut State, retry: bool) {
                 return;
             }
             s.chat.suggesting = false;
-            if !recipient_ready(s) || history_revision(s) != Some(s.chat.history_revision) {
-                s.chat.clear_suggestions();
-                refresh(s);
-                return;
-            }
             match result {
+                Ok(None) => {
+                    // A retag can leave the session and transcript unchanged.
+                    s.chat.clear_suggestions();
+                    s.refresh();
+                }
+                _ if !recipient_ready(s) || history_revision(s) != Some(revision) => {
+                    s.chat.clear_suggestions();
+                    refresh(s);
+                }
                 // A preview never consumes the draft, even when it was also the guidance.
-                Ok(choices) if !choices.is_empty() => s.chat.suggestions = choices,
+                Ok(Some(choices)) if !choices.is_empty() => s.chat.suggestions = choices,
                 _ => s.chat.suggestion_error = true,
             }
         },
@@ -1851,6 +1857,10 @@ fn history(s: &State) -> El {
     panel.child(list)
 }
 
+fn suggestion_ready(s: &State) -> bool {
+    recipient_ready(s) && s.suggestion_profile_ready()
+}
+
 fn suggestion_panel(s: &State) -> El {
     let t = s.conversation_theme();
     let mut panel = col()
@@ -1883,7 +1893,17 @@ fn suggestion_panel(s: &State) -> El {
                 |s| suggest(s, true),
             ));
     }
+    if !s.chat.suggestions.is_empty() && s.screen_profile_failed() {
+        panel = panel.child(theme::wrapping_button(
+            t,
+            "chat-suggestion-reload-profile",
+            "Reload profile to use suggestions",
+            false,
+            |s| s.refresh(),
+        ));
+    }
     let request = s.chat.suggestion_generation;
+    let ready = suggestion_ready(s);
     for (index, choice) in s.chat.suggestions.iter().enumerate() {
         // Plain prose, not a fixed-height Kit label or executable generated content.
         panel = panel.child(
@@ -1892,6 +1912,7 @@ fn suggestion_panel(s: &State) -> El {
                 .role("button")
                 .label(&choice.title)
                 .description(&choice.message)
+                .disabled(!ready)
                 .focusable(true)
                 .press_on_return()
                 .preserve_focus_on_press(true)
@@ -1906,7 +1927,10 @@ fn suggestion_panel(s: &State) -> El {
                 .hover_fill(t.text.alpha(0.05))
                 .press_fill(t.text.alpha(0.08))
                 .on_press(move |s: &mut State, tx: &mut Tx| {
-                    if s.chat.suggestion_generation == request && recipient_ready(s) {
+                    if s.chat.suggestion_generation == request
+                        && suggestion_ready(s)
+                        && history_revision(s) == Some(s.chat.history_revision)
+                    {
                         let chat = &mut s.chat;
                         chat.draft
                             .input
@@ -2855,6 +2879,10 @@ pub(crate) fn seed(s: &mut State, scene: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "ui-test")]
+    use anima_llm::{ChatChunk, ChatProvider, ChatRequest, ChatStream, LlmError, ModelInfo};
+    #[cfg(feature = "ui-test")]
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     fn turn(
         message: &str,
@@ -3046,38 +3074,38 @@ mod tests {
     }
 
     #[cfg(feature = "ui-test")]
-    fn late_suggestion(switch: bool) {
-        use anima_llm::{ChatChunk, ChatProvider, ChatRequest, ChatStream, LlmError, ModelInfo};
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        use tokio::sync::Notify;
+    #[derive(Default)]
+    struct LateSuggestion {
+        calls: AtomicUsize,
+        started: tokio::sync::Notify,
+        finish: tokio::sync::Notify,
+    }
 
-        #[derive(Default)]
-        struct LateSuggestion {
-            calls: AtomicUsize,
-            started: Notify,
-            finish: Notify,
+    #[cfg(feature = "ui-test")]
+    #[async_trait::async_trait]
+    impl ChatProvider for LateSuggestion {
+        fn id(&self) -> &str {
+            "openai-compatible"
         }
-        #[async_trait::async_trait]
-        impl ChatProvider for LateSuggestion {
-            fn id(&self) -> &str {
-                "openai-compatible"
-            }
-            async fn models(&self) -> Result<Vec<ModelInfo>, LlmError> {
-                Ok(Vec::new())
-            }
-            async fn stream(&self, request: ChatRequest) -> Result<ChatStream, LlmError> {
-                assert!(request.messages[0].content.contains("keep me"));
-                self.calls.fetch_add(1, Ordering::Relaxed);
-                self.started.notify_one();
-                self.finish.notified().await;
-                Ok(Box::pin(futures_util::stream::iter([
-                    Ok(ChatChunk::text(
-                        r#"{"options":[{"title":"A","message":"late"}]}"#,
-                    )),
-                    Ok(ChatChunk::finish("stop")),
-                ])))
-            }
+        async fn models(&self) -> Result<Vec<ModelInfo>, LlmError> {
+            Ok(Vec::new())
         }
+        async fn stream(&self, request: ChatRequest) -> Result<ChatStream, LlmError> {
+            assert!(request.messages[0].content.contains("keep me"));
+            self.calls.fetch_add(1, Ordering::Relaxed);
+            self.started.notify_one();
+            self.finish.notified().await;
+            Ok(Box::pin(futures_util::stream::iter([
+                Ok(ChatChunk::text(
+                    r#"{"options":[{"title":"A","message":"late"}]}"#,
+                )),
+                Ok(ChatChunk::finish("stop")),
+            ])))
+        }
+    }
+
+    #[cfg(feature = "ui-test")]
+    fn parked_suggestion() -> (Conversations, Arc<LateSuggestion>, tokio::runtime::Runtime) {
         let provider = Arc::new(LateSuggestion::default());
         let mut fixture = conversations(Some(provider.clone()));
         let ui = &mut fixture.ui;
@@ -3096,6 +3124,14 @@ mod tests {
         });
         ui.click("chat-add");
         let gate = park(ui, |ui| ui.click("chat-suggest"));
+        (fixture, provider, gate)
+    }
+
+    #[cfg(feature = "ui-test")]
+    fn late_suggestion(switch: bool) {
+        let (mut fixture, provider, gate) = parked_suggestion();
+        let ui = &mut fixture.ui;
+        let handle = ui.state.runtime_handle().unwrap();
         gate.block_on(async {
             tokio::time::timeout(
                 std::time::Duration::from_secs(5),
@@ -3135,13 +3171,130 @@ mod tests {
 
     #[cfg(feature = "ui-test")]
     #[test]
+    fn suggestion_stale_admission_refreshes_the_recipient_without_retry() {
+        let (mut fixture, provider, gate) = parked_suggestion();
+        let ui = &mut fixture.ui;
+        // Retag without delivering an invalidation. Only the stale admission
+        // receipt can repair this speaker; a transcript read isn't enough.
+        fixture
+            .db
+            .execute(
+                "UPDATE sessions SET metadata = ?1 WHERE id = ?2",
+                rusqlite::params![
+                    serde_json::json!({"characterId": fixture.other_card}).to_string(),
+                    fixture.first
+                ],
+            )
+            .unwrap();
+        provider.finish.notify_one();
+        release(gate);
+        until_chat(ui, |ui| {
+            settled(&ui.state) && ui.state.chat_card_id == fixture.other_card
+        });
+        assert_eq!(provider.calls.load(Ordering::Relaxed), 0);
+        assert_eq!(ui.state.chat.session, fixture.first);
+        assert_eq!(ui.state.chat.input.text, "keep me");
+        assert!(ui.find("chat-suggestions").is_none());
+        assert!(ui.find("chat-suggestion-retry").is_none());
+    }
+
+    #[cfg(feature = "ui-test")]
+    #[test]
+    fn suggestion_apply_waits_for_profile_and_recovers_only_for_the_same_speaker() {
+        use anima_core::settings::{CardsSettings, OnboardingSettings, SettingsSection};
+        use anima_runtime::ProfilePaths;
+
+        mod capture {
+            use crate as anima_app;
+            include!("../../tests/support/capture.rs");
+        }
+
+        let (mut fixture, provider, gate) = parked_suggestion();
+        let ui = &mut fixture.ui;
+        let handle = ui.state.runtime_handle().unwrap();
+        let speaker = ui.state.chat_card_id.clone();
+        let paths = ProfilePaths::preview(fixture._root.path()).unwrap();
+        let rows = anima_store::SettingsRepo::new(
+            anima_store::Database::open(&paths.data.join("airi.sqlite")).unwrap(),
+        );
+        let saved = ui
+            .state
+            .executor
+            .block_on(handle.settings::<OnboardingSettings>())
+            .unwrap();
+
+        // A valid result arriving during a read stays visible, but it cannot
+        // overwrite the draft until the speaker is known again.
+        let profile = park(ui, |ui| ui.update(|s, _| s.refresh()));
+        provider.finish.notify_one();
+        release(gate);
+        let choice = "chat-suggestion-0";
+        until_chat(ui, |ui| ui.find(choice).is_some());
+        ui.click(choice);
+        assert_eq!(ui.state.chat.input.text, "keep me");
+        rows.set(
+            OnboardingSettings::KEY,
+            &serde_json::json!({"onboarding/v3-completed": []}),
+        )
+        .unwrap();
+        release(profile);
+        until_chat(ui, |ui| ui.state.screen_profile_failed());
+        ui.settle_all();
+        ui.frame(0.);
+        assert!(ui.find("chat-suggestion-reload-profile").is_some());
+        assert!(ui.find("chat-suggestion-retry").is_none());
+        capture::save(ui, "ANIMA_CL_CAPTURE_DIR", "chat-body", "cl1-reload");
+        ui.click(choice);
+        assert_eq!(ui.state.chat.input.text, "keep me");
+        rows.set(OnboardingSettings::KEY, &saved).unwrap();
+        ui.click("chat-suggestion-reload-profile");
+        until_chat(ui, |ui| settled(&ui.state) && suggestion_ready(&ui.state));
+        assert!(ui.find("chat-suggestion-reload-profile").is_none());
+
+        // A stage-only change must preserve this scoped preview, but a held
+        // press across its disabled frame must not turn into a selection.
+        ui.settle_all();
+        ui.frame(0.);
+        let (x, y) = ui.find(choice).unwrap();
+        ui.pointer_down(x, y);
+        ui.frame(1. / 60.);
+        assert!(ui.pressing());
+        let stage = fixture.other_card.clone();
+        ui.state
+            .executor
+            .block_on(handle.update::<CardsSettings>(move |s| s.active_card_id = stage))
+            .unwrap();
+        let profile = park(ui, |ui| {
+            until_chat(ui, |ui| !ui.state.suggestion_profile_ready());
+        });
+        assert!(!ui.pressing());
+        release(profile);
+        until_chat(ui, |ui| {
+            ui.state.card_id == fixture.other_card && suggestion_ready(&ui.state)
+        });
+        assert_eq!(ui.state.chat_card_id, speaker);
+        ui.settle_all();
+        ui.frame(0.);
+        assert_eq!(ui.find(choice), Some((x, y)));
+        ui.pointer_up(x, y);
+        ui.frame(1. / 60.);
+        assert_eq!(ui.state.chat.input.text, "keep me");
+        ui.click(choice);
+        assert_eq!(ui.state.chat.input.text, "late");
+        assert_eq!(provider.calls.load(Ordering::Relaxed), 1);
+        assert!(
+            ui.state
+                .executor
+                .block_on(handle.history(&fixture.first))
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[cfg(feature = "ui-test")]
+    #[test]
     fn cancelled_admission_cannot_release_the_replacement_turn() {
-        use anima_llm::{ChatChunk, ChatProvider, ChatRequest, ChatStream, LlmError, ModelInfo};
         use futures_util::StreamExt;
-        use std::sync::{
-            Arc,
-            atomic::{AtomicUsize, Ordering},
-        };
         struct HeldReply {
             calls: AtomicUsize,
             finish: Arc<tokio::sync::Notify>,

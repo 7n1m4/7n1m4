@@ -12,7 +12,7 @@ use anima_core::chat::{TurnBuffer, TurnObserver};
 use anima_core::memory::short_term::session_scope;
 use anima_core::settings::{CardsSettings, SettingsSection, UserProfileSettings};
 use anima_llm::ProviderConfig;
-use anima_store::{CardRepo, SessionRepo};
+use anima_store::{CardRepo, SessionRepo, SummaryScope};
 use anima_types::{ChatSendReply, ChatSendRequest, PersonaPrompt};
 use futures_util::FutureExt;
 use rusqlite::OptionalExtension;
@@ -601,67 +601,88 @@ fn card_persona(card: &CharacterCard) -> Option<PersonaPrompt> {
     })
 }
 
+/// Resolve under the writer gate. No session ID means New, not a missing row.
+/// Only unchecked Send may create a supplied ID. A stale review returns `None`.
+pub(crate) fn resolve_target(
+    services: &Services,
+    session_id: Option<&str>,
+    expected: Option<(&str, u64)>,
+) -> Result<Option<(String, SummaryScope)>, RuntimeError> {
+    let session = match session_id {
+        Some(id) => SessionRepo::new(services.core.db.clone()).get(id)?,
+        None => None,
+    };
+    if expected.is_some_and(|(_, revision)| {
+        (session_id.is_some() && session.is_none())
+            || services
+                .turns
+                .history_revision(session_id.unwrap_or_default())
+                != revision
+    }) {
+        return Ok(None);
+    }
+    let scope = session.as_ref().map(session_scope).unwrap_or_default();
+    let card_id = match &scope.character_id {
+        Some(id) => id.clone(),
+        None => {
+            services
+                .core
+                .settings()
+                .load_section::<CardsSettings>()?
+                .active_card_id
+        }
+    };
+    if expected.is_some_and(|(character, _)| card_id != character) {
+        return Ok(None);
+    }
+    Ok(Some((card_id, scope)))
+}
+
 fn accept(
     services: &Services,
     mut request: ChatSendRequest,
     selection: Option<Selection>,
 ) -> Result<Accepted, TurnError> {
-    if selection.as_ref().is_some_and(|s| s.admission.cancelled()) {
+    let session_id = (!request.session_id.is_empty()).then_some(request.session_id.as_str());
+    if selection
+        .as_ref()
+        .is_some_and(|s| session_id.is_none() || s.admission.cancelled())
+    {
         return Err(TurnError::Stale);
     }
+    let expected = selection
+        .as_ref()
+        .map(|s| (s.character.as_str(), s.revision));
+    let (card_id, scope) =
+        resolve_target(services, session_id, expected)?.ok_or(TurnError::Stale)?;
     let provider = crate::providers::selection(&services.core).map_err(RuntimeError::from)?;
     let settings = services.core.settings();
-    let session = if request.session_id.is_empty() {
-        None
-    } else {
-        SessionRepo::new(services.core.db.clone())
-            .get(&request.session_id)
-            .map_err(RuntimeError::from)?
-    };
-    let scope = session.as_ref().map(session_scope).unwrap_or_default();
-    let card_id = match scope.character_id.as_ref() {
-        Some(id) => id.clone(),
-        None => {
-            settings
-                .load_section::<CardsSettings>()
-                .map_err(RuntimeError::from)?
-                .active_card_id
-        }
-    };
     let mut retry_user = None;
-    if let Some(selection) = &selection {
-        if session.is_none()
-            || card_id != selection.character
-            || services.turns.history_revision(&request.session_id) != selection.revision
-        {
+    if let Some(id) = selection.as_ref().and_then(|s| s.retry_of.as_deref()) {
+        let previous = services
+            .turns
+            .get(&request.session_id)
+            .filter(|turn| turn.message_id == id && turn.character_id == card_id)
+            .ok_or(TurnError::Stale)?;
+        let (original, user_id) = {
+            let state = previous.state();
+            let retry = state.retry.as_ref().ok_or(TurnError::Stale)?;
+            (retry.request.clone(), retry.user_id.clone())
+        };
+        let matches = services.core.db.with_connection(|connection| {
+            Ok(connection.query_row(
+                "select exists(select 1 from messages where id = ?1 and session_id = ?2 and role = 'user' and content = ?3)",
+                anima_store::params![user_id, request.session_id, original.content],
+                |row| row.get::<_, bool>(0),
+            )?)
+        }).map_err(RuntimeError::from)?;
+        if !matches {
             return Err(TurnError::Stale);
         }
-        if let Some(id) = selection.retry_of.as_deref() {
-            let previous = services
-                .turns
-                .get(&request.session_id)
-                .filter(|turn| turn.message_id == id && turn.character_id == card_id)
-                .ok_or(TurnError::Stale)?;
-            let (original, user_id) = {
-                let state = previous.state();
-                let retry = state.retry.as_ref().ok_or(TurnError::Stale)?;
-                (retry.request.clone(), retry.user_id.clone())
-            };
-            let matches = services.core.db.with_connection(|connection| {
-                Ok(connection.query_row(
-                    "select exists(select 1 from messages where id = ?1 and session_id = ?2 and role = 'user' and content = ?3)",
-                    anima_store::params![user_id, request.session_id, original.content],
-                    |row| row.get::<_, bool>(0),
-                )?)
-            }).map_err(RuntimeError::from)?;
-            if !matches {
-                return Err(TurnError::Stale);
-            }
-            // The original decoded attachments are shared. This is not a new
-            // question or a trigger-only turn: rerun vision on the same row.
-            request = original;
-            retry_user = Some(user_id);
-        }
+        // The original decoded attachments are shared. This is not a new
+        // question or a trigger-only turn: rerun vision on the same row.
+        request = original;
+        retry_user = Some(user_id);
     }
     let mut reviewed_revision = None;
     let card = if card_id.is_empty() {
