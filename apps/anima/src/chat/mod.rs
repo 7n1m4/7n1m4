@@ -19,11 +19,12 @@ use anima_runtime::{
     chat::{TurnAdmission, TurnError, TurnOutcome, TurnSnapshot},
     composer::{EnterAction, EnterPolicy, Recall, Suggestion},
     display,
+    events::ActCue,
     sessions::{ForkPoint, HistoryCursor, PageSize},
     settings::{ChatWindowMode, ChatWindowPlacement},
 };
 use anima_store::StoredMessage;
-use anima_types::{AttachmentDescriptor, ChatSendRequest};
+use anima_types::{AttachmentDescriptor, ChatSendRequest, CueKind};
 use rune::{
     Cx, El, GrowthSpec, Key, KeyEvent, ScrollSpec, TextEdit, Tx, col, el, row, text, text_input,
 };
@@ -191,6 +192,7 @@ pub(crate) struct Chat {
     history: Vec<StoredMessage>,
     before: Option<HistoryCursor>,
     turn: Option<TurnSnapshot>,
+    reply_cue: Option<(String, String)>,
     caption_invalidated: bool,
     caption_epoch: u64,
     stopping: bool,
@@ -243,6 +245,7 @@ impl Default for Chat {
             history: Vec::new(),
             before: None,
             turn: None,
+            reply_cue: None,
             caption_invalidated: false,
             caption_epoch: 0,
             stopping: false,
@@ -295,6 +298,22 @@ impl Chat {
             .filter(|turn| !self.caption_invalidated && turn.session_id == self.session)
     }
 
+    // An admitted cue can arrive before its text. Keep only the latest label,
+    // never reconstruct it from a snapshot or from historical message source.
+    pub(crate) fn note_cue(&mut self, message: String, cue: &ActCue) {
+        let kind = match cue.kind {
+            CueKind::Emotion => "Emotion",
+            CueKind::Motion => "Motion",
+            CueKind::Vfx => "VFX",
+        };
+        let percent = (cue.intensity * 100.).round();
+        self.reply_cue = Some((message, format!("{kind} cue: {} · {percent}%", cue.tag)));
+    }
+
+    pub(crate) fn clear_cue(&mut self) {
+        self.reply_cue = None;
+    }
+
     pub(crate) fn accepts_effects(&self) -> bool {
         // Stop can precede reservation. Until the receipt supplies an ID to
         // retire, even the first cue from an otherwise current turn is stale.
@@ -341,6 +360,7 @@ impl Chat {
         self.history.clear();
         self.before = None;
         self.turn = None;
+        self.clear_cue();
         self.caption_invalidated = false;
         self.stopping = false;
         self.paging = false;
@@ -1544,12 +1564,22 @@ fn bubble(
 ) -> El {
     let t = s.conversation_theme();
     let user = role == "user";
+    let assistant = role == "assistant";
     let name = if user {
-        "You"
-    } else if role == "assistant" {
-        s.chat_name.as_str()
+        text("You")
+    } else if !assistant {
+        text(role)
+    } else if let Some((message, label)) = &s.chat.reply_cue
+        && message == id
+        && s.chat.caption_turn().is_some_and(|turn| {
+            turn.message_id == id
+                && turn.character_id == s.chat_card_id
+                && matches!(turn.outcome, None | Some(TurnOutcome::Complete))
+        })
+    {
+        text(format!("{} · {label}", s.chat_name)).key("chat-reply-cue")
     } else {
-        role
+        text(s.chat_name.as_str())
     };
     let mut content = col()
         .key(format!("message-{id}"))
@@ -1565,13 +1595,7 @@ fn bubble(
         .padding(16.0)
         .radius(20.0)
         .fill(if user { t.subtle } else { t.surface })
-        .child(
-            text(name)
-                .font(t.kit.ty.small)
-                .color(t.muted)
-                .wrap_anywhere(),
-        );
-    let assistant = role == "assistant";
+        .child(name.font(t.kit.ty.small).color(t.muted).wrap_anywhere());
     let source = source_text(raw, assistant);
     let actionable = has_source(&source);
     if !raw.is_empty() {

@@ -798,6 +798,7 @@ impl State {
         // Unlike retire_speech (also used to admit a new reply), this is
         // an interruption, including before a first Send knows its session.
         chat::invalidate_filler(self);
+        self.chat.clear_cue();
         self.retire_speech();
         // Even an intact Turn(0) + TurnFinished pair can have queued while
         // hidden, or before A → B → A. Retire effects, not the chat snapshot.
@@ -866,6 +867,7 @@ impl State {
         {
             return;
         }
+        self.chat.clear_cue();
         self.retire_speech();
         self.cue_delivery = Some(CueDelivery {
             message_id: message,
@@ -1208,6 +1210,7 @@ impl State {
                         && ordinal > delivery.last_ordinal
                     {
                         delivery.last_ordinal = ordinal;
+                        self.chat.note_cue(message_id, &cue);
                         stage::cue(self, cue);
                     }
                 }
@@ -1235,6 +1238,7 @@ impl State {
                             self.prepare_speech(message_id);
                             requested.profile = true;
                         } else {
+                            self.chat.clear_cue();
                             self.retire_speech();
                         }
                     }
@@ -3044,7 +3048,15 @@ mod tests {
         use std::net::{Ipv4Addr, TcpListener, TcpStream};
         use tokio::sync::Notify;
 
-        struct Answer(Notify);
+        mod capture {
+            use crate as anima_app;
+            include!("../tests/support/capture.rs");
+        }
+
+        struct Answer {
+            start: Notify,
+            seal: Option<Arc<Notify>>,
+        }
 
         #[async_trait::async_trait]
         impl ChatProvider for Answer {
@@ -3057,11 +3069,23 @@ mod tests {
             }
 
             async fn stream(&self, _: ChatRequest) -> Result<ChatStream, LlmError> {
-                self.0.notified().await;
-                Ok(Box::pin(futures_util::stream::iter([
-                    Ok(ChatChunk::text("The answer.")),
-                    Ok(ChatChunk::finish("stop")),
-                ])))
+                use futures_util::{StreamExt, stream};
+
+                self.start.notified().await;
+                let seal = self.seal.clone();
+                let text = if seal.is_some() {
+                    "The<|ACT:emotion=happy,intensity=0.8|> answer.<|ACT:motion=welcomingwavewithbothhands,intensity=0.6|>"
+                } else {
+                    "The answer."
+                };
+                Ok(Box::pin(stream::iter([Ok(ChatChunk::text(text))]).chain(
+                    stream::once(async move {
+                        if let Some(gate) = seal {
+                            gate.notified().await;
+                        }
+                        Ok(ChatChunk::finish("stop"))
+                    }),
+                )))
             }
         }
 
@@ -3074,9 +3098,21 @@ mod tests {
         }
 
         fn conversation() -> Conversation {
+            controlled("legacy", (1100., 860.), true, None)
+        }
+
+        fn controlled(
+            scene: &'static str,
+            size: (f32, f32),
+            speech_enabled: bool,
+            seal: Option<Arc<Notify>>,
+        ) -> Conversation {
             let root = tempfile::tempdir().unwrap();
             let paths = ProfilePaths::preview(root.path()).unwrap();
-            let answer = Arc::new(Answer(Notify::new()));
+            let answer = Arc::new(Answer {
+                start: Notify::new(),
+                seal,
+            });
             let provider: Arc<dyn ChatProvider> = answer.clone();
             let speech = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
             speech.set_nonblocking(true).unwrap();
@@ -3123,18 +3159,23 @@ mod tests {
                     s.active_provider = family.into();
                     s.active_model = "fixture-model".into();
                     s.voice = "fixture-voice".into();
-                    s.enabled = true;
+                    s.enabled = speech_enabled;
                     s.output_volume = 1.;
                 })
                 .await
                 .unwrap();
                 profile
             });
-            let size = (1100., 860.);
-            let mut ui = crate::test_app_with_runtime("legacy", size, profile)
+            let mut ui = crate::test_app_with_runtime(scene, size, profile)
                 .headless_runtime_with_on_ready(size, rune::Env::default());
             ui.window_focus(true);
-            review(&mut ui, false);
+            if speech_enabled {
+                review(&mut ui, false);
+            } else {
+                until(&mut ui, |s| {
+                    s.ready() && s.chat_name == "Mira" && s.chat.automatic_speech() == Some(false)
+                });
+            }
             Conversation {
                 ui,
                 answer,
@@ -3209,6 +3250,173 @@ mod tests {
         }
 
         #[test]
+        fn assistant_cue_attribution_follows_only_the_admitted_reply() {
+            const EMOTION: &str = "Mira · Emotion cue: happy · 80%";
+            const MOTION: &str = "Mira · Motion cue: welcomingwavewithbothhands · 60%";
+            for (scene, size, speech, capture_name) in [
+                ("legacy", (1100., 860.), true, "ci1-desktop"),
+                ("phone", (320., 844.), false, "ci1-phone"),
+            ] {
+                let seal = Arc::new(Notify::new());
+                let mut app = controlled(scene, size, speech, Some(seal.clone()));
+                let ui = &mut app.ui;
+                ui.click("composer");
+                ui.key(KeyEvent::from(Key::Text("A question".into())));
+                ui.frame(0.);
+                ui.click("send");
+                until(ui, |s| {
+                    s.chat.caption_turn().is_some_and(|t| {
+                        !s.session_id.is_empty() && s.cue_message() == Some(t.message_id.as_str())
+                    }) && s.chat.automatic_speech().is_some()
+                });
+                pause_delivery(ui);
+                let id = ui.state.cue_message().unwrap().to_owned();
+                let article = format!("message-{id}");
+                let fork = format!("chat-fork-{id}");
+                let mut events = ui.state.runtime_handle().unwrap().subscribe();
+                let mut next = || {
+                    app._workers.block_on(async {
+                        tokio::time::timeout(Duration::from_secs(5), async {
+                            loop {
+                                let event = events.recv().await.unwrap();
+                                if matches!(
+                                    event,
+                                    AppEvent::Cue { .. } | AppEvent::TurnFinished { .. }
+                                ) {
+                                    break event;
+                                }
+                            }
+                        })
+                        .await
+                        .unwrap()
+                    })
+                };
+                app.answer.start.notify_one();
+                let emotion = next();
+                let motion = next();
+                let mut late = emotion.clone();
+                let AppEvent::Cue { ordinal, .. } = &mut late else {
+                    panic!("missing first cue");
+                };
+                *ordinal = 99;
+                let mut foreign = late.clone();
+                if let AppEvent::Cue { cue, .. } = &mut foreign {
+                    cue.actor_id = "another-actor".into();
+                }
+                // The first cue precedes its nonempty snapshot. A high ordinal
+                // for another actor must neither replace it nor spend our cursor.
+                ui.update(|s, _| {
+                    s.apply_events(vec![emotion.clone(), foreign]);
+                    chat::refresh(s);
+                });
+                until(ui, |s| {
+                    s.chat
+                        .caption_turn()
+                        .is_some_and(|t| !t.text.is_empty() && t.outcome.is_none())
+                        && s.chat.automatic_speech().is_some()
+                });
+                let header = |ui: &mut rune::Runtime<State>, expected: &str, folded: bool| {
+                    for key in [article.as_str(), "chat-reply-cue"] {
+                        ui.update(|_, tx| tx.scroll_into_view(key.to_owned()));
+                        ui.frame(1. / 60.);
+                        ui.settle_all();
+                        ui.frame(0.);
+                    }
+                    let elements = ui.elements();
+                    let find = |key: &str| {
+                        elements
+                            .iter()
+                            .find(|e| !e.exiting && !e.flying && e.key.as_deref() == Some(key))
+                            .unwrap_or_else(|| panic!("missing {key} on {scene}"))
+                    };
+                    let mut labels = elements.iter().filter(|e| {
+                        !e.exiting && !e.flying && e.key.as_deref() == Some("chat-reply-cue")
+                    });
+                    let cue = labels.next().expect("missing assistant cue");
+                    assert!(labels.next().is_none(), "duplicate assistant cue");
+                    assert!(cue.path.starts_with(&find(&article).path));
+                    assert_eq!(cue.text.as_deref(), Some(expected));
+                    assert_eq!(find(&fork).disabled, !folded);
+                    let [width, height] = cue.text_size.unwrap();
+                    assert!(
+                        !cue.text_cut
+                            && width <= cue.visible[2] + 1.
+                            && height <= cue.visible[3] + 1.
+                            && cue.visible[2] >= cue.rect[2] - 0.5
+                            && cue.visible[3] >= cue.rect[3] - 0.5,
+                        "{scene}: {width} × {height} in {:?}",
+                        cue.visible
+                    );
+                    cue.text_style.as_ref().unwrap().size
+                };
+                let normal = header(ui, EMOTION, false);
+                let replace = |ui: &mut rune::Runtime<State>| {
+                    ui.update(|s, _| s.apply_events(vec![motion.clone(), emotion.clone()]));
+                };
+                // With speech off, deliver while still streaming. With CH1 off,
+                // race the durable history read ahead of the second delivery.
+                if !speech {
+                    replace(ui);
+                    header(ui, MOTION, false);
+                }
+                seal.notify_one();
+                let finish = next();
+                assert!(matches!(
+                    finish,
+                    AppEvent::TurnFinished {
+                        outcome: TurnOutcome::Complete,
+                        ..
+                    }
+                ));
+                let complete = |s: &State| {
+                    !s.refresh_busy
+                        && s.chat.automatic_speech().is_some()
+                        && s.chat.caption_turn().is_some_and(|t| {
+                            t.message_id == id && t.outcome == Some(TurnOutcome::Complete)
+                        })
+                };
+                if speech {
+                    ui.update(|s, _| chat::refresh(s));
+                    until(ui, complete);
+                    header(ui, EMOTION, true);
+                    replace(ui);
+                }
+                ui.update(|s, _| s.apply_events(vec![finish, late.clone()]));
+                if speech {
+                    request(ui, &app.speech, "The answer.")
+                        .write_all(
+                            b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        )
+                        .unwrap();
+                }
+                until(ui, |s| complete(s) && s.speech.is_none());
+                assert_eq!(
+                    app.speech.accept().unwrap_err().kind(),
+                    std::io::ErrorKind::WouldBlock
+                );
+                ui.set_system_text_scale(1.5);
+                ui.frame(0.);
+                ui.frame(0.);
+                assert!(header(ui, MOTION, true) > normal);
+                capture::save(ui, "ANIMA_CI_CAPTURE_DIR", "chat-body", capture_name);
+                if speech {
+                    ui.click(&format!("chat-copy-{id}"));
+                    assert_eq!(ui.take_copy_request().as_deref(), Some("The answer."));
+                    ui.click(&format!("reply-{id}"));
+                    assert_eq!(ui.state.chat.input.text, "> The answer.\n\n");
+                }
+                ui.update(|s, _| s.apply_events(vec![AppEvent::CoreResyncRequired]));
+                until(ui, complete);
+                ui.update(|s, _| s.apply_events(vec![late]));
+                ui.frame(0.);
+                ui.settle_all();
+                ui.frame(0.);
+                assert!(ui.find(&article).is_some());
+                assert!(ui.find("chat-reply-cue").is_none());
+            }
+        }
+
+        #[test]
         fn filler_from_first_send_is_revoked_on_blur_without_losing_or_replaying_the_answer() {
             let mut app = conversation();
             let ui = &mut app.ui;
@@ -3232,7 +3440,7 @@ mod tests {
             }
             ui.window_focus(true);
             ui.frame(0.);
-            app.answer.0.notify_one();
+            app.answer.start.notify_one();
             let mut answer = request(ui, &app.speech, "The answer.");
             answer
                 .write_all(

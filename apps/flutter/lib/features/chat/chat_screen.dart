@@ -189,7 +189,7 @@ class ChatScreenState extends State<ChatScreen> {
   _metadataOperation =
       LatestOperation<({String id, bool liked, bool bookmarked})>();
   bool _wasConnected = false;
-  _EmotionCue? _cue;
+  ({String label, double intensity, int? seq, int? tsMs})? _cue;
   final Map<String, int> _cueSeqByActor = <String, int>{};
   // Bus ordering per message, used to drop replayed/out-of-order token frames
   // after a reconnect. The daemon re-publishes on the same event topic.
@@ -478,28 +478,7 @@ class ChatScreenState extends State<ChatScreen> {
       return;
     }
     if (event.topic == EventTopic.emotionTag) {
-      final cue = _decodeEmotionCue(event.data);
-      if (cue == null || !mounted) return;
-      // Only the selected character's cues drive the chat badge. Daemon cues
-      // without an explicit actor (`""` or `"default"`) apply to the active
-      // character; cues addressed to a different specific card id are ignored.
-      final selected = _selectedCardId;
-      if (selected != null &&
-          selected.isNotEmpty &&
-          cue.actorId.isNotEmpty &&
-          cue.actorId != 'default' &&
-          cue.actorId != selected) {
-        return;
-      }
-      // Per-actor monotonic sequence: ignore replays/out-of-order cues even
-      // when another actor's cue happened to arrive later.
-      final seq = cue.seq;
-      if (seq != null) {
-        final last = _cueSeqByActor[cue.actorId];
-        if (last != null && seq <= last) return;
-        _cueSeqByActor[cue.actorId] = seq;
-      }
-      setState(() => _cue = cue);
+      _onEmotionCue(event.data);
       return;
     }
     if (event.topic != EventTopic.tokenDelta) return;
@@ -876,29 +855,51 @@ class ChatScreenState extends State<ChatScreen> {
     });
   }
 
-  /// Decode `emotion.tag` defensively: only a well-typed tag/kind/intensity
-  /// becomes a cue. `motion`/`vfx` stay cues but are never facial emotions.
-  static _EmotionCue? _decodeEmotionCue(Map<String, dynamic> data) {
-    final rawTag = data['tag'];
-    final rawKind = data['kind'];
-    final rawIntensity = data['intensity'];
-    if (rawTag is! String || rawTag.trim().isEmpty) return null;
-    if (rawKind is! String ||
-        !const <String>{'emotion', 'motion', 'vfx'}.contains(rawKind)) {
-      return null;
-    }
-    if (rawIntensity is! num || !rawIntensity.isFinite) return null;
+  void _onEmotionCue(Map<String, dynamic> data) {
+    if (!mounted) return;
+    final tag = data['tag'];
+    final kind = data['kind'];
+    final intensity = data['intensity'];
+    if (tag is! String || tag.trim().isEmpty || kind is! String) return;
+    if (intensity is! num || !intensity.isFinite) return;
+    final channel = switch (kind) {
+      'emotion' => 'Emotion',
+      'motion' => 'Motion',
+      'vfx' => 'VFX',
+      _ => null,
+    };
+    if (channel == null) return;
+
+    // Empty and default actors apply to the selected character.
     final rawActor = data['actor_id'];
+    final actor = rawActor is String ? rawActor : '';
+    final selected = _selectedCardId;
+    if (selected != null &&
+        selected.isNotEmpty &&
+        actor.isNotEmpty &&
+        actor != 'default' &&
+        actor != selected) {
+      return;
+    }
+
+    // Unsequenced cues may display but never advance an actor's replay guard.
     final rawSeq = data['seq'];
-    final rawTs = data['ts_ms'];
-    return _EmotionCue(
-      tag: rawTag,
-      kind: rawKind,
-      intensity: rawIntensity.toDouble().clamp(0.0, 1.0),
-      actorId: rawActor is String ? rawActor : '',
-      seq: rawSeq is int ? rawSeq : null,
-      tsMs: rawTs is int ? rawTs : null,
-    );
+    final seq = rawSeq is int ? rawSeq : null;
+    if (seq != null) {
+      final last = _cueSeqByActor[actor];
+      if (last != null && seq <= last) return;
+      _cueSeqByActor[actor] = seq;
+    }
+    final ts = data['ts_ms'];
+    final suffix = actor.isEmpty ? '' : ' · $actor';
+    setState(() {
+      _cue = (
+        label: '$channel cue: $tag$suffix',
+        intensity: intensity.toDouble().clamp(0.0, 1.0),
+        seq: seq,
+        tsMs: ts is int ? ts : null,
+      );
+    });
   }
 
   /// Thinking-filler pacing (T3-5b :62-C): the composer owns send/stop; this
@@ -2284,34 +2285,6 @@ class ChatScreenState extends State<ChatScreen> {
         ],
       ),
     );
-  }
-}
-
-class _EmotionCue {
-  const _EmotionCue({
-    required this.tag,
-    required this.kind,
-    required this.intensity,
-    required this.actorId,
-    this.seq,
-    this.tsMs,
-  });
-
-  final String tag;
-  final String kind;
-  final double intensity;
-  final String actorId;
-  final int? seq;
-  final int? tsMs;
-
-  String get label {
-    final className = switch (kind) {
-      'motion' => 'Motion',
-      'vfx' => 'VFX',
-      _ => 'Emotion',
-    };
-    final actor = actorId.isEmpty ? '' : ' · $actorId';
-    return '$className cue: $tag$actor';
   }
 }
 
