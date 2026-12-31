@@ -1128,10 +1128,10 @@ fn asides_respect_explicit_false_and_do_not_change_check_ins() {
         let initial = rt.accessibility_json();
         let was_on = stored.unwrap_or(true);
         checked(&initial, "setup-asides", was_on);
-        assert!(text_present(
-            node(&initial, "setup-asides-guide").unwrap(),
-            "does not play them while you wait"
-        ));
+        let guide = node(&initial, "setup-asides-guide").unwrap();
+        assert!(text_present(guide, "Setup does not authorize speech"));
+        assert!(text_present(guide, "approve"));
+        assert!(text_present(guide, "in Chat for one send"));
         press(&mut rt, "setup-asides");
         rt.frame(DT);
         let toggled = rt.accessibility_json();

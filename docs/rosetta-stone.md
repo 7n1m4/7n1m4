@@ -367,7 +367,9 @@ LLM output text → VoiceProfile (effects + UST transforms) → SpeechProvider.s
 
 Implementation guides: [speech runtime](../.agents/skills/airi-speech-runtime/SKILL.md) owns intents, host lifetime, cancellation and playback ordering; [conversational pacing](../.agents/skills/airi-conversational-pacing/SKILL.md) owns filler policy, preparation and answer handoff.
 
-### Thinking filler recovery — RETIRED (deleted web-death C3 `f40c2d277`); live pacing core: Flutter `features/speech/pacing_decisions.dart` + `features/speech/turn_pacing_controller.dart` (Rust pacing core retired)
+### Thinking filler recovery — historical web pipeline (retired in `f40c2d277`)
+
+Rune Chat offers one reviewed card phrase for the next Send. Follow `apps/anima/src/chat/pacing.rs` into `crates/anima-runtime/src/chat/pacing.rs` and `voice/filler.rs`. Flutter's `features/speech/pacing_decisions.dart` and `features/speech/turn_pacing_controller.dart` are comparison sources. The cache recovery notes below describe the retired web implementation.
 
 `libs/pacing/turn-pacing-coordinator.ts` keeps retry diagnostics (`cacheMissReason` / `cacheMissError`) separate from terminal `cutoffReason`; setting the latter on a recoverable miss prevents the playback bridge from admitting subsequent fillers. In `use-turn-pacing.ts`, coordinator cancellation callbacks stop bridge preparation/playback without recursively canceling the turn. `pacing-playback-bridge.ts` checks cancellation after cache lookup and decode, and persists fallback bytes only after successful decoding and duration validation. `maxFillerSynthesisBudgetMs` independently budgets uncached phrases, so saved `maxSynthesisBudgetMs` values only constrain dynamic asides. Keep the synthesis budget defaults and bounds aligned across `types/pacing.ts`, `types/card.schema.ts`, and the card editor.
 
@@ -395,7 +397,7 @@ Microphone → VadDetector → AudioBuffer → STTProvider inference → text �
 | **Whisper adapter** | RETIRED — `packages/stage-ui/src/libs/inference/adapters/whisper.ts` (web-death C3); live: `crates/anima-stt` |
 | **Audio Studio UST proposal** | [`proposal-higgs-audio-v3-tts-integration.md`](./proposal-higgs-audio-v3-tts-integration.md) (historical) |
 | **MOSS-TTS-Nano proposal** | [`proposal-moss-tts-nano-provider-unified-webgpu.md`](./proposal-moss-tts-nano-provider-unified-webgpu.md) (historical) |
-| **Conversational Pacing & Thinking Fillers proposal** | [`proposal-conversational-pacing-thinking-fillers.md`](./proposal-conversational-pacing-thinking-fillers.md) — dynamic audio thinking fillers, CoT cue interception, post-CoT text velocity (historical; live: Flutter `features/speech/pacing_decisions.dart` + `turn_pacing_controller.dart`; Rust pacing core retired) |
+| **Conversational Pacing & Thinking Fillers proposal** | [`proposal-conversational-pacing-thinking-fillers.md`](./proposal-conversational-pacing-thinking-fillers.md) — historical proposal for dynamic fillers and reasoning cues. For Rune's one-send choice see [conversational pacing](../.agents/skills/airi-conversational-pacing/SKILL.md). |
 | **GPT-SoVITS ONNX analysis** | [`analysis-gpt-sovits-onnx-webgpu-viability.md`](./analysis-gpt-sovits-onnx-webgpu-viability.md) — technical evaluation & ONNX WebGPU vetting checklist (historical) |
 | **Text-to-Motion design** | [`design-text-to-motion.md`](./design-text-to-motion.md) (supercedes `proposal-text-to-vrma-system.md`) |
 | **Audio pipelines (transcribe)** | RETIRED with the JS toolchain (waves 55–58); live transcription is `crates/anima-stt` + Flutter `speech/` |

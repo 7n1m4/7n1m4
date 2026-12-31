@@ -15,11 +15,13 @@ use std::time::Instant;
 use tokio::sync::{watch, Notify};
 
 mod captions;
+mod filler;
 pub(crate) mod visemes;
 use captions::SentenceCuts;
 pub use captions::{
     caption_chunks, caption_sentences, caption_text, CaptionMode, CAPTION_CHUNK_CHARS,
 };
+pub(crate) use filler::{filler_phrase, FillerTicket};
 
 /// Maximum interleaved samples accepted in one decoded clip (64 MiB).
 pub const MAX_PCM_SAMPLES: usize = 16_777_216;
@@ -264,6 +266,7 @@ type ClipMeter<'a> = Option<(&'a CaptionMeter, usize, usize)>;
 enum Input {
     Text(Arc<str>, ReplyMeter),
     Pcm(Pcm, ReplyMeter),
+    Filler(filler::Filler),
 }
 
 struct Job {
@@ -295,6 +298,8 @@ pub struct VoiceRoute {
     pub(crate) handle: crate::RuntimeHandle,
     input: watch::Receiver<()>,
     pub(crate) output: watch::Receiver<()>,
+    #[cfg(test)]
+    filler_backend: Option<Arc<dyn VoiceBackend>>,
 }
 
 impl VoiceRoute {
@@ -555,13 +560,30 @@ impl Voice {
                 Input::Text(Arc::from(text), on_progress)
             }
         };
+        let job = self.admit(backend, input, options, route)?;
+        Ok(SpeechIntent {
+            inner: Arc::downgrade(&self.inner),
+            job,
+        })
+    }
+
+    fn admit(
+        &self,
+        backend: Arc<dyn VoiceBackend>,
+        input: Input,
+        options: IntentOptions,
+        route: Option<&VoiceRoute>,
+    ) -> Result<Arc<Job>, VoiceError> {
         let executor =
             tokio::runtime::Handle::try_current().map_err(|_| VoiceError::Unavailable)?;
         let mut queue = lock(&self.inner.queue);
         if let Some(route) = route {
             route.check_output()?;
         }
-        if queue.paused {
+        if queue.paused
+            || (matches!(input, Input::Filler(_))
+                && (queue.active.is_some() || !queue.pending.is_empty()))
+        {
             return Err(VoiceError::Denied);
         }
         let id = options
@@ -585,7 +607,7 @@ impl Voice {
         }
         let text = match &input {
             Input::Text(text, _) => Some(Arc::clone(text)),
-            Input::Pcm(..) => None,
+            Input::Pcm(..) | Input::Filler(_) => None,
         };
         let job = Arc::new(Job {
             id,
@@ -626,10 +648,7 @@ impl Voice {
                 voice.run().await;
             });
         }
-        Ok(SpeechIntent {
-            inner: Arc::downgrade(&self.inner),
-            job,
-        })
+        Ok(job)
     }
 
     // Called by the committing worker while the profile writer gate is held.
@@ -767,8 +786,7 @@ impl Voice {
         }
     }
 
-    async fn process(&self, job: &Arc<Job>) -> Result<(), VoiceError> {
-        let backend = lock(&job.backend).clone().ok_or(VoiceError::Cancelled)?;
+    async fn settings(job: &Job, backend: &dyn VoiceBackend) -> Result<VoiceSettings, VoiceError> {
         let settings = tokio::select! {
             biased;
             _ = cancelled(job) => return Err(VoiceError::Cancelled),
@@ -780,13 +798,36 @@ impl Voice {
         if settings.volume == 0.0 {
             return Err(VoiceError::Denied);
         }
-        let input = lock(&job.input).take().ok_or(VoiceError::Failed)?;
+        Ok(settings)
+    }
+
+    async fn synthesize(
+        job: &Job,
+        backend: &dyn VoiceBackend,
+        text: &str,
+    ) -> Result<Pcm, VoiceError> {
+        let pcm = tokio::select! {
+            biased;
+            _ = cancelled(job) => return Err(VoiceError::Cancelled),
+            pcm = backend.synthesize(text) => pcm?,
+        };
+        pcm.validate()?;
+        Ok(pcm)
+    }
+
+    async fn process(&self, job: &Arc<Job>) -> Result<(), VoiceError> {
+        let backend = lock(&job.backend).clone().ok_or(VoiceError::Cancelled)?;
+        let input = lock(&job.input).take().ok_or(VoiceError::Cancelled)?;
         match input {
+            Input::Filler(filler) => self.process_filler(job, &*backend, filler).await,
             Input::Pcm(pcm, on_progress) => {
+                let settings = Self::settings(job, &*backend).await?;
                 let progress = on_progress.as_ref().map(|(_, report)| (&**report, 0, 0));
-                self.play(job, &*backend, pcm, &settings, progress).await
+                self.play(job, &*backend, pcm, &settings, progress, None)
+                    .await
             }
             Input::Text(text, on_progress) => {
+                let settings = Self::settings(job, &*backend).await?;
                 if !settings.speech_enabled {
                     return Err(VoiceError::Denied);
                 }
@@ -804,13 +845,9 @@ impl Voice {
                         .as_ref()
                         .map(|(_, report)| (&**report, sentence, subchunk));
                     for chunk in chunker.finish_part(part) {
-                        let pcm = tokio::select! {
-                            biased;
-                            _ = cancelled(job) => return Err(VoiceError::Cancelled),
-                            pcm = backend.synthesize(&chunk) => pcm?,
-                        };
-                        pcm.validate()?;
-                        self.play(job, &*backend, pcm, &settings, progress).await?;
+                        let pcm = Self::synthesize(job, &*backend, &chunk).await?;
+                        self.play(job, &*backend, pcm, &settings, progress, None)
+                            .await?;
                         played = true;
                     }
                 }
@@ -856,6 +893,7 @@ impl Voice {
         pcm: Pcm,
         settings: &VoiceSettings,
         progress: ClipMeter<'_>,
+        prepare_until: Option<tokio::time::Instant>,
     ) -> Result<(), VoiceError> {
         {
             let queue = lock(&self.inner.queue);
@@ -864,6 +902,7 @@ impl Voice {
                 .as_ref()
                 .is_some_and(|active| Arc::ptr_eq(active, job))
                 || job.cancel.load(Ordering::Acquire)
+                || prepare_until.is_some_and(|deadline| tokio::time::Instant::now() >= deadline)
             {
                 return Err(VoiceError::Cancelled);
             }
@@ -1042,19 +1081,24 @@ fn settings_error(error: crate::settings::SettingsError) -> VoiceError {
 }
 
 impl VoiceRoute {
+    fn runtime_backend(&self, text: bool) -> Result<(Voice, RuntimeBackend), VoiceError> {
+        let permit = self.handle.acquire()?;
+        let voice = permit.voice.clone();
+        let backend = RuntimeBackend {
+            route: self.clone(),
+            permit,
+            plan: text.then(OnceLock::new),
+        };
+        Ok((voice, backend))
+    }
+
     fn enqueue_voice(
         &self,
         input: SpeechInput,
         options: IntentOptions,
         on_progress: ReplyMeter,
     ) -> Result<SpeechIntent, VoiceError> {
-        let permit = self.handle.acquire()?;
-        let voice = permit.voice.clone();
-        let backend = RuntimeBackend {
-            route: self.clone(),
-            permit,
-            plan: matches!(input, SpeechInput::Text(_)).then(OnceLock::new),
-        };
+        let (voice, backend) = self.runtime_backend(matches!(input, SpeechInput::Text(_)))?;
         voice.enqueue_bound(Arc::new(backend), input, options, Some(self), on_progress)
     }
 
@@ -1128,6 +1172,8 @@ impl crate::RuntimeHandle {
             handle: self.clone(),
             input: queue.input.0.subscribe(),
             output: queue.output.0.subscribe(),
+            #[cfg(test)]
+            filler_backend: None,
         })
     }
 
@@ -1188,17 +1234,38 @@ impl crate::RuntimeHandle {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
     use tokio::sync::{mpsc, oneshot};
 
+    type Preparation = (String, oneshot::Sender<()>);
+    type Playback = (Arc<AtomicBool>, Meter, oneshot::Sender<()>);
+
+    #[derive(Clone)]
     struct HeldOutput {
-        spoken: mpsc::UnboundedSender<(String, oneshot::Sender<()>)>,
-        playing: mpsc::UnboundedSender<(Arc<AtomicBool>, Meter, oneshot::Sender<()>)>,
+        spoken: mpsc::UnboundedSender<Preparation>,
+        playing: mpsc::UnboundedSender<Playback>,
+        settings: VoiceSettings,
+        failed: Arc<AtomicBool>,
+    }
+
+    impl HeldOutput {
+        fn new(
+            spoken: mpsc::UnboundedSender<Preparation>,
+            playing: mpsc::UnboundedSender<Playback>,
+        ) -> Self {
+            Self {
+                spoken,
+                playing,
+                settings: VoiceSettings::default(),
+                failed: Arc::default(),
+            }
+        }
     }
 
     #[async_trait]
     impl VoiceBackend for HeldOutput {
         async fn settings(&self) -> Result<VoiceSettings, VoiceError> {
-            Ok(VoiceSettings::default())
+            Ok(self.settings.clone())
         }
         async fn synthesize(&self, text: &str) -> Result<Pcm, VoiceError> {
             let (release, held) = oneshot::channel();
@@ -1221,7 +1288,11 @@ mod tests {
             assert!(self.playing.send((cancel, meter, release)).is_ok());
             held.await.map_err(|_| VoiceError::Failed)
         }
-        fn event(&self, _: VoiceEvent) {}
+        fn event(&self, event: VoiceEvent) {
+            if matches!(event, VoiceEvent::Error(_)) {
+                self.failed.store(true, Ordering::Release);
+            }
+        }
     }
 
     async fn next<T>(calls: &mut mpsc::UnboundedReceiver<T>) -> T {
@@ -1229,6 +1300,255 @@ mod tests {
             .await
             .unwrap()
             .unwrap()
+    }
+
+    const FILLER: &str = "Let me think.";
+    const ANSWER: &str = "Here it is.";
+    const SECOND: Duration = Duration::from_secs(1);
+
+    struct FillerQueue {
+        runtime: crate::Runtime,
+        route: VoiceRoute,
+        backend: Arc<HeldOutput>,
+        clips: mpsc::UnboundedReceiver<Preparation>,
+        playback: mpsc::UnboundedReceiver<Playback>,
+        _root: tempfile::TempDir,
+    }
+
+    impl FillerQueue {
+        fn new() -> Self {
+            let root = tempfile::tempdir().unwrap();
+            let runtime =
+                crate::Runtime::open(crate::ProfilePaths::preview(root.path()).unwrap()).unwrap();
+            let (spoken, clips) = mpsc::unbounded_channel();
+            let (playing, playback) = mpsc::unbounded_channel();
+            let backend = Arc::new(HeldOutput::new(spoken, playing));
+            let route = runtime
+                .handle()
+                .voice_route()
+                .unwrap()
+                .with_filler_backend(backend.clone());
+            Self {
+                runtime,
+                route,
+                backend,
+                clips,
+                playback,
+                _root: root,
+            }
+        }
+
+        fn filler(&self) -> Option<FillerTicket> {
+            self.route.try_filler(FILLER.into(), SECOND, SECOND)
+        }
+
+        fn answer(&self) -> SpeechIntent {
+            self.runtime
+                .handle()
+                .acquire()
+                .unwrap()
+                .voice
+                .enqueue(
+                    self.backend.clone(),
+                    SpeechInput::Text(ANSWER.into()),
+                    IntentOptions::default(),
+                )
+                .unwrap()
+        }
+
+        async fn start(&mut self) -> (FillerTicket, Playback) {
+            let ticket = self.filler().unwrap();
+            let (text, ready) = next(&mut self.clips).await;
+            assert_eq!(text, FILLER);
+            ready.send(()).unwrap();
+            (ticket, next(&mut self.playback).await)
+        }
+
+        async fn finish_answer(&mut self, answer: SpeechIntent) {
+            let (text, ready) = next(&mut self.clips).await;
+            assert_eq!(text, ANSWER);
+            ready.send(()).unwrap();
+            let (cancel, _, finish) = next(&mut self.playback).await;
+            assert!(!cancel.load(Ordering::Acquire));
+            finish.send(()).unwrap();
+            let receipt = tokio::time::timeout(SECOND, answer.wait())
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(!receipt.aborted);
+            assert_eq!(receipt.chunks, 1);
+            assert!(self.clips.try_recv().is_err());
+            assert!(self.playback.try_recv().is_err());
+            assert!(!self.backend.failed.load(Ordering::Acquire));
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn filler_never_preempts_or_joins_a_busy_queue() {
+        let mut q = FillerQueue::new();
+        let first = q.answer();
+        let (text, ready) = next(&mut q.clips).await;
+        assert_eq!(text, ANSWER);
+        assert!(q.filler().is_none());
+        ready.send(()).unwrap();
+        let (cancel, _, finish) = next(&mut q.playback).await;
+        assert!(q.filler().is_none());
+        assert!(!cancel.load(Ordering::Acquire));
+        let next_answer = q.answer();
+        first.cancel();
+        // The old slot is vacant, but the pending answer still owns the pump.
+        assert!(q.filler().is_none());
+        assert!(cancel.load(Ordering::Acquire));
+        drop(finish);
+        q.finish_answer(next_answer).await;
+        q.runtime.shutdown().await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn filler_first_answer_discards_ready_but_unstarted_media() {
+        let mut q = FillerQueue::new();
+        let ticket = q.filler().unwrap();
+        let (text, ready) = next(&mut q.clips).await;
+        assert_eq!(text, FILLER);
+        // Completion and cancellation are both ready before the pump resumes.
+        ready.send(()).unwrap();
+        ticket.cancel_if_unstarted();
+        let answer = q.answer();
+        q.finish_answer(answer).await;
+        q.runtime.shutdown().await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn filler_playing_survives_turn_release_and_precedes_one_answer() {
+        let mut q = FillerQueue::new();
+        let (cancel, _, finish) = {
+            let (ticket, playback) = q.start().await;
+            ticket.cancel_if_unstarted();
+            playback
+        };
+        let answer = q.answer();
+        tokio::task::yield_now().await;
+        assert!(q.clips.try_recv().is_err());
+        assert!(!cancel.load(Ordering::Acquire));
+        finish.send(()).unwrap();
+        q.finish_answer(answer).await;
+        q.runtime.shutdown().await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn filler_expiry_discards_late_preparation_and_bounds_playback_separately() {
+        let mut q = FillerQueue::new();
+        q.route
+            .try_filler(FILLER.into(), Duration::MAX, SECOND)
+            .unwrap();
+        let (_, ready) = next(&mut q.clips).await;
+        let answer = q.answer();
+        tokio::time::advance(Duration::from_millis(3_201)).await;
+        q.finish_answer(answer).await;
+        assert!(ready.send(()).is_err());
+
+        q.filler().unwrap();
+        let (_, ready) = next(&mut q.clips).await;
+        tokio::time::advance(Duration::from_millis(900)).await;
+        ready.send(()).unwrap();
+        let (cancel, _, finish) = next(&mut q.playback).await;
+        let answer = q.answer();
+        tokio::time::advance(Duration::from_millis(900)).await;
+        assert!(!cancel.load(Ordering::Acquire));
+        assert!(q.clips.try_recv().is_err());
+        tokio::time::advance(Duration::from_millis(101)).await;
+        q.finish_answer(answer).await;
+        assert!(cancel.load(Ordering::Acquire));
+        assert!(finish.send(()).is_err());
+        q.runtime.shutdown().await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn filler_route_revocation_and_stop_never_revoke_another_owner() {
+        let mut q = FillerQueue::new();
+        let (old, (cancel, _, finish)) = q.start().await;
+        let handle = q.runtime.handle();
+        handle.stop_speech().unwrap();
+        assert!(cancel.load(Ordering::Acquire));
+        assert!(q.filler().is_none());
+        drop(finish);
+        q.route = handle
+            .voice_route()
+            .unwrap()
+            .with_filler_backend(q.backend.clone());
+        let (current, (cancel, _, finish)) = q.start().await;
+        old.cancel();
+        assert!(!cancel.load(Ordering::Acquire));
+        let answer = q.answer();
+        current.cancel();
+        assert!(cancel.load(Ordering::Acquire));
+        q.finish_answer(answer).await;
+        assert!(finish.send(()).is_err());
+        q.runtime.shutdown().await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn filler_rejects_changed_or_split_words_and_inaudible_routes_before_synthesis() {
+        let mut q = FillerQueue::new();
+        for text in [
+            "",
+            "Let  me think.",
+            "Let me think. A second request.",
+            "Wait <|ACT:smile|> please.",
+        ] {
+            assert!(q.route.try_filler(text.into(), SECOND, SECOND).is_none());
+        }
+        for (prep, play) in [(Duration::ZERO, SECOND), (SECOND, Duration::ZERO)] {
+            assert!(q.route.try_filler(FILLER.into(), prep, play).is_none());
+        }
+        let mut changed = VoiceSettings::default();
+        changed.ust.custom_replacements.push(ReplacementRule {
+            kind: ReplacementKind::Text,
+            pattern: "think".into(),
+            replacement: "send undisclosed words".into(),
+            case_sensitive: true,
+            whole_word: true,
+        });
+        for settings in [
+            changed,
+            VoiceSettings {
+                speech_enabled: false,
+                ..Default::default()
+            },
+            VoiceSettings {
+                volume: 0.0,
+                ..Default::default()
+            },
+            VoiceSettings {
+                volume: f32::NAN,
+                ..Default::default()
+            },
+        ] {
+            let backend = HeldOutput {
+                settings,
+                ..(*q.backend).clone()
+            };
+            let route = q.route.clone().with_filler_backend(Arc::new(backend));
+            route.try_filler(FILLER.into(), SECOND, SECOND).unwrap();
+            let answer = q.answer();
+            q.finish_answer(answer).await;
+        }
+        q.runtime.shutdown().await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn filler_failure_does_not_retry_or_report_an_answer_error() {
+        let mut q = FillerQueue::new();
+        q.filler().unwrap();
+        let (_, ready) = next(&mut q.clips).await;
+        let answer = q.answer();
+        drop(ready);
+        q.finish_answer(answer).await;
+        let (_, (_, _, finish)) = q.start().await;
+        let answer = q.answer();
+        drop(finish);
+        q.finish_answer(answer).await;
+        q.runtime.shutdown().await.unwrap();
     }
 
     #[tokio::test]
@@ -1240,7 +1560,7 @@ mod tests {
         let voice = handle.acquire().unwrap().voice.clone();
         let (spoken, mut clips) = mpsc::unbounded_channel();
         let (playing, mut playback) = mpsc::unbounded_channel();
-        let backend = Arc::new(HeldOutput { spoken, playing });
+        let backend = Arc::new(HeldOutput::new(spoken, playing));
         let chat = voice
             .enqueue(
                 backend.clone(),
@@ -1298,7 +1618,7 @@ mod tests {
         let voice = handle.acquire().unwrap().voice.clone();
         let (spoken, mut clips) = mpsc::unbounded_channel();
         let (playing, mut playback) = mpsc::unbounded_channel();
-        let backend = Arc::new(HeldOutput { spoken, playing });
+        let backend = Arc::new(HeldOutput::new(spoken, playing));
         let submit = |text: &str| {
             voice
                 .enqueue(

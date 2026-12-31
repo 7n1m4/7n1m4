@@ -501,8 +501,3 @@ fn parse_pacing_config_ignores_non_list_fillers_as_an_error() {
         assert!(read_pacing(bad.clone()).is_err(), "must reject {bad}");
     }
 }
-
-// `w262_pacing_decisions_tdd_test.dart` and
-// `turn_pacing_controller_test.dart` — the TTFT-derived TurnPacing engine and
-// TurnPacingController were removed from the product (every legacy case
-// maps to the explicit pacingPreset choice that replaced them).

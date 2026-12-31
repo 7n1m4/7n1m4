@@ -386,6 +386,7 @@ pub struct State {
     task_epoch: u64,
     first_run: FirstRun,
     hidden: bool,
+    primary_focused: bool,
     primary_width: std::cell::Cell<f32>,
     reduce_motion: bool,
     system_reduced_motion: std::cell::Cell<bool>,
@@ -411,6 +412,7 @@ pub struct State {
 
 impl Drop for State {
     fn drop(&mut self) {
+        chat::invalidate_filler(self);
         if let Some(task) = self.relay.take() {
             task.abort();
         }
@@ -478,6 +480,7 @@ impl State {
             task_epoch: 0,
             first_run: FirstRun::Inactive,
             hidden: false,
+            primary_focused: false,
             primary_width: std::cell::Cell::new(0.),
             reduce_motion: true,
             system_reduced_motion: std::cell::Cell::new(false),
@@ -792,6 +795,9 @@ impl State {
     }
 
     pub(crate) fn cancel_pending_speech(&mut self) {
+        // Unlike retire_speech (also used to admit a new reply), this is
+        // an interruption, including before a first Send knows its session.
+        chat::invalidate_filler(self);
         self.retire_speech();
         // Even an intact Turn(0) + TurnFinished pair can have queued while
         // hidden, or before A → B → A. Retire effects, not the chat snapshot.
@@ -812,7 +818,7 @@ impl State {
         }
     }
 
-    fn owns_reply(&self, message: &str) -> bool {
+    fn owns_reply_actor(&self) -> bool {
         self.interactive()
             && !self.window_hidden()
             && matches!(self.screen, Screen::Stage | Screen::Chat)
@@ -821,6 +827,27 @@ impl State {
             && !self.card_id.is_empty()
             && !self.card_name.trim().is_empty()
             && self.chat_card_id == self.card_id
+    }
+
+    /// Only the primary conversation can offer or retain a one-Send grant.
+    /// The detached window shares this State and also runs chat::poll. A Send
+    /// in progress is still foreground, even before its session ID is known.
+    pub(crate) fn filler_foreground(&self) -> bool {
+        self.primary_focused
+            && !self.screen_profile_failed()
+            && (self.mobile || self.screen == Screen::Chat)
+            && !self.selecting_chat
+            && !self.more
+            && !adaptive::obscured(self)
+            && self.detached.is_none()
+            && self.changing.is_none()
+            && self.retiring.is_none()
+            && self.owns_reply_actor()
+            && self.app.is_minimized() != Some(true)
+    }
+
+    fn owns_reply(&self, message: &str) -> bool {
+        self.owns_reply_actor()
             && self
                 .runtime_handle()
                 .is_some_and(|h| h.is_current_turn(&self.session_id, message, &self.card_id))
@@ -1077,6 +1104,12 @@ impl State {
                     meter = Some(MouthPose::default());
                 }
                 AppEvent::Core(CoreEvent::SettingsChanged { key }) => {
+                    if matches!(
+                        key.as_str(),
+                        CardsSettings::KEY | StageModelSettings::KEY | AudioDeviceSettings::KEY
+                    ) {
+                        chat::invalidate_filler(self);
+                    }
                     setup_changed |= key == OnboardingSettings::KEY;
                     requested.profile |= setup_changed || key == CardsSettings::KEY;
                     requested.general |= key == GeneralSettings::KEY;
@@ -1234,6 +1267,9 @@ impl State {
         // editable memory owner before waiting for the shell snapshot.
         if memory_changed && self.screen == Screen::Memory {
             memory::refresh(self);
+        }
+        if cards_changed || providers || speech {
+            chat::invalidate_filler(self);
         }
         if chat_settings || resync {
             chat::invalidate_settings(self);
@@ -1455,6 +1491,7 @@ impl State {
 
     fn profile_failed(&mut self, refresh_stage: bool) {
         onboarding::interrupt_screen(self);
+        chat::invalidate_filler(self);
         self.screen_profile = ScreenProfile::Failed;
         if self.first_run == FirstRun::Refreshing {
             self.first_run = FirstRun::RetryRead;
@@ -1676,6 +1713,7 @@ impl State {
     }
 
     pub(crate) fn begin_library_activation(&mut self) {
+        chat::invalidate_filler(self);
         self.activation = self.activation.wrapping_add(1);
         self.selecting_chat = false;
         self.session_activation.failure = None;
@@ -1750,6 +1788,7 @@ impl State {
             self.open_session(id);
             return;
         }
+        chat::invalidate_filler(self);
         self.activation = self.activation.wrapping_add(1);
         let generation = self.activation;
         self.selecting_chat = true;
@@ -1793,6 +1832,7 @@ impl State {
     }
 
     fn show(&mut self, target: Screen) {
+        chat::invalidate_filler(self);
         if self.screen != target {
             self.leave();
         }
@@ -1994,6 +2034,7 @@ impl State {
         {
             return false;
         }
+        chat::invalidate_filler(self);
         self.detached = Some(self.new_chat_window(&self.window));
         true
     }
@@ -2046,6 +2087,7 @@ impl State {
         if target.mode == ChatWindowMode::Fullscreen && !target.fullscreen_enabled {
             target.mode = ChatWindowMode::Floating;
         }
+        chat::invalidate_filler(self);
         self.changing = Some(WindowChange {
             target,
             deadline: Instant::now() + Duration::from_secs(10),
@@ -2846,6 +2888,15 @@ fn status(s: &State) -> El {
     }
 }
 
+// Native focus is synchronous even when hidden. A view-level focus listener
+// would wait for a frame while the runtime's synthesis alarm keeps running.
+pub(crate) fn focus(s: &mut State, focused: bool, _: &mut rune::Tx) {
+    s.primary_focused = focused;
+    if !focused {
+        chat::invalidate_filler(s);
+    }
+}
+
 pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
     s.window_motion(cx, false);
     if s.phase != Phase::Ready
@@ -2982,6 +3033,287 @@ mod tests {
             }
             assert!(Instant::now() < deadline, "{}", ui.accessibility_json());
             std::thread::yield_now();
+        }
+    }
+
+    mod filler {
+        use super::*;
+        use anima_llm::{ChatChunk, ChatProvider, ChatRequest, ChatStream, LlmError, ModelInfo};
+        use anima_runtime::providers::ProviderEdit;
+        use std::io::{BufRead, BufReader, Read, Write};
+        use std::net::{Ipv4Addr, TcpListener, TcpStream};
+        use tokio::sync::Notify;
+
+        struct Answer(Notify);
+
+        #[async_trait::async_trait]
+        impl ChatProvider for Answer {
+            fn id(&self) -> &str {
+                "openai-compatible"
+            }
+
+            async fn models(&self) -> Result<Vec<ModelInfo>, LlmError> {
+                Ok(Vec::new())
+            }
+
+            async fn stream(&self, _: ChatRequest) -> Result<ChatStream, LlmError> {
+                self.0.notified().await;
+                Ok(Box::pin(futures_util::stream::iter([
+                    Ok(ChatChunk::text("The answer.")),
+                    Ok(ChatChunk::finish("stop")),
+                ])))
+            }
+        }
+
+        struct Conversation {
+            ui: rune::Runtime<State>,
+            answer: Arc<Answer>,
+            speech: TcpListener,
+            _workers: tokio::runtime::Runtime,
+            _root: tempfile::TempDir,
+        }
+
+        fn conversation() -> Conversation {
+            let root = tempfile::tempdir().unwrap();
+            let paths = ProfilePaths::preview(root.path()).unwrap();
+            let answer = Arc::new(Answer(Notify::new()));
+            let provider: Arc<dyn ChatProvider> = answer.clone();
+            let speech = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+            speech.set_nonblocking(true).unwrap();
+            let endpoint = format!("http://{}/v1/", speech.local_addr().unwrap());
+            let workers = tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(1)
+                .enable_all()
+                .build()
+                .unwrap();
+            let profile = workers.block_on(async {
+                let profile = Runtime::open_with_providers(
+                    paths,
+                    [(provider.id().to_owned(), provider)].into(),
+                )
+                .unwrap();
+                let h = profile.handle();
+                h.skip_onboarding().await.unwrap();
+                let document = serde_json::json!({
+                    "name": "Mira",
+                    "extensions": {"airi": {"acting": {"pacing": {
+                        "enabled": true, "armMaxMs": 900,
+                        "fillers": [{"enabled": true, "category": "generic", "text": "Let me think."}]
+                    }}}}
+                });
+                let card = h.create_card("Mira", document.to_string()).await.unwrap();
+                h.update::<CardsSettings>(move |c| c.active_card_id = card.id)
+                    .await
+                    .unwrap();
+                h.select_provider("openai-compatible", "controlled")
+                    .await
+                    .unwrap();
+                let family = "openai-compatible-audio-speech";
+                h.save_provider(ProviderEdit {
+                    id: family.into(),
+                    enabled: true,
+                    model: "fixture-model".into(),
+                    base_url: Some(endpoint),
+                    api_key: Some("fixture-key".into()),
+                    ..Default::default()
+                })
+                .await
+                .unwrap();
+                h.update::<SpeechSettings>(move |s| {
+                    s.active_provider = family.into();
+                    s.active_model = "fixture-model".into();
+                    s.voice = "fixture-voice".into();
+                    s.enabled = true;
+                    s.output_volume = 1.;
+                })
+                .await
+                .unwrap();
+                profile
+            });
+            let size = (1100., 860.);
+            let mut ui = crate::test_app_with_runtime("legacy", size, profile)
+                .headless_runtime_with_on_ready(size, rune::Env::default());
+            ui.window_focus(true);
+            review(&mut ui, false);
+            Conversation {
+                ui,
+                answer,
+                speech,
+                _workers: workers,
+                _root: root,
+            }
+        }
+
+        fn review(ui: &mut rune::Runtime<State>, armed: bool) {
+            use rune::rune_json::Value;
+
+            fn checked(node: &Value) -> Option<bool> {
+                if node.get("key").and_then(Value::as_str) == Some("chat-filler") {
+                    return Some(node.get("states").and_then(Value::as_array).is_some_and(
+                        |states| states.iter().any(|s| s.as_str() == Some("checked")),
+                    ));
+                }
+                node.get("children")?.as_array()?.iter().find_map(checked)
+            }
+
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                ui.frame(1. / 60.);
+                let tree = ui.accessibility_json();
+                if let Some(actual) = checked(&tree) {
+                    assert_eq!(actual, armed);
+                    return;
+                }
+                assert!(Instant::now() < deadline, "{tree}");
+                std::thread::yield_now();
+            }
+        }
+
+        // Keep synthesis pending: we observe actual requests without returning
+        // any device-playable audio, and can distinguish revocation from timeout.
+        fn request(ui: &mut rune::Runtime<State>, server: &TcpListener, text: &str) -> TcpStream {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let socket = loop {
+                match server.accept() {
+                    Ok((socket, _)) => break socket,
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        assert!(Instant::now() < deadline, "missing speech for {text}");
+                        ui.frame(1. / 60.);
+                        std::thread::yield_now();
+                    }
+                    Err(e) => panic!("{e}"),
+                }
+            };
+            socket.set_nonblocking(false).unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            let mut reader = BufReader::new(socket);
+            let mut headers = String::new();
+            while !headers.ends_with("\r\n\r\n") {
+                assert_ne!(reader.read_line(&mut headers).unwrap(), 0);
+            }
+            assert!(headers.starts_with("POST /v1/audio/speech "));
+            let size = headers
+                .to_ascii_lowercase()
+                .lines()
+                .find_map(|line| line.strip_prefix("content-length: "))
+                .unwrap()
+                .parse::<usize>()
+                .unwrap();
+            let mut body = vec![0; size];
+            reader.read_exact(&mut body).unwrap();
+            let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(json["input"], text);
+            reader.into_inner()
+        }
+
+        #[test]
+        fn filler_from_first_send_is_revoked_on_blur_without_losing_or_replaying_the_answer() {
+            let mut app = conversation();
+            let ui = &mut app.ui;
+            assert!(ui.state.session_id.is_empty());
+            ui.click("composer");
+            ui.key(KeyEvent::from(Key::Text("A question".into())));
+            ui.frame(0.);
+            ui.click("chat-filler");
+            review(ui, true);
+            ui.click("send");
+            until(ui, |s| {
+                !s.session_id.is_empty() && s.chat.caption_turn().is_some()
+            });
+            let mut pending = request(ui, &app.speech, "Let me think.");
+            ui.window_focus(false);
+            // A minimized window may never render the next frame.
+            match pending.read(&mut [0]) {
+                Ok(0) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => {}
+                other => panic!("blur did not revoke pending synthesis: {other:?}"),
+            }
+            ui.window_focus(true);
+            ui.frame(0.);
+            app.answer.0.notify_one();
+            let mut answer = request(ui, &app.speech, "The answer.");
+            answer
+                .write_all(
+                    b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                )
+                .unwrap();
+            until(ui, |s| s.speech.is_none());
+            let turn = ui.state.chat.caption_turn().unwrap().clone();
+            assert_eq!(turn.outcome, Some(TurnOutcome::Complete));
+            ui.update(|s, _| {
+                s.apply_events(vec![
+                    AppEvent::Turn {
+                        session_id: turn.session_id.clone(),
+                        message_id: turn.message_id.clone(),
+                        revision: 0,
+                    },
+                    AppEvent::TurnFinished {
+                        session_id: turn.session_id.clone(),
+                        message_id: turn.message_id.clone(),
+                        outcome: TurnOutcome::Complete,
+                    },
+                ]);
+            });
+            until(ui, |s| {
+                !s.refresh_busy && s.chat.automatic_speech().is_some()
+            });
+            review(ui, false);
+            assert!(ui.state.speech.is_none());
+            assert_eq!(
+                app.speech.accept().unwrap_err().kind(),
+                std::io::ErrorKind::WouldBlock
+            );
+            let h = ui.state.runtime_handle().unwrap();
+            let history = ui
+                .state
+                .executor
+                .block_on(h.history(&turn.session_id))
+                .unwrap();
+            assert_eq!(
+                history
+                    .iter()
+                    .map(|row| row.content.as_str())
+                    .collect::<Vec<_>>(),
+                ["A question", "The answer."]
+            );
+        }
+
+        #[test]
+        fn filler_grant_does_not_follow_a_returned_or_detached_composer() {
+            let mut app = conversation();
+            let ui = &mut app.ui;
+            ui.click("chat-filler");
+            review(ui, true);
+            ui.update(|s, _| {
+                s.navigate(Screen::Stage);
+                s.navigate(Screen::Chat);
+            });
+            review(ui, false);
+            ui.click("chat-filler");
+            review(ui, true);
+            ui.set_live_visible(false);
+            ui.window_focus(false);
+            ui.set_live_visible(true);
+            ui.frame(0.);
+            assert!(!ui.state.filler_foreground());
+            assert!(ui.find("chat-filler").is_none());
+            ui.window_focus(true);
+            review(ui, false);
+            ui.click("chat-filler");
+            review(ui, true);
+            ui.update(|s, _| s.apply_events(vec![AppEvent::CoreResyncRequired]));
+            review(ui, false);
+            ui.click("chat-filler");
+            review(ui, true);
+            ui.update(|s, _| assert!(s.open_detached()));
+            ui.frame(0.);
+            assert!(ui.shared_window_keys().contains(&"conversation"));
+            assert!(!ui.state.filler_foreground());
+            assert!(ui.request_close_window("conversation"));
+            ui.update(|s, _| s.navigate(Screen::Chat));
+            review(ui, false);
         }
     }
 

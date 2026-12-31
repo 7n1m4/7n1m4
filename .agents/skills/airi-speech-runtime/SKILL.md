@@ -23,12 +23,15 @@ for shared changes. Do not create another sink, daemon player or local media rel
 
 ## Identify the path first
 
-- `AppEvent::TurnFinished` is the host's automatic trigger. Check session,
+- `AppEvent::TurnFinished` triggers completed-reply speech. Check session,
   message identity, completed outcome, visibility and `SpeechSettings.enabled`
   before `VoiceRoute::speak_captioned`. Never enqueue cancelled, failed, superseded or
   foreign replies. This is completed-turn speech; the existence of `TtsChunker`
-  does not mean chat deltas are played as they arrive. [Pacing](../airi-conversational-pacing/SKILL.md)
-  preferences are not a turn timer.
+  does not mean chat deltas are played as they arrive.
+- For a [reviewed phrase while waiting](../airi-conversational-pacing/SKILL.md),
+  trace `VoiceRoute::try_filler` on this same queue. The first usable answer
+  revokes unstarted work; a playing phrase has a bounded finish. Only the host
+  submits the completed reply.
 - `speak_intent` accepts `IntentOptions` and returns a `SpeechIntent`. Keep the
   ticket alive until `wait` completes. Drop cancels that exact job, not a later
   job reusing its ID. `speak` waits and translates aborted playback to cancellation.

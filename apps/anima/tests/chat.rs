@@ -5,7 +5,9 @@
 mod capture;
 
 use anima_app::{Screen, State, test_app_with_runtime};
-use anima_core::settings::{CardsSettings, ChatSendMode, ChatSettings, ChatSuggestMode};
+use anima_core::settings::{
+    CardsSettings, ChatSendMode, ChatSettings, ChatSuggestMode, SpeechSettings,
+};
 use anima_llm::{ChatChunk, ChatProvider, ChatRequest, ChatStream, LlmError, ModelInfo};
 use anima_runtime::{ProfilePaths, Runtime as Companion, cards::CardFlag};
 use anima_store::CardMetadata;
@@ -286,6 +288,330 @@ fn text_in(tree: &Value, value: &str) -> bool {
             .get("children")
             .and_then(Value::as_array)
             .is_some_and(|children| children.iter().any(|child| text_in(child, value)))
+}
+
+fn waiting_card(phrase: &str) -> String {
+    serde_json::json!({
+        "name": "Mira",
+        "extensions": {"airi": {"acting": {"pacing": {
+            "enabled": true,
+            "fillers": [{"text": phrase, "category": "generic", "enabled": true}]
+        }}}}
+    })
+    .to_string()
+}
+
+fn filler_choice(tree: &Value, phrase: &str, armed: bool) -> bool {
+    node(tree, "chat-filler")
+        .and_then(|choice| choice.get("role"))
+        .and_then(Value::as_str)
+        == Some("switch")
+        && has_state(tree, "chat-filler", "checked") == armed
+        && text_in(tree, phrase)
+        && text_in(tree, "Next Send only")
+        && text_in(
+            tree,
+            "Your saved speech provider may charge for one extra synthesis.",
+        )
+}
+
+fn offer_filler(
+    rt: &mut Runtime<State>,
+    executor: &tokio::runtime::Runtime,
+    handle: &anima_runtime::RuntimeHandle,
+) -> String {
+    let card = executor.block_on(async {
+        let id = handle
+            .cards()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|c| c.name == "Mira")
+            .unwrap()
+            .id;
+        let active = id.clone();
+        handle
+            .update::<CardsSettings>(move |cards| cards.active_card_id = active)
+            .await
+            .unwrap();
+        handle
+            .update::<SpeechSettings>(|speech| {
+                speech.active_provider = "kokoro-local".into();
+                speech.enabled = true;
+                speech.output_volume = 1.;
+            })
+            .await
+            .unwrap();
+        handle
+            .update_card(&id, None, waiting_card("Let me think."))
+            .await
+            .unwrap();
+        id
+    });
+    rt.window_focus(true);
+    rt.frame(0.);
+    wait_for(rt, |tree| filler_choice(tree, "Let me think.", false));
+    card
+}
+
+#[test]
+fn chat_filler_keyboard_enter_twice_revokes_without_sending() {
+    let (provider, _) = ControlledProvider::new(0);
+    let (_dir, executor, mut rt, handle, session, _) =
+        fixture_with_provider(ChatSendMode::Enter, Some(provider.clone()));
+    offer_filler(&mut rt, &executor, &handle);
+    rt.click("composer");
+    type_text(&mut rt, "Don't send this");
+    rt.key(KeyEvent {
+        key: Key::Tab,
+        mods: Mods {
+            shift: true,
+            ..Default::default()
+        },
+    });
+    rt.frame(DT);
+    assert_eq!(rt.presented_focus_key(), Some("chat-filler"));
+    for armed in [true, false] {
+        rt.key(Key::Enter.into());
+        rt.frame(DT);
+        assert_eq!(rt.presented_focus_key(), Some("chat-filler"));
+        assert!(filler_choice(
+            &rt.accessibility_json(),
+            "Let me think.",
+            armed
+        ));
+        assert_eq!(editor(&rt), "Don't send this");
+    }
+    assert!(provider.requests.lock().unwrap().is_empty());
+    assert!(
+        executor
+            .block_on(handle.history(&session))
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn chat_filler_held_send_cannot_follow_a_replaced_authorization() {
+    let (provider, _) = ControlledProvider::new(0);
+    let (_dir, executor, mut rt, handle, session, _) =
+        fixture_with_provider(ChatSendMode::Enter, Some(provider));
+    let card = offer_filler(&mut rt, &executor, &handle);
+    rt.click("composer");
+    type_text(&mut rt, "Still a draft");
+    rt.click("chat-filler");
+    wait_for(&mut rt, |tree| filler_choice(tree, "Let me think.", true));
+    rt.settle_all();
+    rt.frame(0.);
+    let (x, y) = rt.find("send").unwrap();
+    rt.pointer_down(x, y);
+    rt.frame(DT);
+    assert!(rt.pressing());
+    executor
+        .block_on(handle.update_card(&card, None, waiting_card("One moment.")))
+        .unwrap();
+    wait_for(&mut rt, |tree| filler_choice(tree, "One moment.", false));
+    rt.settle_all();
+    rt.frame(0.);
+    assert_eq!(rt.find("send"), Some((x, y)));
+    rt.pointer_up(x, y);
+    rt.frame(DT);
+    assert!(node(&rt.accessibility_json(), "send").is_some());
+    assert_eq!(editor(&rt), "Still a draft");
+    assert!(
+        executor
+            .block_on(handle.history(&session))
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn chat_filler_held_review_cannot_grant_replacement_or_follow_focus_and_mute() {
+    let (provider, _) = ControlledProvider::new(0);
+    let (_dir, executor, mut rt, handle, session, other) =
+        fixture_with_provider(ChatSendMode::Enter, Some(provider));
+    let card = offer_filler(&mut rt, &executor, &handle);
+    rt.click("composer");
+    type_text(&mut rt, "Keep my draft");
+    reveal_phone_action(&mut rt, "chat-filler");
+    let (x, y) = rt.find("chat-filler").unwrap();
+    rt.pointer_down(x, y);
+    rt.frame(DT);
+    assert!(rt.pressing());
+    executor
+        .block_on(handle.update_card(&card, None, waiting_card("One moment.")))
+        .unwrap();
+    wait_for(&mut rt, |tree| filler_choice(tree, "One moment.", false));
+    rt.settle_all();
+    rt.frame(0.);
+    assert_eq!(rt.find("chat-filler"), Some((x, y)));
+    rt.pointer_up(x, y);
+    rt.frame(DT);
+    assert!(filler_choice(
+        &rt.accessibility_json(),
+        "One moment.",
+        false
+    ));
+    rt.click("chat-filler");
+    wait_for(&mut rt, |tree| filler_choice(tree, "One moment.", true));
+    rt.window_focus(false);
+    rt.window_focus(true);
+    wait_for(&mut rt, |tree| filler_choice(tree, "One moment.", false));
+    rt.click("chat-filler");
+    wait_for(&mut rt, |tree| filler_choice(tree, "One moment.", true));
+    rt.update(|s, _| {
+        s.open_session(other.clone());
+        s.open_session(session.clone());
+    });
+    wait_for(&mut rt, |tree| {
+        filler_choice(tree, "One moment.", false)
+            && field_value(tree, "composer") == "Keep my draft"
+    });
+    rt.click("chat-filler");
+    wait_for(&mut rt, |tree| filler_choice(tree, "One moment.", true));
+    rt.click("chat-mute");
+    wait_for(&mut rt, |tree| {
+        node(tree, "chat-filler").is_none()
+            && node(tree, "chat-mute").is_some_and(|mute| text_in(mute, "Unmute"))
+            && !is_disabled(tree, "chat-mute")
+    });
+    rt.click("chat-mute");
+    wait_for(&mut rt, |tree| filler_choice(tree, "One moment.", false));
+    assert_eq!(editor(&rt), "Keep my draft");
+    assert!(
+        executor
+            .block_on(handle.history(&session))
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn chat_filler_next_send_is_explicit_once_and_retry_preserves_the_new_draft() {
+    let (provider, inputs) = ControlledProvider::new(3);
+    let (_dir, executor, mut rt, handle, session, _) =
+        fixture_with_provider(ChatSendMode::Enter, Some(provider.clone()));
+    offer_filler(&mut rt, &executor, &handle);
+    for (index, draft) in ["Without a phrase", "With a phrase"]
+        .into_iter()
+        .enumerate()
+    {
+        rt.click("composer");
+        type_text(&mut rt, draft);
+        assert!(filler_choice(
+            &rt.accessibility_json(),
+            "Let me think.",
+            false
+        ));
+        if index == 1 {
+            rt.click("chat-filler");
+            wait_for(&mut rt, |tree| filler_choice(tree, "Let me think.", true));
+            rt.settle_all();
+            rt.frame(0.);
+            capture::save(&mut rt, "ANIMA_CH_CAPTURE_DIR", "chat-body", "ch1-desktop");
+        }
+        assert_eq!(editor(&rt), draft);
+        rt.click("send");
+        wait_for(&mut rt, |tree| {
+            node(tree, "chat-thinking").is_some() && node(tree, "chat-filler").is_none()
+        });
+        inputs[index]
+            .send(Err(LlmError::Provider("offline".into())))
+            .unwrap();
+        wait_for(&mut rt, |tree| {
+            node(tree, "chat-retry-reply").is_some()
+                && filler_choice(tree, "Let me think.", false)
+                && field_value(tree, "composer").is_empty()
+        });
+    }
+    rt.click("composer");
+    type_text(&mut rt, "Still writing");
+    rt.click("chat-filler");
+    wait_for(&mut rt, |tree| filler_choice(tree, "Let me think.", true));
+    rt.click("chat-retry-reply");
+    wait_for(&mut rt, |tree| {
+        node(tree, "chat-thinking").is_some() && provider.requests.lock().unwrap().len() == 3
+    });
+    rt.click("stop");
+    wait_for(&mut rt, |tree| {
+        node(tree, "chat-stopped").is_some() && filler_choice(tree, "Let me think.", false)
+    });
+    assert_eq!(editor(&rt), "Still writing");
+    let history = executor.block_on(handle.history(&session)).unwrap();
+    assert_eq!(
+        history
+            .iter()
+            .map(|row| row.content.as_str())
+            .collect::<Vec<_>>(),
+        ["Without a phrase", "With a phrase"]
+    );
+}
+
+#[test]
+fn chat_filler_phone_revoke_keeps_the_editor_focused_above_the_keyboard() {
+    let (provider, _) = ControlledProvider::new(0);
+    let (_dir, executor, mut rt, handle, _, _) =
+        fixture_scene("phone", ChatSendMode::Enter, Some(provider));
+    rt.set_viewport((320., 844.), 1.);
+    rt.set_keyboard_inset(300.);
+    let card = offer_filler(&mut rt, &executor, &handle);
+    rt.click("composer");
+    type_text(&mut rt, "Still writing");
+    reveal_phone_action(&mut rt, "chat-filler");
+    capture::save(&mut rt, "ANIMA_CH_CAPTURE_DIR", "chat-body", "ch1-phone");
+    rt.click("chat-filler");
+    wait_for(&mut rt, |tree| filler_choice(tree, "Let me think.", true));
+    rt.click("chat-filler");
+    wait_for(&mut rt, |tree| filler_choice(tree, "Let me think.", false));
+    let phrase = "I’m taking a moment to think about the details of your question.";
+    rt.set_system_text_scale(2.);
+    executor
+        .block_on(handle.update_card(&card, None, waiting_card(phrase)))
+        .unwrap();
+    wait_for(&mut rt, |tree| filler_choice(tree, phrase, false));
+    rt.update(|_, tx| tx.scroll_into_view("chat-filler-phrase"));
+    rt.frame(DT);
+    rt.settle_all();
+    rt.frame(0.);
+    capture::save(
+        &mut rt,
+        "ANIMA_CH_CAPTURE_DIR",
+        "chat-body",
+        "ch1-phone-long",
+    );
+    let elements = rt.elements();
+    let preview = phone_element(&elements, "chat-filler-phrase");
+    assert!(!preview.text_cut && preview.visible[3] > 0.);
+    assert!(
+        preview
+            .text
+            .as_deref()
+            .is_some_and(|text| text.contains(phrase))
+    );
+    assert!((preview.visible[2] - preview.rect[2]).abs() < 0.5);
+    rt.update(|_, tx| tx.scroll_into_view("chat-filler-cost"));
+    rt.frame(DT);
+    rt.settle_all();
+    rt.frame(0.);
+    let elements = rt.elements();
+    let cost = phone_element(&elements, "chat-filler-cost");
+    assert!(!cost.text_cut && cost.visible[3] > 0.);
+    assert!((cost.visible[2] - cost.rect[2]).abs() < 0.5);
+    reveal_phone_action(&mut rt, "chat-filler");
+    capture::save(
+        &mut rt,
+        "ANIMA_CH_CAPTURE_DIR",
+        "chat-body",
+        "ch1-phone-scrolled",
+    );
+    let elements = rt.elements();
+    let field = phone_element(&elements, "composer");
+    assert!(field.focused && field.visible[2] >= 48. && field.visible[3] >= 48.);
+    let send = phone_element(&elements, "send");
+    assert!(send.visible[3] >= 48. && send.rect[1] + send.rect[3] <= 544.5);
+    type_text(&mut rt, " here");
+    assert_eq!(editor(&rt), "Still writing here");
 }
 
 #[test]

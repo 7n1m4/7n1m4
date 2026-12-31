@@ -2,6 +2,10 @@
 
 //! Profile-scoped turn admission, cancellation and authoritative live snapshots.
 
+mod pacing;
+
+pub use pacing::FillerOffer;
+
 use crate::{AppEvent, Operation, RuntimeError, RuntimeHandle, Services};
 use anima_core::cards::{CharacterCard, parse_card_json};
 use anima_core::chat::{TurnBuffer, TurnObserver};
@@ -83,6 +87,7 @@ pub struct TurnAdmission(Arc<Mutex<AdmissionState>>);
 enum AdmissionState {
     #[default]
     Pending,
+    Reviewed(Box<FillerOffer>),
     Cancelled,
     Claimed(Weak<Turn>),
 }
@@ -106,7 +111,7 @@ impl TurnAdmission {
     pub fn cancel(&self) -> bool {
         let mut state = self.state();
         match &*state {
-            AdmissionState::Pending => {
+            AdmissionState::Pending | AdmissionState::Reviewed(_) => {
                 *state = AdmissionState::Cancelled;
                 true
             }
@@ -120,12 +125,23 @@ impl TurnAdmission {
         }
     }
 
-    fn claim(&self, turn: &Arc<Turn>) -> Result<(), TurnError> {
+    fn claim(
+        &self,
+        turn: &Arc<Turn>,
+        services: &Services,
+        revision: Option<pacing::Revision>,
+    ) -> Result<(), TurnError> {
         let mut state = self.state();
-        if !matches!(*state, AdmissionState::Pending) {
+        if !matches!(
+            *state,
+            AdmissionState::Pending | AdmissionState::Reviewed(_)
+        ) {
             return Err(TurnError::Stale);
         }
-        *state = AdmissionState::Claimed(Arc::downgrade(turn));
+        let claimed = AdmissionState::Claimed(Arc::downgrade(turn));
+        if let AdmissionState::Reviewed(offer) = std::mem::replace(&mut *state, claimed) {
+            offer.bind(turn, services, revision);
+        }
         Ok(())
     }
 }
@@ -195,6 +211,7 @@ impl Turns {
             buffer: Arc::new(TurnBuffer::default()),
             cancel: Arc::new(AtomicBool::new(false)),
             wake: Notify::new(),
+            pacing: OnceLock::new(),
             state: Mutex::new(TurnState::default()),
         }))
     }
@@ -206,7 +223,9 @@ impl Turns {
         if table.closing {
             turn.signal_cancel();
         }
-        table.sessions.insert(turn.session_id.clone(), turn.clone());
+        if let Some(previous) = table.sessions.insert(turn.session_id.clone(), turn.clone()) {
+            previous.cancel_filler();
+        }
     }
 
     fn get(&self, session_id: &str) -> Option<Arc<Turn>> {
@@ -277,6 +296,11 @@ impl Turns {
     pub(crate) fn cancel_all(&self) {
         let mut table = self.table();
         table.closing = true;
+        // Revoke even already-playing terminal phrases before any one turn's
+        // SQLite seal can hold up shutdown of the others.
+        for turn in table.sessions.values() {
+            turn.cancel_filler();
+        }
         // Do not hold the identity table while waiting for a SQLite seal.
         let active: Vec<_> = table
             .sessions
@@ -309,6 +333,7 @@ struct Turn {
     buffer: Arc<TurnBuffer>,
     cancel: Arc<AtomicBool>,
     wake: Notify,
+    pacing: OnceLock<Box<pacing::Pacing>>,
     state: Mutex<TurnState>,
 }
 
@@ -320,6 +345,8 @@ impl Turn {
     }
 
     fn request_cancel(&self) -> bool {
+        // Playback revocation need not wait for terminal SQLite persistence.
+        self.cancel_filler();
         let _state = self.state();
         if self.outcome.get().is_some() {
             return false;
@@ -330,6 +357,7 @@ impl Turn {
 
     fn signal_cancel(&self) {
         self.cancel.store(true, Ordering::SeqCst);
+        self.cancel_filler();
         self.wake.notify_one();
     }
 
@@ -363,6 +391,9 @@ impl Turn {
         let mut state = self.state();
         if self.outcome.get().is_some() {
             return;
+        }
+        if let Some(pacing) = self.pacing.get() {
+            pacing.produced(delta);
         }
         // The core appended to the shared buffer before this synchronous hook.
         // Parse each producer delta once, never by replaying a view snapshot.
@@ -406,6 +437,9 @@ impl Turn {
                 TurnOutcome::Failed
             }
         });
+        if outcome != TurnOutcome::Complete {
+            self.cancel_filler();
+        }
         if matches!(outcome, TurnOutcome::Failed | TurnOutcome::MissingProvider) {
             if let Some(user_id) = accepted.user_id {
                 state.retry = Some(Retry {
@@ -629,6 +663,7 @@ fn accept(
             retry_user = Some(user_id);
         }
     }
+    let mut reviewed_revision = None;
     let card = if card_id.is_empty() {
         None
     } else {
@@ -636,6 +671,14 @@ fn accept(
             .get(&card_id)
             .map_err(RuntimeError::from)?
             .ok_or(RuntimeError::Store)?;
+        // Retry restored the original request above, including its trigger flag.
+        if !request.trigger_only
+            && selection.as_ref().is_some_and(|s| {
+                s.retry_of.is_none() && matches!(*s.admission.state(), AdmissionState::Reviewed(_))
+            })
+        {
+            reviewed_revision = Some(pacing::revision(&stored));
+        }
         Some(parse_card_json(stored.document.as_bytes()).map_err(RuntimeError::from)?)
     };
     let persona = request
@@ -690,7 +733,9 @@ fn accept(
         card_id,
     )?;
     if let Some(selection) = selection {
-        selection.admission.claim(&turn)?;
+        selection
+            .admission
+            .claim(&turn, services, reviewed_revision)?;
     }
     let persisted = if retry_user.is_some() {
         Ok(retry_user)
@@ -749,6 +794,7 @@ async fn generate(services: &Services, accepted: &Accepted) -> TurnOutcome {
     if turn.cancel.load(Ordering::SeqCst) {
         return TurnOutcome::Cancelled;
     }
+    let pacing = turn.pacing.get().map(|p| (p, tokio::time::Instant::now()));
     let observed = turn.clone();
     let events = services.events.clone();
     let observer: TurnObserver = Arc::new(move |delta, revision| {
@@ -756,28 +802,32 @@ async fn generate(services: &Services, accepted: &Accepted) -> TurnOutcome {
     });
     let request = &accepted.request;
     let server_search = accepted.chat.server_web_search_enabled(provider_id, model);
-    let result = accepted
-        .chat
-        .send_accepted_message_with_attachments(
-            &turn.session_id,
-            provider_id,
-            config.clone(),
-            model,
-            &request.content,
-            &accepted.persona,
-            &turn.message_id,
-            accepted.user_id.as_deref(),
-            turn.cancel.clone(),
-            request.gen_ui,
-            request.tools_enabled,
-            &request.attachments,
-            request.trigger_only,
-            request.scene_hint.as_deref(),
-            server_search,
-            turn.buffer.clone(),
-            observer,
-        )
-        .await;
+    let generation = accepted.chat.send_accepted_message_with_attachments(
+        &turn.session_id,
+        provider_id,
+        config.clone(),
+        model,
+        &request.content,
+        &accepted.persona,
+        &turn.message_id,
+        accepted.user_id.as_deref(),
+        turn.cancel.clone(),
+        request.gen_ui,
+        request.tools_enabled,
+        &request.attachments,
+        request.trigger_only,
+        request.scene_hint.as_deref(),
+        server_search,
+        turn.buffer.clone(),
+        observer,
+    );
+    // Capacity wait is not provider latency. Poll generation first at a tie,
+    // and never detach an alarm that could outlive this generation.
+    let result = if let Some((pacing, started)) = pacing {
+        pacing.during(started, generation).await
+    } else {
+        generation.await
+    };
     match result {
         Ok(outcome) if outcome.stopped => TurnOutcome::Cancelled,
         _ if turn.cancel.load(Ordering::SeqCst) => TurnOutcome::Cancelled,
@@ -793,6 +843,10 @@ async fn run(permit: Operation, accepted: Accepted) {
         .catch_unwind()
         .await
         .unwrap_or(TurnOutcome::Failed);
+    // Do not leave preparation live while terminal persistence waits for SQLite.
+    if let Some(pacing) = accepted.turn.pacing.get() {
+        pacing.finish(outcome);
+    }
     permit
         .core
         .chat

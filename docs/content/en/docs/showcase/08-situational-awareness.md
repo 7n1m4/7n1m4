@@ -2,7 +2,7 @@
 
 ![Situational Awareness & Pacing](/showcase/hero-08-situational-awareness.avif)
 
-The **Situational Awareness & Pacing** engine grants characters continuous peripheral perception of your digital workspace. Rather than waiting passively for typed prompts, characters observe your active windows, monitor system telemetry, track idle periods, and engage in natural conversational pacing with contextual spoken fillers. In the live tree this awareness is daemon-owned (`crates/anima-daemon/src/screen.rs` + `crates/anima-daemon/src/observe/` + `crates/anima-core`, with bounded `vision.describe` in `crates/anima-daemon/src/gateway.rs`) and surfaced in Flutter via `apps/flutter/lib/features/stage/presence_event_state.dart` (there is no `features/vision/` directory); the former Vue settings simulator surfaces below are retained as behaviour reference (screenshots may predate the Flutter client).
+In the Rune preview, you can [approve a character phrase for one message](#speak-a-phrase-while-waiting-in-rune-chat). The desktop sensing examples and screenshots below describe the older Flutter client and Vue simulator, not permissions granted by Chat.
 
 ---
 
@@ -27,22 +27,19 @@ Anima gathers environmental telemetry without compromising user privacy:
 
 ---
 
-## Conversational Pacing & Dynamic Spoken Fillers
+## Speak a phrase while waiting in Rune Chat
 
 ![Conversational Pacing & Audio Fillers](/showcase/pacing-audio-fillers.avif)
 
-Natural conversations include brief verbal pauses, thinking fillers, and emotional affirmations:
-- **Dynamic Spoken Fillers**: During long LLM inference turns, Anima speaks brief contextual fillers (*"Hmm, let me see..."*, *"Give me a second..."*) to eliminate awkward silence.
-- **Prewarming & Audio Caching**: Pre-synthesizes high-probability filler phrases into an in-memory PCM cache for instantaneous playback.
-- **Seamless Answer Handoff**: Smoothly transitions from thinking filler audio into the generated main response without audio pops or clipping.
+With speech enabled, Chat can show a short phrase from the character's card above the message box. Read the phrase before turning on **Speak on next Send only**. It's off by default. Your saved speech provider may charge for one extra speech synthesis.
+
+If the answer arrives quickly, the phrase won't start. If it's already playing, it can finish before the spoken reply. The next message needs fresh approval, and retrying a reply doesn't repeat the phrase.
 
 ---
 
-## Key Capabilities
+## Flutter and Vue reference features
 
 - **Active-Window Awareness**: Contextual reactions based on current desktop software and tasks.
 - **System Telemetry Sensing**: Live awareness of CPU/GPU utilization and system idle status.
 - **Cascaded Salience Gate**: Intelligent vision filter preventing redundant VLM API calls.
 - **Privacy Exclusions**: Excludes sensitive windows and applications from screen capture.
-- **Dynamic Spoken Fillers**: Eliminates inference silence with natural vocal thinking sounds.
-- **Zero-Latency Audio Prewarming**: Cached acoustic buffers ensuring instant vocal feedback.

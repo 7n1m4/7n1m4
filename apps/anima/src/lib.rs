@@ -117,6 +117,7 @@ fn application(
             QuitResponse::Defer
         }
     })
+    .on_focus(shell::focus)
     .on_visibility(|s, visible, _| s.visible(visible))
     .on_memory_warning(|s, _| s.trim())
     .on_back_gesture(|s, event, tx| {

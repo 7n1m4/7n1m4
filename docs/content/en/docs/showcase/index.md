@@ -135,7 +135,7 @@ A visual walkthrough of everything this fork adds to Project Anima. Click any fe
   </div>
   <div class="showcase-card-body">
     <h3 class="showcase-card-title">Situational Awareness & Pacing</h3>
-    <p class="showcase-card-label">Desktop perception, active-window telemetry, OS sensors, AFK gates, contextual spoken fillers, and interactive VLM simulator.</p>
+    <p class="showcase-card-label">Rune preview: approve a spoken phrase for one message. Flutter and Vue references: desktop sensing and the vision simulator.</p>
   </div>
 </a>
 

@@ -194,7 +194,12 @@ fn thinking(s: &State) -> El {
             .role("alert"),
         );
     }
-    body.child(guided(s, "setup-asides", toggle(s, "setup-asides", "Thinking asides", "subconsciousAsides"), "Save a preference for short remarks during pauses. This version does not play them while you wait."))
+    body.child(guided(
+        s,
+        "setup-asides",
+        toggle(s, "setup-asides", "Thinking asides", "subconsciousAsides"),
+        "Save a preference for short remarks. Setup does not authorize speech while you wait. If available, you can approve a character’s exact phrase in Chat for one send.",
+    ))
 }
 
 fn emotions(s: &State) -> El {

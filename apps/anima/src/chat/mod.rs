@@ -3,6 +3,7 @@
 pub(crate) mod add;
 pub(crate) mod character_flags;
 mod drafts;
+mod pacing;
 pub(crate) mod provider_hint;
 mod send_key;
 pub(crate) mod session_row;
@@ -10,6 +11,7 @@ mod surfaces;
 
 use drafts::retry_saves;
 pub(crate) use drafts::{flush_on_hide, pending_saves, unsaved};
+pub(crate) use pacing::invalidate_filler;
 
 use crate::{Screen, State, stage, theme};
 use anima_core::settings::{ChatSendMode, ChatSettings, ChatSuggestMode, SpeechSettings};
@@ -200,6 +202,7 @@ pub(crate) struct Chat {
     settings_epoch: u64,
     speech: SpeechSettings,
     muted_busy: bool,
+    pacing: pacing::Pacing,
     enter: EnterPolicy,
     clock: Instant,
     follows: bool,
@@ -251,6 +254,7 @@ impl Default for Chat {
             settings_epoch: 0,
             speech: SpeechSettings::default(),
             muted_busy: false,
+            pacing: pacing::Pacing::default(),
             enter: EnterPolicy::default(),
             clock: Instant::now(),
             follows: true,
@@ -443,6 +447,7 @@ pub(crate) fn persist(s: &State) -> Option<(String, String)> {
 pub(crate) fn recover_after_close(s: &mut State) {
     // The shell drops callbacks from the closing epoch. A new read must be
     // allowed to start even when its predecessor never cleared its busy flag.
+    invalidate_filler(s);
     let revision = s.chat.history_revision;
     s.chat.reset_history(revision);
     character_flags::recover(s);
@@ -482,6 +487,7 @@ pub(crate) fn switch_session(s: &mut State, id: String) {
         refresh(s);
         return;
     }
+    invalidate_filler(s);
     s.voice.cancel_dictation();
     let edited = s.chat.draft.observe();
     let outgoing = s.chat.session.clone();
@@ -525,7 +531,8 @@ pub(crate) fn poll(s: &mut State) -> bool {
         s.chat.queue_save(id, value);
         s.chat.draft.error = None;
     }
-    drafts::dispatch(s) || edited || dismissed || add_dismissed
+    let filler_changed = pacing::poll(s);
+    drafts::dispatch(s) || edited || dismissed || add_dismissed || filler_changed
 }
 
 fn history_revision(s: &State) -> Option<u64> {
@@ -926,7 +933,7 @@ fn send(s: &mut State, trigger_only: bool) {
         attachment_revision: s.chat.attachment_revision,
         trigger_only,
     };
-    let admission = TurnAdmission::default();
+    let admission = pacing::admission(s, trigger_only);
     s.chat.draft.submitting = Some(PendingSend {
         serial: sent.serial,
         admission: admission.clone(),
@@ -1052,6 +1059,7 @@ fn send(s: &mut State, trigger_only: bool) {
                         "Your message was not sent. The draft and images are ready to retry."
                     };
                     if owns {
+                        invalidate_filler(s);
                         s.chat.submitting = None;
                         s.chat.stopping = false;
                         s.chat.draft.error = Some(message);
@@ -1120,6 +1128,7 @@ fn stop(s: &mut State) {
     if !s.ready() || s.chat.stopping() {
         return;
     }
+    invalidate_filler(s);
     s.chat.enter.reset();
     if let Some(pending) = s.chat.draft.submitting.as_mut() {
         pending.stop = Some(if pending.admission.cancel() {
@@ -1380,6 +1389,7 @@ fn mute(s: &mut State) {
     if !s.ready() || s.chat.muted_busy {
         return;
     }
+    invalidate_filler(s);
     let enabled = !s.chat.speech.enabled;
     if !enabled {
         s.cancel_pending_speech();
@@ -1945,6 +1955,9 @@ impl Notices {
 
 fn composer_notices(s: &State, mut panel: Notices) -> Notices {
     let t = s.conversation_theme();
+    if let Some(notice) = pacing::notice(s) {
+        panel = panel.action(notice);
+    }
     if let Some((_, preview)) = &s.chat.reply {
         panel = panel.action(
             col()
@@ -2171,7 +2184,12 @@ fn composer(s: &State, action_height: f32) -> El {
     } else if let Some(turn) = s.chat.turn.as_ref().filter(|t| t.outcome.is_none()) {
         format!("turn-{}", turn.message_id)
     } else {
-        format!("draft-{}-{}", s.chat.request, s.chat.version)
+        format!(
+            "draft-{}-{}-{}",
+            s.chat.request,
+            s.chat.version,
+            s.chat.pacing.send_key()
+        )
     };
     let mic = IconButton::new(&glyphs::MIC)
         .variant(IconButtonVariant::Ghost)

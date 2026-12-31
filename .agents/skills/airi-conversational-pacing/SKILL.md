@@ -1,9 +1,9 @@
 ---
 name: airi-conversational-pacing
 description: >-
-  Trace Rune onboarding pacing presets and typed card filler policies. Distinguish
-  stored metadata and completed-reply speech from the legacy time-to-first-token
-  scheduler, preparation budgets and answer handoff.
+  Trace Rune setup presets, one-send Chat consent for a card phrase, delayed
+  synthesis, cancellation and completed-answer handoff. Distinguish the native
+  fallback delay from Flutter's adaptive time-to-first-token scheduler.
 ---
 
 # Conversational pacing: preference versus playback
@@ -21,22 +21,32 @@ to `data.extensions.airi.acting.pacing.pacingProfile`; an unknown preset becomes
 `balanced`. The thinking module gates `enabled` and the opt-in dynamic asides flag.
 Follow the shared decision protocol in [AGENTS.md](../../../AGENTS.md).
 
-## Diagnose the right boundary
+## Trace one ordinary Send
 
-1. For a lost preference, inspect the saved character document and
-   `crates/anima-core/src/cards.rs`: `AiriPacing`, `AiriPacingProfile`,
-   `AiriThinkingFiller` and `AiriThinkingFillerCategory`. Preserve the card's
-   camelCase fields, optional values, per-filler enablement and category. A preset
-   does not populate a filler list or grant permission to send text to a provider.
-2. For actual sound, inspect `AppEvent::TurnFinished` in `apps/anima/src/shell.rs`
-   and `RuntimeHandle::speak` in `crates/anima-runtime/src/voice.rs`. The host
-   selects a completed reply; `TtsChunker` divides its spoken copy. This is **not**
-   first-answer timing, speculative playback or a thinking-filler scheduler.
-3. No native turn timer or filler playback owner follows from these fields.
-   Treat absent spoken fillers as a behavior difference, not a broken microphone,
-   a missing API key, or proof of parity. Do not attach an independent view timer,
-   inspect private reasoning for speech, or run the old controller as a fallback.
-   Changes to turn policy span chat and [speech ownership](../airi-speech-runtime/SKILL.md).
+1. **Offer.** `RuntimeHandle::review_filler` in `crates/anima-runtime/src/chat/pacing.rs`
+   reads the chat character's `AiriPacing` and saved speech route without starting
+   synthesis. Look for enabled, audible speech, enabled pacing, positive budgets
+   and an enabled plain phrase (at most 80 characters, one unchanged speech chunk).
+   Setup supplies neither phrases nor permission.
+2. **Consent.** In `apps/anima/src/chat/pacing.rs`, check the displayed words and
+   cost warning before enabling **Speak on next Send only**. It starts off. The
+   choice permits one extra synthesis using saved speech settings, possibly
+   billed, not a fixed number of HTTP calls. `TurnAdmission::with_filler` consumes
+   the offer for one ordinary Send, never a retry or a restored draft. Check the
+   character, card revision and captured route again at admission. A stale choice
+   must not send different words or redirect speech to another provider.
+3. **Delay.** Follow `generate` in `crates/anima-runtime/src/chat.rs` after it
+   acquires generation capacity. `Pacing::during` uses a 1,800 ms fallback bounded
+   by the card's arm limits within 900–3,500 ms. Trace the first usable answer,
+   not a blank delta, a split ACT marker or the final completion notification.
+4. **Handoff.** `voice/filler.rs` uses the profile's [speech queue](../airi-speech-runtime/SKILL.md).
+   A busy queue skips the phrase. The first usable answer cancels unstarted work;
+   a playing phrase can finish within its budget before the host speaks the
+   completed reply once. Preparation and playback have separate deadlines.
+   Failure skips the phrase without retrying it or failing the reply.
+5. **Revocation.** Trace `shell.rs` foreground ownership and `cancel_filler` on
+   Stop, hiding Chat, session changes or replacement. Check route invalidation
+   separately. A late callback must not start audio or cancel the next owner.
 
 ## Historical comparison only
 
@@ -46,20 +56,14 @@ terminal completion. Their bounded time-to-first-token history uses an initial
 1,800 ms deadline without samples, skips the first opportunity at p90 ≤ 700 ms,
 and otherwise uses configurable bounds (defaults 900–3,500 ms).
 
-When triaging a legacy case, separate an unstarted filler (yield immediately)
-from a playing clip (release the answer once, on completion, failure or timeout).
-Only enabled, nonblank phrases qualify. A zero synthesis budget skips preparation;
-failed preparation does not authorize a replay. Cancel or a superseding turn must
-invalidate timers, in-flight work and late completions. Those are comparison
-criteria, not claims about the native runtime.
+Rune does not learn that history, prewarm a phrase cache or generate contextual
+asides. Compare the retained controller without running it as a fallback.
 
 ## Coordinator checks
 
-```sh
-cargo test --locked -p anima-app --features ui-test --test onboarding-legacy-f unknown_pacing_uses_balanced_profile_and_registered_provider
-cargo test --locked -p anima-app --features ui-test --test chat-legacy-i parse_pacing_config_
-cargo test --locked -p anima-runtime --test voice stop_during_preparation_discards_late_media_and_queued_tail
-```
-
-The first two exercise starter/card data; the last exercises cancellation of
-ordinary speech. None establishes a time-to-first-token handoff.
+- `anima-app --features ui-test --test chat chat_filler_`: held presses, one-send
+  consent, retry and phone revocation. `--test chat-legacy-i parse_pacing_config_`
+  checks card parsing only.
+- `anima-runtime --lib filler_`: compare `filler_first_answer_discards_ready_but_unstarted_media`
+  with `filler_playing_survives_turn_release_and_precedes_one_answer`. Check
+  expiry, route changes and Stop separately from live device output.

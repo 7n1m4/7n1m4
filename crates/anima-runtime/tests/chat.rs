@@ -156,6 +156,99 @@ async fn next_change(subscription: &mut TurnSubscription) -> &TurnSnapshot {
         .unwrap()
 }
 
+#[tokio::test]
+async fn filler_disclosure_requires_plain_authored_words_positive_budgets_and_live_output() {
+    use anima_core::settings::SpeechSettings;
+
+    let temporary = tempfile::tempdir().unwrap();
+    let (provider, mut calls) = provider(HashMap::new());
+    let runtime = open(ProfilePaths::preview(temporary.path()).unwrap(), provider);
+    let handle = runtime.handle();
+    let mut policy = serde_json::json!({
+        "enabled": true, "fillers": [
+            {"enabled": false, "text": "Disabled."},
+            {"enabled": true, "text": "Hidden\u{200b}word"},
+            {"enabled": true, "text": "Control\u{202e}word"},
+            {"enabled": true, "text": "Split\nlines"},
+            {"enabled": true, "text": "<|ACT:smile|>"},
+            {"enabled": true, "text": "Please hold on. Second request."},
+            {"enabled": true, "text": "a".repeat(81)},
+            {"enabled": true, "text": "Let me think."}
+        ]
+    });
+    let document = |policy: &serde_json::Value| {
+        serde_json::json!({
+            "name": "Mira", "extensions": {"airi": {"acting": {"pacing": policy}}}
+        })
+        .to_string()
+    };
+    let card = handle.create_card("Mira", document(&policy)).await.unwrap();
+    handle
+        .update::<SpeechSettings>(|s| {
+            s.enabled = false;
+            s.active_provider = "kokoro-local".into();
+            s.output_volume = 1.;
+        })
+        .await
+        .unwrap();
+    assert!(handle.review_filler(&card.id).await.unwrap().is_none());
+    handle
+        .update::<SpeechSettings>(|s| s.enabled = true)
+        .await
+        .unwrap();
+    let offer = handle.review_filler(&card.id).await.unwrap().unwrap();
+    assert_eq!(offer.text(), "Let me think.");
+    assert!(!offer.output_changed());
+    handle
+        .update::<SpeechSettings>(|s| s.output_volume = 0.)
+        .await
+        .unwrap();
+    assert!(offer.output_changed());
+    assert!(handle.review_filler(&card.id).await.unwrap().is_none());
+    handle
+        .update::<SpeechSettings>(|s| s.output_volume = 1.)
+        .await
+        .unwrap();
+    assert!(
+        offer.output_changed(),
+        "restoring a route must not restore consent"
+    );
+    for phrase in ["Hmm… let me think.", "Wait 2.5 seconds."] {
+        policy["fillers"] = serde_json::json!([{"enabled": true, "text": phrase}]);
+        handle
+            .update_card(&card.id, None, document(&policy))
+            .await
+            .unwrap();
+        let reviewed = handle.review_filler(&card.id).await.unwrap().unwrap();
+        assert_eq!(reviewed.text(), phrase);
+    }
+    for field in [
+        "maxFillersPerTurn",
+        "maxFillerDurationMs",
+        "maxFillerSynthesisBudgetMs",
+        "maxSynthesisBudgetMs",
+    ] {
+        let mut disabled = policy.clone();
+        disabled[field] = 0.into();
+        handle
+            .update_card(&card.id, None, document(&disabled))
+            .await
+            .unwrap();
+        assert!(
+            handle.review_filler(&card.id).await.unwrap().is_none(),
+            "{field}"
+        );
+    }
+    policy["enabled"] = false.into();
+    handle
+        .update_card(&card.id, None, document(&policy))
+        .await
+        .unwrap();
+    assert!(handle.review_filler(&card.id).await.unwrap().is_none());
+    assert!(calls.try_recv().is_err());
+    runtime.shutdown().await.unwrap();
+}
+
 async fn set_idle(handle: &RuntimeHandle, milliseconds: u64) {
     let base = handle.chat_preferences().await.unwrap();
     let mut draft = base.clone();
