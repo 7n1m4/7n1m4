@@ -17,7 +17,7 @@ use rune::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::{Screen, State, theme};
+use crate::{Screen, State, data, theme};
 
 const PAGE: usize = 200;
 
@@ -121,6 +121,7 @@ pub(crate) struct Library {
     writing_flags: bool,
     request: u64,
     pending_picker: Option<u64>,
+    session_import: Option<SessionImport>,
     pending_transfers: usize,
     pending_flag_writes: usize,
     loading: bool,
@@ -129,6 +130,12 @@ pub(crate) struct Library {
     error: Option<String>,
     status: Option<String>,
     deleting: Option<Delete>,
+}
+
+enum SessionImport {
+    Reading(data::ImportOperation),
+    Review(data::PendingImport),
+    Applying,
 }
 
 #[derive(Clone)]
@@ -215,6 +222,27 @@ impl Library {
             editor.metadata = metadata;
             self.flags_epoch = self.flags_epoch.wrapping_add(1);
         }
+    }
+
+    // Retire the UI request, never the independent confirmed-write drain gate.
+    fn retire_action(&mut self) {
+        if let Some(SessionImport::Reading(operation)) = self.session_import.take() {
+            operation.cancel();
+        }
+        self.pending_picker = None;
+        self.request = self.request.wrapping_add(1);
+        self.busy = false;
+    }
+
+    pub(crate) fn cancel_session_import(&mut self) -> bool {
+        if matches!(
+            self.session_import,
+            Some(SessionImport::Reading(_) | SessionImport::Review(_))
+        ) {
+            self.retire_action();
+            return true;
+        }
+        false
     }
 
     fn invalidate_list(&mut self) {
@@ -603,8 +631,8 @@ fn begin_picker(s: &mut State) -> Option<u64> {
     Some(request)
 }
 
-/// Navigation invalidates an unanswered chooser, not the editor draft, a
-/// confirmed import/export or an in-flight save. Temporary blur is not Back.
+/// Navigation retires unconfirmed documents, not drafts or accepted writes.
+/// Temporary blur from a system chooser is not Back.
 pub(crate) fn leave(s: &mut State) {
     s.library.invalidate_list();
     s.library.rows.clear();
@@ -612,16 +640,10 @@ pub(crate) fn leave(s: &mut State) {
     s.library.requested = 0;
     s.library.totals = None;
     s.library.active = None;
-    cancel_picker(s);
-    if !s.library.busy {
-        s.library.deleting = None;
-    }
     if s.screen == Screen::Sessions {
         // A delayed creation must not take over a later visit. Keep unsaved
         // fields, but never carry an unanswered confirmation across routes.
-        s.library.request = s.library.request.wrapping_add(1);
-        s.library.busy = false;
-        s.library.deleting = None;
+        s.library.retire_action();
         s.library.status = None;
         if s.library
             .session
@@ -630,15 +652,21 @@ pub(crate) fn leave(s: &mut State) {
         {
             s.library.session = None;
         }
+    } else {
+        cancel_picker(s);
+    }
+    if !s.library.busy {
+        s.library.deleting = None;
     }
 }
 
 /// An explicit primary-window close can leave another chat window running.
 /// Invalidate only the unanswered request, not the list or a confirmed write.
 pub(crate) fn cancel_picker(s: &mut State) {
-    if s.library.pending_picker.take() == Some(s.library.request) {
-        s.library.request = s.library.request.wrapping_add(1);
-        s.library.busy = false;
+    if s.library.pending_picker == Some(s.library.request) {
+        s.library.retire_action();
+    } else {
+        s.library.cancel_session_import();
     }
 }
 
@@ -685,9 +713,7 @@ fn reset_actions(s: &mut State) {
     s.library.invalidate_flags();
     s.library.flags_epoch = s.library.flags_epoch.wrapping_add(1);
     s.library.writing_flags = false;
-    s.library.request = s.library.request.wrapping_add(1);
-    s.library.busy = false;
-    s.library.pending_picker = None;
+    s.library.retire_action();
     s.library.deleting = None;
     s.library.error = None;
     s.library.status = None;
@@ -1455,23 +1481,115 @@ fn file_button(
     )
 }
 
-fn pick_import(s: &mut State, tx: &mut Tx) {
+fn pick_session_import(s: &mut State, tx: &mut Tx) {
+    if !s.interactive() || s.screen != Screen::Sessions || s.library.writing_session {
+        return;
+    }
+    let Some(request) = begin(s) else {
+        return;
+    };
+    let operation = data::ImportOperation::default();
+    s.library.session_import = Some(SessionImport::Reading(operation.clone()));
+    let mut options = FileDialogOptions::new().add_to_recent(false);
+    options.title = "Import conversation".into();
+    let options = options.filter("Conversation", &["jsonl"]);
+    tx.pick_file(options, move |s: &mut State, result, _| {
+        if !current_import(s, request) {
+            return;
+        }
+        let file = match result {
+            Ok(Some(file)) => file,
+            Ok(None) => {
+                s.library.retire_action();
+                s.library.status = Some(data::SESSION_IMPORT_CANCELLED.into());
+                return;
+            }
+            Err(_) => {
+                s.library.retire_action();
+                s.library.error = Some("The file picker could not open. Try again.".into());
+                return;
+            }
+        };
+        s.task_with_tx(
+            move |runtime| async move {
+                data::prepare_import(&runtime, file, data::DocumentKind::Session, &operation).await
+            },
+            move |s, result, tx| {
+                if !current_import(s, request) {
+                    return;
+                }
+                match result {
+                    Ok(pending) => {
+                        s.library.session_import = Some(SessionImport::Review(pending));
+                        tx.focus("session-import-cancel", true);
+                    }
+                    Err(error) => {
+                        s.library.retire_action();
+                        s.library.error = Some(match error {
+                            data::DocumentError::Unsupported => {
+                                "Choose a JSONL conversation export.".into()
+                            }
+                            data::DocumentError::Read => {
+                                "Nothing was imported. The selected document could not be read completely.".into()
+                            }
+                            _ => error.to_string(),
+                        });
+                    }
+                }
+            },
+        );
+    });
+}
+
+fn current_import(s: &State, request: u64) -> bool {
+    s.interactive() && s.screen == Screen::Sessions && s.library.request == request
+}
+
+fn cancel_import(s: &mut State, request: u64) {
+    if current_import(s, request) && s.library.cancel_session_import() {
+        s.library.status = Some(data::DocumentError::Cancelled.to_string());
+    }
+}
+
+fn confirm_import(s: &mut State, request: u64) {
+    if !current_import(s, request) || s.library.writing_session {
+        return;
+    }
+    let Some(SessionImport::Review(pending)) = s.library.session_import.take() else {
+        return;
+    };
+    // Keep this request busy across the handoff. Only confirmation owns a
+    // shutdown gate; a picker or blocked provider read must not hold Quit.
+    s.library.session_import = Some(SessionImport::Applying);
+    s.library.writing_session = true;
+    s.task(
+        move |runtime| async move { data::apply_import(&runtime, pending).await },
+        move |s, result| {
+            let current = finish_session_write(s, request);
+            if !s.interactive() {
+                return;
+            }
+            if result.as_ref().is_ok_and(data::ImportReport::applied) {
+                refresh_sessions(s);
+            }
+            if current {
+                s.library.session_import = None;
+                match result {
+                    Ok(report) => s.library.status = Some(report.receipt()),
+                    Err(error) => s.library.error = Some(error.to_string()),
+                }
+            }
+        },
+    );
+}
+
+fn pick_card_import(s: &mut State, tx: &mut Tx) {
     let Some(request) = begin_picker(s) else {
         return;
     };
-    let cards = s.screen == Screen::Cards;
     let mut options = FileDialogOptions::new().add_to_recent(false);
-    options.title = if cards {
-        "Import character"
-    } else {
-        "Import conversation"
-    }
-    .into();
-    options = if cards {
-        options.filter("Character cards", &["json", "png"])
-    } else {
-        options.filter("Conversation", &["jsonl"])
-    };
+    options.title = "Import character".into();
+    let options = options.filter("Character cards", &["json", "png"]);
     tx.pick_file(options, move |s: &mut State, result, _| {
         if s.library.request != request {
             return;
@@ -1486,69 +1604,44 @@ fn pick_import(s: &mut State, tx: &mut Tx) {
                 s.library.error = Some("The file picker could not open. Try again.".into());
             }
             Ok(Some(file)) => {
-                let extension = file
-                    .extension()
-                    .map(str::to_ascii_lowercase)
-                    .unwrap_or_default();
-                if cards && !matches!(extension.as_str(), "json" | "png")
-                    || !cards && extension != "jsonl"
-                {
-                    finish(s, request);
-                    s.library.error = Some(
-                        if cards {
-                            "Choose a JSON or PNG character card."
-                        } else {
-                            "Choose a JSONL conversation export."
-                        }
-                        .into(),
-                    );
-                    return;
-                }
+                let png = match file.extension() {
+                    Some(ext) if ext.eq_ignore_ascii_case("png") => true,
+                    Some(ext) if ext.eq_ignore_ascii_case("json") => false,
+                    _ => {
+                        finish(s, request);
+                        s.library.error = Some("Choose a JSON or PNG character card.".into());
+                        return;
+                    }
+                };
                 s.library.pending_transfers += 1;
                 s.task(
                     move |runtime| async move {
-                        let limit = if cards {
-                            CARD_IMPORT_MAX_BYTES
-                        } else {
-                            anima_runtime::transfer::JSONL_MAX_BYTES
-                        };
-                        let bytes = tokio::task::spawn_blocking(move || read_document(file, limit))
+                        let bytes = tokio::task::spawn_blocking(move || read_card(file))
                             .await
                             .map_err(|_| "The selected document could not be read.".to_owned())??;
-                        if cards {
-                            let source = if extension == "png" {
-                                CardImport::Png(bytes)
-                            } else {
-                                let document = String::from_utf8(bytes)
-                                    .map_err(|_| "The card file is not UTF-8 JSON.".to_owned())?;
-                                CardImport::from_json_input(document)
-                                    .map_err(|error| error.to_string())?
-                            };
-                            let outcome = runtime
-                                .import_card(source)
-                                .await
-                                .map_err(|error| error.to_string())?;
-                            Ok::<_, String>(Imported::Card {
-                                outcome,
-                                from_editor: false,
-                            })
+                        let source = if png {
+                            CardImport::Png(bytes)
                         } else {
-                            let outcome = runtime
-                                .import_session(bytes)
-                                .await
-                                .map_err(|error| error.to_string())?;
-                            Ok(Imported::Session(outcome))
-                        }
+                            let document = String::from_utf8(bytes)
+                                .map_err(|_| "The card file is not UTF-8 JSON.".to_owned())?;
+                            CardImport::from_json_input(document)
+                                .map_err(|error| error.to_string())?
+                        };
+                        runtime
+                            .import_card(source)
+                            .await
+                            .map_err(|error| error.to_string())
                     },
-                    move |s, result| apply_import(s, request, result),
+                    move |s, result| finish_card_import(s, request, result, false),
                 );
             }
         }
     });
 }
 
-fn read_document(file: FileHandle, limit: usize) -> Result<Vec<u8>, String> {
+fn read_card(file: FileHandle) -> Result<Vec<u8>, String> {
     use std::io::Read;
+    let limit = CARD_IMPORT_MAX_BYTES;
     let size = file.size();
     if size.is_some_and(|size| size > limit as u64) {
         return Err(format!(
@@ -1575,21 +1668,15 @@ fn read_document(file: FileHandle, limit: usize) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
-enum Imported {
-    Card {
-        outcome: CardImportOutcome,
-        from_editor: bool,
-    },
-    Session(anima_core::sessions::ImportOutcome),
-}
-
-fn apply_import(s: &mut State, request: u64, result: Result<Imported, String>) {
+fn finish_card_import(
+    s: &mut State,
+    request: u64,
+    result: Result<CardImportOutcome, String>,
+    from_editor: bool,
+) {
     s.library.pending_transfers -= 1;
     match result {
-        Ok(Imported::Card {
-            outcome,
-            from_editor,
-        }) => {
+        Ok(outcome) => {
             let (card, renamed) = match outcome {
                 CardImportOutcome::Imported(card) => (card, false),
                 CardImportOutcome::Renamed(card) => (card, true),
@@ -1613,21 +1700,6 @@ fn apply_import(s: &mut State, request: u64, result: Result<Imported, String>) {
             }
             put_card(s, card);
             refresh(s);
-        }
-        Ok(Imported::Session(outcome)) => {
-            if !finish(s, request) {
-                return;
-            }
-            use anima_core::sessions::ImportStatus;
-            s.library.status = Some(match outcome.status {
-                ImportStatus::Applied => "Conversation imported.",
-                ImportStatus::Duplicate => "This conversation is already up to date. Nothing was changed.",
-                ImportStatus::Older => "This export is older than your saved conversation. Your saved conversation was kept.",
-                ImportStatus::Conflict => "This export conflicts with the saved revision. Your saved conversation was kept.",
-            }.into());
-            if outcome.status == ImportStatus::Applied {
-                refresh(s);
-            }
         }
         Err(error) => {
             if finish(s, request) {
@@ -1657,13 +1729,9 @@ fn import_json(s: &mut State) {
                     CardImport::from_json_input(document).map_err(|error| error.to_string())?,
                 )
                 .await
-                .map(|outcome| Imported::Card {
-                    outcome,
-                    from_editor: true,
-                })
                 .map_err(|error| error.to_string())
         },
-        move |s, result| apply_import(s, request, result),
+        move |s, result| finish_card_import(s, request, result, true),
     );
 }
 
@@ -2201,7 +2269,92 @@ fn matches(query: &str, title: &str, id: &str) -> bool {
     query.is_empty() || title.to_lowercase().contains(query) || id.to_lowercase().contains(query)
 }
 
+fn import_review(s: &State, cx: &mut Cx<State>, pending: &data::PendingImport) -> El {
+    let t = &s.theme;
+    let request = s.library.request;
+    let title = "Review conversation import";
+    let [top, right, bottom, left] = cx.safe_area();
+    let bottom = bottom.max(cx.keyboard_inset());
+    let width = cx.window_size().0 - left - right;
+    let margin = ((width - 560.0) / 2.0).max(0.0);
+    let compact = width < 480.0;
+    // The dialog's default return target must be safe for a repeated Enter
+    // while Import file is disabled. Only dismissal returns to the picker.
+    let dismiss = move |s: &mut State, tx: &mut Tx| {
+        if current_import(s, request)
+            && matches!(s.library.session_import, Some(SessionImport::Review(_)))
+        {
+            cancel_import(s, request);
+            tx.focus("library-import-file", tx.by_keys());
+        }
+    };
+    let cancel = theme::tx_button(t, "session-import-cancel", "Cancel", dismiss);
+    let confirm = theme::wrapping_button(
+        t,
+        "session-import-confirm",
+        "Import this document",
+        true,
+        move |s| confirm_import(s, request),
+    );
+    let dialog = col()
+        .key("session-import-review")
+        .role("dialog")
+        .label(title)
+        .modal_tx(false, dismiss)
+        .focus_return("library-working")
+        .key_layer(move |s: &mut State, event, tx| {
+            if !matches!(event.key, rune::Key::BrowserBack) {
+                return false;
+            }
+            dismiss(s, tx);
+            true
+        })
+        .on_back_gesture(move |s: &mut State, event, tx| {
+            if matches!(event, rune::BackGestureEvent::Committed) {
+                dismiss(s, tx);
+            }
+            true
+        })
+        .pin(
+            Some(left + margin),
+            Some(top),
+            Some(right + margin),
+            Some(bottom),
+        )
+        .min_h(0.0)
+        .padding(16.0)
+        .gap(16.0)
+        .fill(t.surface)
+        .scroll(ScrollSpec {
+            stick_bottom: false,
+        })
+        .child(theme::title(t, title).w_full().min_w(0.0).wrap_anywhere())
+        .child(
+            text(pending.review())
+                .key("session-import-warning")
+                .color(t.text)
+                .w_full()
+                .min_w(0.0)
+                .wrap_anywhere(),
+        )
+        .child(
+            actions(compact)
+                .child(if compact { cancel.w_full() } else { cancel })
+                .child(if compact { confirm.w_full() } else { confirm }),
+        );
+    // A fresh scroll and press lifetime even for identical reviews.
+    col()
+        .key(format!("session-import-{request}"))
+        .w_full()
+        .h_full()
+        .fill(t.bg)
+        .child(dialog)
+}
+
 pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
+    if let Some(SessionImport::Review(pending)) = &s.library.session_import {
+        return import_review(s, cx, pending);
+    }
     let cards = s.screen == Screen::Cards;
     let compact = cx.core.window_size.0 < 768.0;
     let t = &s.theme;
@@ -2331,7 +2484,11 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
             s,
             "library-import-file",
             "Import file",
-            pick_import,
+            if cards {
+                pick_card_import
+            } else {
+                pick_session_import
+            },
         ));
     controls = if cards {
         controls.child(
@@ -2394,11 +2551,37 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
         );
     }
     if s.library.busy {
-        content = content.child(
-            theme::hint(t, "Working…")
-                .key("library-working")
-                .role("status"),
-        );
+        let message = match s.library.session_import {
+            Some(SessionImport::Reading(_)) => "Choosing or reading a document…",
+            Some(SessionImport::Applying) => "Finishing your confirmed transfer…",
+            _ => "Working…",
+        };
+        let working = theme::hint(t, message)
+            .key("library-working")
+            .role("status")
+            .focusable(matches!(
+                s.library.session_import,
+                Some(SessionImport::Applying)
+            ));
+        content = if let Some(SessionImport::Reading(_)) = s.library.session_import {
+            let request = s.library.request;
+            content.child(
+                row()
+                    .key(format!("session-import-reading-{request}"))
+                    .w_full()
+                    .gap(8.0)
+                    .center_y()
+                    .child(working.grow(1.0).min_w(0.0))
+                    .child(theme::button(
+                        t,
+                        "session-import-cancel-read",
+                        "Cancel",
+                        move |s| cancel_import(s, request),
+                    )),
+            )
+        } else {
+            content.child(working)
+        };
     }
     if compact && let Some(detail) = detail {
         return content.child(

@@ -18,7 +18,7 @@ Follow [AGENTS.md](../../../AGENTS.md). Keep bytes decoded between `apps/anima` 
 
 ## Files, archives and assets
 
-- `apps/anima/src/library.rs::read_document` checks both advertised and actual lengths. Keep `CardImport::Png` binary; only JSON goes through UTF-8 parsing. A changed, empty or partially read file must not replace a saved record.
+- `apps/anima/src/library.rs::read_card` checks both advertised and actual lengths. Keep `CardImport::Png` binary; only JSON goes through UTF-8 parsing. A changed, empty or partially read file must not replace a saved record.
 - `crates/anima-runtime/src/transfer.rs` bounds JSONL and vault bytes separately. `inspect_vault` checks manifest and actual members, rejects credential domains and duplicate/unsupported entries. Pass the same profile-bound `VaultImport` to `apply_vault` only after consent. Never include private rollback data. `scrub_media` can write a backup before extraction; a rewritten `airi-asset://` reference is neither portable image data nor permission to open a local file.
 - `apps/anima/src/stage/mod.rs::resolve_asset` resolves local files in place. URL-backed models require an existing regular file under the profile's `model-cache`; `cache_key` is an identity mapping, not proof of authenticity. Surface an unavailable model rather than fetching it silently. Do not grant generated Markdown access to that cache.
 

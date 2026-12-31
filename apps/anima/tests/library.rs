@@ -2388,6 +2388,7 @@ fn provider_read_error_after_prefix_reports_one_safe_message_for_cards_and_sessi
         )))
         .unwrap();
     assert_read_failure_feedback(&mut sessions);
+    assert!(!has(&sessions, "session-import-review"));
     assert!(
         executor
             .block_on(handle(&sessions).sessions())
@@ -3061,6 +3062,406 @@ fn library_exports_selected_jsonl_not_the_active_thread_or_unsaved_fields() {
             .to_string()
             .contains("Not saved")
     );
+}
+
+fn session_document(id: &str, revision: i64, content: &str) -> Vec<u8> {
+    let session = anima_store::StoredSession {
+        id: id.into(),
+        title: "Imported star chart".into(),
+        created_at: 1,
+        updated_at: revision,
+        metadata: json!({"characterId":"new-reader"}),
+    };
+    let message = anima_store::StoredMessage {
+        id: format!("{id}-line"),
+        session_id: id.into(),
+        role: "user".into(),
+        content: content.into(),
+        created_at: 2,
+        metadata: json!({"vendor":[true,null]}),
+    };
+    format!(
+        "{{\"type\":\"session\",\"session\":{}}}\n{{\"type\":\"message\",\"message\":{}}}\n",
+        serde_json::to_string(&session).unwrap(),
+        serde_json::to_string(&message).unwrap(),
+    )
+    .into_bytes()
+}
+
+fn review_session_file(rt: &mut Runtime<State>, file: FileHandle) {
+    rt.activate("library-import-file");
+    rt.resolve_file_dialog_handle(Some(file)).unwrap();
+    wait_for(rt, |rt| {
+        let tree = rt.accessibility_json();
+        node(&tree, "session-import-review").is_some()
+            || (node(&tree, "library-working").is_none()
+                && (node(&tree, "library-error").is_some()
+                    || node(&tree, "library-status").is_some()))
+    });
+    assert!(
+        has(rt, "session-import-review"),
+        "missing consent before import"
+    );
+}
+
+fn review_session(rt: &mut Runtime<State>, bytes: Vec<u8>) {
+    review_session_file(rt, FileHandle::from_bytes("private-source.jsonl", bytes));
+}
+
+#[test]
+fn session_import_reviews_original_bytes_and_reports_every_revision_outcome() {
+    let (root, db, mut rt) = session_library("");
+    let executor = tokio::runtime::Runtime::new().unwrap();
+    let runtime = handle(&rt);
+    let original = session_document("private-id", 7, "雪\nprivate message");
+    let path = root.path().join("private-source.jsonl");
+    std::fs::write(&path, &original).unwrap();
+    review_session_file(&mut rt, FileHandle::from_path(path.clone()));
+    let review = rt.accessibility_json().to_string();
+    for secret in [
+        "private-source",
+        "private-id",
+        "Imported star chart",
+        "private message",
+    ] {
+        assert!(!review.contains(secret));
+    }
+    assert!(review.contains(&format!("Session document · {} B", original.len())));
+    assert!(review.contains("newer revision") && review.contains("entire message history"));
+    assert!(executor.block_on(runtime.sessions()).unwrap().is_empty());
+
+    // Reopening the chosen path at confirmation would import a different revision.
+    std::fs::write(&path, session_document("private-id", 9, "substituted")).unwrap();
+    db.execute_batch("BEGIN IMMEDIATE").unwrap();
+    rt.activate("session-import-confirm");
+    assert!(!has(&rt, "session-import-review") && has(&rt, "library-working"));
+    rt.key(KeyEvent::from(Key::Enter));
+    rt.frame(DT);
+    assert!(rt.file_dialog().is_none());
+    assert_eq!(rt.state.screen, anima_app::Screen::Sessions);
+    let pending = rt.accessibility_json();
+    assert!(node(&pending, "session-title").is_none());
+    assert!(node(&pending, "session-detail").is_none());
+    assert!(node(&pending, "session-import-review").is_none());
+    assert!(node(&pending, "library-working").is_some());
+    db.execute_batch("COMMIT").unwrap();
+    assert_eq!(session_receipt(&mut rt), "Imported session (revision 7).");
+    let saved = || {
+        executor
+            .block_on(runtime.export_session("private-id"))
+            .unwrap()
+    };
+    assert_eq!(saved(), original);
+
+    for (bytes, reason) in [
+        (original.clone(), "duplicate"),
+        (session_document("private-id", 6, "stale"), "older"),
+        (session_document("private-id", 7, "divergent"), "conflict"),
+    ] {
+        review_session(&mut rt, bytes);
+        rt.activate("session-import-confirm");
+        assert_eq!(
+            session_receipt(&mut rt),
+            format!("Session was not applied ({reason}, revision 7).")
+        );
+        assert_eq!(saved(), original);
+    }
+    let mut invalid = session_document("private-id", 8, "Must roll back");
+    invalid.extend_from_slice(b"private malformed suffix\n");
+    review_session(&mut rt, invalid);
+    rt.activate("session-import-confirm");
+    wait_for(&mut rt, |rt| {
+        has(rt, "library-error") && !has(rt, "library-working")
+    });
+    assert!(session_name(&rt, "library-error").contains("no session was changed"));
+    assert!(
+        !rt.accessibility_json()
+            .to_string()
+            .contains("private malformed suffix")
+    );
+    assert!(!has(&rt, "library-status") && !has(&rt, "session-import-review"));
+    assert_eq!(saved(), original);
+
+    // Even valid, newer session bytes under a vault extension must not reach review.
+    rt.activate("library-import-file");
+    rt.resolve_file_dialog_handle(Some(FileHandle::from_bytes(
+        "vault.zip",
+        session_document("private-id", 9, "Wrong document type"),
+    )))
+    .unwrap();
+    wait_for(&mut rt, |rt| {
+        has(rt, "session-import-review")
+            || (has(rt, "library-error") && !has(rt, "library-working"))
+    });
+    assert!(!has(&rt, "session-import-review") && !has(&rt, "library-status"));
+    let guidance = session_name(&rt, "library-error").to_ascii_lowercase();
+    assert!(guidance.contains("jsonl") && !guidance.contains("zip") && !guidance.contains("vault"));
+    assert_eq!(saved(), original);
+}
+
+#[test]
+fn session_import_cancellation_retires_a_blocked_read_before_the_next_review() {
+    let (_root, _db, mut rt) = session_library("");
+    rt.activate("library-import-file");
+    assert!(has(&rt, "session-import-cancel-read"));
+    rt.resolve_file_dialog_handle(None).unwrap();
+    assert_eq!(
+        session_receipt(&mut rt),
+        "Session import cancelled. No file was selected."
+    );
+    let (started, reading) = std::sync::mpsc::sync_channel(1);
+    let (release, held) = std::sync::mpsc::channel();
+    rt.activate("library-import-file");
+    rt.resolve_file_dialog_handle(Some(FileHandle::from_provider(
+        "old.jsonl",
+        HeldDocument {
+            data: session_document("retired", 7, "Old document"),
+            started,
+            release: std::sync::Mutex::new(held),
+        },
+    )))
+    .unwrap();
+    rt.frame(DT);
+    reading.recv_timeout(Duration::from_secs(5)).unwrap();
+    rt.activate("session-import-cancel-read");
+    assert_eq!(session_receipt(&mut rt), "Cancelled; nothing was changed.");
+    let next = session_document("current", 8, "Replacement document");
+    review_session(&mut rt, next.clone());
+    release.send(()).unwrap();
+    // The provider owns the only sender. Wait for the abandoned reader to exit.
+    assert_eq!(
+        reading.recv_timeout(Duration::from_secs(5)),
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
+    );
+    let executor = tokio::runtime::Runtime::new().unwrap();
+    let runtime = handle(&rt);
+    assert!(executor.block_on(runtime.sessions()).unwrap().is_empty());
+    rt.frame(DT);
+    assert!(has(&rt, "session-import-review") && !has(&rt, "library-error"));
+    rt.activate("session-import-confirm");
+    assert_eq!(session_receipt(&mut rt), "Imported session (revision 8).");
+    assert_eq!(
+        executor
+            .block_on(runtime.export_session("current"))
+            .unwrap(),
+        next
+    );
+    assert!(
+        executor
+            .block_on(runtime.session("retired"))
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn session_import_held_confirm_and_cancel_cannot_act_on_a_replacement() {
+    let executor = tokio::runtime::Runtime::new().unwrap();
+    for action in ["session-import-confirm", "session-import-cancel"] {
+        let (_root, _db, mut rt) = session_library("");
+        review_session(&mut rt, session_document("a", 7, "first"));
+        let (x, y) = rt.find(action).unwrap();
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.frame(DT);
+        assert!(rt.pressing());
+        rt.activate("session-import-cancel");
+        assert_eq!(session_receipt(&mut rt), "Cancelled; nothing was changed.");
+        let replacement = session_document("b", 7, "other");
+        review_session(&mut rt, replacement.clone());
+        assert_eq!(rt.find(action), Some((x, y)));
+        rt.pointer_up(x, y);
+        rt.frame(DT);
+        assert!(
+            has(&rt, "session-import-review"),
+            "stale {action} activated"
+        );
+        let runtime = handle(&rt);
+        assert!(executor.block_on(runtime.sessions()).unwrap().is_empty());
+        rt.click("session-import-confirm");
+        assert_eq!(session_receipt(&mut rt), "Imported session (revision 7).");
+        assert_eq!(
+            executor.block_on(runtime.export_session("b")).unwrap(),
+            replacement
+        );
+        assert!(executor.block_on(runtime.session("a")).unwrap().is_none());
+    }
+}
+
+fn assert_session_field(tree: &Value, key: &str, expected: &str) {
+    fn value(tree: &Value) -> Option<&str> {
+        tree.get("value")
+            .and_then(Value::as_str)
+            .or_else(|| tree.get("children")?.as_array()?.iter().find_map(value))
+    }
+    assert_eq!(node(tree, key).and_then(value), Some(expected), "{key}");
+}
+
+#[test]
+fn session_import_preserves_filter_loaded_prefix_selection_and_dirty_editor() {
+    let (_root, db, mut rt) = session_library(
+        "with recursive n(i) as (values(1) union all select i+1 from n where i<200)
+         insert into sessions(id,title,created_at,updated_at)
+         select 'other-' || i, 'Hidden', 1, 100+i from n;
+         insert into sessions(id,title,created_at,updated_at) values
+         ('active','Star neighbor',1,3),('edited','Star before',1,2),('tail','Star archive',1,1);",
+    );
+    assert!(!has(&rt, "session-tail"));
+    rt.activate("library-load-more");
+    wait_for(&mut rt, |rt| has(rt, "session-tail"));
+    replace(&mut rt, "library-search", "star");
+    select_session(&mut rt, "active");
+    rt.activate("session-activate");
+    session_receipt(&mut rt);
+    select_session(&mut rt, "edited");
+    replace(&mut rt, "session-title", "Unsent title");
+    replace(&mut rt, "session-universe", "draft-world");
+    let incoming = session_document("edited", 7, "Replaced history");
+    review_session(&mut rt, incoming.clone());
+    db.execute_batch("BEGIN IMMEDIATE").unwrap();
+    rt.activate("session-import-confirm");
+    rt.key(KeyEvent::from(Key::Enter));
+    rt.frame(DT);
+    assert_eq!(rt.state.screen, anima_app::Screen::Sessions);
+    assert!(rt.file_dialog().is_none());
+    let pending = rt.accessibility_json();
+    assert!(node(&pending, "session-import-review").is_none());
+    assert!(node(&pending, "library-working").is_some());
+    assert!(has_name(
+        node(&pending, "session-detail").unwrap(),
+        "edited"
+    ));
+    assert_session_field(&pending, "session-title", "Unsent title");
+    assert_session_field(&pending, "session-universe", "draft-world");
+    db.execute_batch("COMMIT").unwrap();
+    assert_eq!(session_receipt(&mut rt), "Imported session (revision 7).");
+    assert_eq!(session_name(&rt, "session-edited"), "Imported star chart");
+    assert_eq!(session_name(&rt, "session-tail"), "Star archive");
+    let tree = rt.accessibility_json();
+    assert!(node(&tree, "session-other-1").is_none());
+    assert!(has_name(node(&tree, "session-detail").unwrap(), "edited"));
+    assert!(has_name(
+        node(&tree, "library-session-row-active").unwrap(),
+        "Active conversation"
+    ));
+    for (key, value) in [
+        ("library-search", "star"),
+        ("session-title", "Unsent title"),
+        ("session-universe", "draft-world"),
+        ("session-character", "new-reader"),
+    ] {
+        assert_session_field(&tree, key, value);
+    }
+    let executor = tokio::runtime::Runtime::new().unwrap();
+    let runtime = handle(&rt);
+    let active = executor
+        .block_on(runtime.active_session())
+        .unwrap()
+        .unwrap();
+    assert_eq!(active.id, "active");
+    assert_eq!(
+        executor.block_on(runtime.export_session("edited")).unwrap(),
+        incoming
+    );
+}
+
+#[test]
+fn session_import_review_fits_desktop_and_keyboard_phone() {
+    let executor = tokio::runtime::Runtime::new().unwrap();
+    for (scene, size, name) in [
+        ("stage", SIZE, "ck1-session-import-review-desktop"),
+        ("phone", (390., 844.), "ck1-session-import-review-phone"),
+    ] {
+        let mut rt = anima_app::test_app(scene, size)
+            .headless_runtime_with_on_ready(size, Env::new(true, 1.));
+        rt.frame(DT);
+        let active = executor
+            .block_on(handle(&rt).active_session())
+            .unwrap()
+            .unwrap();
+        rt.update(|s, _| s.navigate(anima_app::Screen::Sessions));
+        wait_for(&mut rt, |rt| {
+            has(rt, "session-totals") && !has(rt, "library-loading")
+        });
+        replace(&mut rt, "library-search", &active.title);
+        select_session(&mut rt, &active.id);
+        replace(&mut rt, "session-universe", "keep-this-edit");
+        let (top, bottom) = if scene == "phone" {
+            rt.set_safe_area([44., 0., 34., 0.]);
+            rt.set_keyboard_inset(300.);
+            rt.frame(DT);
+            (44., 544.)
+        } else {
+            (0., size.1)
+        };
+        review_session(&mut rt, session_document("new", 7, "Private history"));
+        rt.settle_all();
+        rt.frame(0.);
+        assert_eq!(rt.presented_focus_key(), Some("session-import-cancel"));
+        let tree = rt.accessibility_json();
+        for key in [
+            "library-import-file",
+            "library-search",
+            "session-detail",
+            "session-new",
+        ] {
+            assert!(node(&tree, key).is_none(), "{key} behind review");
+        }
+        let elements = rt.elements();
+        let [warning, cancel, confirm] = [
+            "session-import-warning",
+            "session-import-cancel",
+            "session-import-confirm",
+        ]
+        .map(|key| {
+            let item = elements
+                .iter()
+                .find(|el| el.key.as_deref() == Some(key) && !el.exiting)
+                .unwrap_or_else(|| panic!("missing {key}"));
+            let [x, y, w, h] = item.rect;
+            assert!(!item.text_cut && w > 0. && h > 0., "{key}");
+            assert!(
+                x >= 0. && y >= top && x + w <= size.0 + 0.5 && y + h <= bottom + 0.5,
+                "{key}: {:?}",
+                item.rect
+            );
+            for (visible, raw) in item.visible.into_iter().zip(item.rect) {
+                assert!((visible - raw).abs() < 0.5, "{key} clipped");
+            }
+            if key != "session-import-warning" {
+                assert!(w >= 48. && h >= 48. && rt.find(key).is_some(), "{key}");
+            }
+            item.rect
+        });
+        assert!(warning[1] + warning[3] <= cancel[1].min(confirm[1]));
+        if scene == "phone" {
+            assert!(cancel[1] + cancel[3] <= confirm[1]);
+        } else {
+            assert!(cancel[0] + cancel[2] <= confirm[0]);
+        }
+        capture::save(
+            &mut rt,
+            "ANIMA_CK_CAPTURE_DIR",
+            "session-import-review",
+            name,
+        );
+        rt.key(KeyEvent::from(Key::Tab));
+        rt.frame(DT);
+        assert_eq!(rt.presented_focus_key(), Some("session-import-confirm"));
+        rt.key(KeyEvent::from(Key::Escape));
+        wait_for(&mut rt, |rt| {
+            rt.presented_focus_key() == Some("library-import-file")
+        });
+        let tree = rt.accessibility_json();
+        assert!(has_name(node(&tree, "session-detail").unwrap(), &active.id));
+        assert_session_field(&tree, "session-universe", "keep-this-edit");
+        assert!(
+            executor
+                .block_on(handle(&rt).session("new"))
+                .unwrap()
+                .is_none()
+        );
+    }
 }
 
 const TWO_CONVERSATIONS: &str = "insert into sessions(id,title,created_at,updated_at) values

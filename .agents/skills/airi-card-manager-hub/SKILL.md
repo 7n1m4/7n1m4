@@ -44,7 +44,7 @@ store or a client transport. Follow [AGENTS.md](../../../AGENTS.md).
 
 ## Import and export boundaries
 
-`pick_import` uses a Rune file handle. `read_document` caps card files at
+`pick_card_import` uses a Rune file handle. `read_card` caps card files at
 8 MiB and rejects empty, oversized and inconsistent reads. Pass original PNG
 bytes to `CardImport::Png`; UTF-8 JSON files and `card-import-json` use
 `CardImport::from_json_input` for a bare object or a `card` envelope. A valid

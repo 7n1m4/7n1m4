@@ -19,6 +19,8 @@ use rune::{El, FileDialogOptions, FileHandle, ScrollSpec, Tx, col, row, text};
 
 use crate::{State, theme};
 
+pub(crate) const SESSION_IMPORT_CANCELLED: &str = "Session import cancelled. No file was selected.";
+
 /// Native document formats supported by this page.
 #[derive(Clone, Copy)]
 pub enum DocumentKind {
@@ -159,10 +161,10 @@ enum ImportPayload {
 }
 
 impl PendingImport {
-    fn review(&self) -> String {
+    pub(crate) fn review(&self) -> String {
         match &self.0 {
             ImportPayload::Session(bytes) => format!(
-                "Session document · {}.\nImport only if you trust this document. A newer revision replaces that session; an equal or older revision keeps your current conversation.",
+                "Session document · {}.\nImport only if you trust this document. A newer revision replaces that session and its entire message history; an equal or older revision keeps your current conversation.",
                 format_bytes(bytes.len() as u64),
             ),
             ImportPayload::Vault(inspection) => {
@@ -466,27 +468,7 @@ impl Data {
         if !self.accepts(operation) || !self.committing {
             return false;
         }
-        self.finish_work(result.map(|report| match report {
-            ImportReport::Session(report) => match report.status {
-                sessions::ImportStatus::Applied => format!("Imported session (revision {}).", report.revision),
-                _ => format!("Session was not applied ({}, revision {}).", report.status.as_str(), report.revision),
-            },
-            ImportReport::Vault(report) => {
-                let mut message = format!(
-                    "Imported archive: {} sessions inserted, {} kept; {} messages inserted, {} kept; {} summaries and {} journal entries inserted.",
-                    report.sessions_inserted, report.sessions_skipped,
-                    report.messages_inserted, report.messages_skipped,
-                    report.summaries_inserted, report.journal_entries_inserted,
-                );
-                let cards_processed = report.applied.iter().any(|id| id == "characters");
-                if cards_processed { message.push_str(" Character records processed."); }
-                let not_applied: Vec<_> = report.not_applied.iter().filter_map(|id| {
-                    if cards_processed && id == "characters" { Some("Character files") } else { domain_label(id) }
-                }).collect();
-                if !not_applied.is_empty() { message.push_str(&format!(" Not applied: {}.", not_applied.join(", "))); }
-                message
-            }
-        }));
+        self.finish_work(result.map(ImportReport::receipt));
         true
     }
 
@@ -532,8 +514,62 @@ impl Data {
                 Some(ExportSource::Vault(_)) => {
                     "Archive export cancelled. No backup was saved.".into()
                 }
-                None => "Cancelled; nothing was changed.".into(),
+                None => DocumentError::Cancelled.to_string(),
             });
+        }
+    }
+}
+
+impl ImportReport {
+    pub(crate) fn applied(&self) -> bool {
+        match self {
+            Self::Session(report) => report.status == sessions::ImportStatus::Applied,
+            Self::Vault(_) => true,
+        }
+    }
+
+    pub(crate) fn receipt(self) -> String {
+        match self {
+            Self::Session(report) => match report.status {
+                sessions::ImportStatus::Applied => {
+                    format!("Imported session (revision {}).", report.revision)
+                }
+                _ => format!(
+                    "Session was not applied ({}, revision {}).",
+                    report.status.as_str(),
+                    report.revision
+                ),
+            },
+            Self::Vault(report) => {
+                let mut message = format!(
+                    "Imported archive: {} sessions inserted, {} kept; {} messages inserted, {} kept; {} summaries and {} journal entries inserted.",
+                    report.sessions_inserted,
+                    report.sessions_skipped,
+                    report.messages_inserted,
+                    report.messages_skipped,
+                    report.summaries_inserted,
+                    report.journal_entries_inserted,
+                );
+                let cards_processed = report.applied.iter().any(|id| id == "characters");
+                if cards_processed {
+                    message.push_str(" Character records processed.");
+                }
+                let not_applied: Vec<_> = report
+                    .not_applied
+                    .iter()
+                    .filter_map(|id| {
+                        if cards_processed && id == "characters" {
+                            Some("Character files")
+                        } else {
+                            domain_label(id)
+                        }
+                    })
+                    .collect();
+                if !not_applied.is_empty() {
+                    message.push_str(&format!(" Not applied: {}.", not_applied.join(", ")));
+                }
+                message
+            }
         }
     }
 }
@@ -620,7 +656,7 @@ fn pick_import(s: &mut State, tx: &mut Tx, kind: DocumentKind) {
         match answer {
             Ok(None) => {
                 let message = match kind {
-                    DocumentKind::Session => "Session import cancelled. No file was selected.",
+                    DocumentKind::Session => SESSION_IMPORT_CANCELLED,
                     DocumentKind::Vault => "Archive import cancelled. No file was selected.",
                 };
                 s.data.finish_work(Ok(message.into()));
@@ -714,13 +750,7 @@ fn confirm(s: &mut State, expected: &ImportOperation) {
     s.task(
         move |runtime| async move { apply_import(&runtime, pending).await },
         move |s, result| {
-            let applied = match &result {
-                Ok(ImportReport::Session(report)) => {
-                    report.status == sessions::ImportStatus::Applied
-                }
-                Ok(ImportReport::Vault(_)) => true,
-                Err(_) => false,
-            };
+            let applied = result.as_ref().is_ok_and(ImportReport::applied);
             if s.data.finish_apply(&operation, result) && applied {
                 s.refresh();
                 refresh(s);

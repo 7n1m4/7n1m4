@@ -245,19 +245,6 @@ class _SessionsScreenState extends State<_SessionsBody> {
     );
   }
 
-  String get _query => _filterController.text.trim().toLowerCase();
-  List<Map<String, dynamic>> get _visibleSessions => _query.isEmpty
-      ? _sessions
-      : _sessions
-            .where(
-              (s) =>
-                  ((s['title'] as String?) ?? '').toLowerCase().contains(
-                    _query,
-                  ) ||
-                  ((s['id'] as String?) ?? '').toLowerCase().contains(_query),
-            )
-            .toList(growable: false);
-
   Future<void> _openChat({String? initialSessionId}) async {
     final client = widget.client;
     await Navigator.of(context).push<void>(
@@ -276,6 +263,17 @@ class _SessionsScreenState extends State<_SessionsBody> {
     final chats = (_vault?['stats'] is Map<String, dynamic>)
         ? (_vault!['stats'] as Map<String, dynamic>)['chats']
         : null;
+    late final query = _filterController.text.trim().toLowerCase();
+    late final visibleSessions = query.isEmpty
+        ? _sessions
+        : _sessions
+              .where((s) {
+                return ((s['title'] as String?) ?? '').toLowerCase().contains(
+                      query,
+                    ) ||
+                    ((s['id'] as String?) ?? '').toLowerCase().contains(query);
+              })
+              .toList(growable: false);
     return Scaffold(
       appBar: AppBar(
         title: const Text('Sessions'),
@@ -346,7 +344,7 @@ class _SessionsScreenState extends State<_SessionsBody> {
                         _loadingMore ? 'Loading more…' : 'Load more sessions',
                       ),
                     ),
-                  if (_visibleSessions.isEmpty)
+                  if (visibleSessions.isEmpty)
                     ListTile(
                       title: Text(
                         _sessions.isEmpty
@@ -356,7 +354,7 @@ class _SessionsScreenState extends State<_SessionsBody> {
                       dense: true,
                     )
                   else
-                    for (final s in _visibleSessions)
+                    for (final s in visibleSessions)
                       ListTile(
                         title: Text(
                           (s['title'] as String?) ?? (s['id'] as String?) ?? '',

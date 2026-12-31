@@ -2331,6 +2331,9 @@ impl State {
             onboarding::interrupt(self);
         }
         settings::flush(self);
+        // A failed activation can veto Quit without navigating away. Retire
+        // unconfirmed conversation bytes even when leave() won't run.
+        self.library.cancel_session_import();
         if self.interactive() && self.recover_failed_editor() {
             return false;
         }

@@ -843,6 +843,16 @@ fn closing_the_companion_cancels_a_queued_session_destination_while_chat_survive
     );
 }
 
+fn activate_library_action(ui: &mut rune::Runtime<State>, key: &str) {
+    let key = key.to_owned();
+    ui.update(|_, tx| {
+        tx.scroll_into_view(key.clone());
+        tx.focus(key, true);
+    });
+    ui.frame(0.);
+    ui.key(KeyEvent::from(Key::Enter));
+    ui.frame(0.);
+}
 #[test]
 fn closing_the_companion_cancels_a_queued_export_answer_while_chat_survives() {
     let directory = tempfile::tempdir().unwrap();
@@ -856,24 +866,298 @@ fn closing_the_companion_cancels_a_queued_export_answer_while_chat_survives() {
     ui.update(|s, _| s.navigate(Screen::Cards));
     let key = format!("card-{}", card.id);
     settle(&mut ui, |ui| visible(ui, &key));
-    let activate = |ui: &mut rune::Runtime<State>, key: String| {
-        ui.update(|_, tx| {
-            tx.scroll_into_view(key.clone());
-            tx.focus(key, true);
-        });
-        ui.frame(0.);
-        ui.key(KeyEvent::from(Key::Enter));
-        ui.frame(0.);
-    };
-    activate(&mut ui, key);
+    activate_library_action(&mut ui, &key);
     settle(&mut ui, |ui| {
         visible(ui, "card-detail") && !visible(ui, "library-working")
     });
-    activate(&mut ui, "card-export".into());
+    activate_library_action(&mut ui, "card-export");
     close_with_pending_export(&mut ui, "library-working", "answer.json");
     assert_eq!(executor.block_on(handle.cards()).unwrap(), [card]);
 }
 
+fn session_executor() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+}
+
+fn with_history(session: &anima_store::StoredSession) -> Vec<u8> {
+    format!(
+        "{}\n{}\n",
+        serde_json::json!({"type":"session", "session":session}),
+        serde_json::json!({"type":"message", "message":{
+            "id":"letter", "session_id":session.id, "role":"user",
+            "content":"See you tomorrow", "created_at":session.created_at, "metadata":{}
+        }})
+    )
+    .into_bytes()
+}
+
+fn incoming_session() -> Vec<u8> {
+    with_history(&anima_store::StoredSession {
+        id: "incoming".into(),
+        title: "Postcards".into(),
+        created_at: 1,
+        updated_at: 2,
+        metadata: serde_json::json!({}),
+    })
+}
+
+fn review_session(ui: &mut rune::Runtime<State>, bytes: Vec<u8>) {
+    settle(ui, |ui| {
+        visible(ui, "library-import-file") && !visible(ui, "library-loading")
+    });
+    activate_library_action(ui, "library-import-file");
+    ui.resolve_file_dialog_handle(Some(rune::FileHandle::from_bytes("chat.jsonl", bytes)))
+        .unwrap();
+    settle(ui, |ui| visible(ui, "session-import-confirm"));
+}
+
+fn assert_import_retired(ui: &rune::Runtime<State>) {
+    assert_eq!(ui.state.screen, Screen::Sessions);
+    assert!(visible(ui, "library-import-file"));
+    assert!(!visible(ui, "session-import-review"));
+    assert!(!visible(ui, "session-import-confirm"));
+    assert!(!visible(ui, "library-working"));
+    let handle = ui.state.runtime_handle().unwrap();
+    assert!(
+        session_executor()
+            .block_on(handle.session("incoming"))
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn session_import_back_dismisses_only_the_review() {
+    let size = (390., 844.);
+    let mut ui = test_app("contacts", size).headless_runtime_with_on_ready(size, Env::default());
+    settle(&mut ui, |ui| visible(ui, "mobile-all-sessions"));
+    ui.click("mobile-all-sessions");
+    review_session(&mut ui, incoming_session());
+    assert!(ui.back_gesture(BackGestureEvent::Started {
+        touch_y: 400.,
+        edge: rune::BackSwipeEdge::Left,
+    }));
+    assert!(ui.back_gesture(BackGestureEvent::Cancelled));
+    ui.frame(0.);
+    assert!(visible(&ui, "session-import-confirm"));
+    assert!(ui.back_gesture(BackGestureEvent::Committed));
+    settle(&mut ui, |ui| {
+        ui.presented_focus_key() == Some("library-import-file")
+    });
+    assert_import_retired(&ui);
+    review_session(&mut ui, incoming_session());
+    ui.key(KeyEvent::from(Key::BrowserBack));
+    settle(&mut ui, |ui| {
+        ui.presented_focus_key() == Some("library-import-file")
+    });
+    assert_import_retired(&ui);
+    assert!(ui.back_gesture(BackGestureEvent::Committed));
+    assert_eq!(ui.state.screen, Screen::Stage);
+}
+
+fn detached_sessions(ui: &mut rune::Runtime<State>) {
+    ui.with_window("conversation", |chat| {
+        chat.frame(0.);
+        chat.click("chat-sessions");
+    })
+    .unwrap();
+    settle(ui, |ui| visible(ui, "library-import-file"));
+}
+
+#[test]
+fn session_import_primary_close_retires_review_while_chat_survives() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut ui = detached_conversation(&directory);
+    detached_sessions(&mut ui);
+    review_session(&mut ui, incoming_session());
+    assert_eq!(ui.request_close(), rune::CloseResponse::Defer);
+    ui.frame(0.);
+    assert_import_retired(&ui);
+    // Open the same route: navigating away first would cancel the review on leave.
+    detached_sessions(&mut ui);
+    assert_import_retired(&ui);
+    settle(&mut ui, |ui| {
+        ui.with_window("conversation", |chat| {
+            chat.frame(0.);
+            node(&chat.accessibility_json(), "composer").is_some_and(|input| {
+                input.get("value").and_then(Value::as_str) == Some("Keep this unsent message")
+            })
+        })
+        .unwrap_or(false)
+    });
+}
+
+#[test]
+fn session_import_quit_after_navigation_persists_the_confirmed_history() {
+    let directory = tempfile::tempdir().unwrap();
+    let paths = ProfilePaths::preview(directory.path()).unwrap();
+    let profile = Runtime::open(paths.clone()).unwrap();
+    let executor = session_executor();
+    executor
+        .block_on(profile.handle().skip_onboarding())
+        .unwrap();
+    let mut ui = test_app_with_runtime("sessions", SIZE, profile)
+        .headless_runtime_with_on_ready(SIZE, Env::default());
+    review_session(&mut ui, incoming_session());
+    let ownership = std::fs::File::options()
+        .read(true)
+        .write(true)
+        .open(paths.data.join("anima.lock"))
+        .unwrap();
+    activate_library_action(&mut ui, "session-import-confirm");
+    assert!(visible(&ui, "library-working"));
+    assert!(!visible(&ui, "session-import-confirm"));
+    // Back and Quit run synchronously, before the next frame can apply the receipt.
+    assert!(ui.back_gesture(BackGestureEvent::Committed));
+    assert_eq!(ui.state.screen, Screen::Stage);
+    assert_eq!(
+        ui.request_quit(rune::QuitReason::User),
+        rune::QuitResponse::Defer
+    );
+    assert!(
+        ui.state.runtime_handle().is_some(),
+        "Quit abandoned the import"
+    );
+    settle(&mut ui, |ui| {
+        assert!(!visible(ui, "retry-close"), "profile shutdown failed");
+        if ui.state.runtime_handle().is_some() {
+            return false;
+        }
+        match ownership.try_lock() {
+            Ok(()) => true,
+            Err(std::fs::TryLockError::WouldBlock) => false,
+            Err(std::fs::TryLockError::Error(error)) => panic!("profile lock failed: {error}"),
+        }
+    });
+    drop(ownership);
+    let reopened = Runtime::open(paths).unwrap();
+    drop(ui);
+    executor.block_on(async {
+        let handle = reopened.handle();
+        let row = handle.session("incoming").await.unwrap().unwrap();
+        assert_eq!(row.title, "Postcards");
+        let history = handle.history(&row.id).await.unwrap();
+        let [message] = history.as_slice() else {
+            panic!("the confirmed conversation must contain its one message")
+        };
+        assert_eq!(message.id, "letter");
+        assert_eq!(message.content, "See you tomorrow");
+        reopened.shutdown().await.unwrap();
+    });
+}
+
+#[test]
+fn session_import_header_only_replacement_clears_detached_history_not_the_draft() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut ui = detached_conversation(&directory);
+    let handle = ui.state.runtime_handle().unwrap();
+    let executor = session_executor();
+    let mut row = executor.block_on(handle.active_session()).unwrap().unwrap();
+    row.updated_at += 1;
+    executor
+        .block_on(handle.import_session(with_history(&row)))
+        .unwrap();
+    let history = format!("chat-history-{}", row.id);
+    let wait_for_chat = |ui: &mut rune::Runtime<State>, content: &str| {
+        settle(ui, |ui| {
+            ui.with_window("conversation", |chat| {
+                chat.frame(0.);
+                let tree = chat.accessibility_json();
+                node(&tree, &history).is_some_and(|log| node(log, content).is_some())
+                    && node(&tree, "composer").is_some_and(|input| {
+                        input.get("value").and_then(Value::as_str)
+                            == Some("Keep this unsent message")
+                    })
+            })
+            .unwrap_or(false)
+        });
+    };
+    wait_for_chat(&mut ui, "message-letter");
+    detached_sessions(&mut ui);
+    row.updated_at += 1;
+    let header = serde_json::to_vec(&serde_json::json!({"type":"session", "session":row})).unwrap();
+    review_session(&mut ui, header);
+    activate_library_action(&mut ui, "session-import-confirm");
+    // Returning to Chat would refresh history and hide a missed invalidation.
+    wait_for_chat(&mut ui, "chat-empty");
+    assert_eq!(ui.state.screen, Screen::Sessions);
+    ui.with_window("conversation", |chat| {
+        assert!(!visible(chat, "message-letter"))
+    })
+    .unwrap();
+    assert_eq!(
+        executor.block_on(handle.active_session()).unwrap().unwrap(),
+        row
+    );
+    assert!(
+        executor
+            .block_on(handle.history(&row.id))
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn session_import_vetoed_quit_discards_review_but_keeps_activation_recovery() {
+    let directory = tempfile::tempdir().unwrap();
+    let paths = ProfilePaths::preview(directory.path()).unwrap();
+    let mut ui = detached_conversation(&directory);
+    let handle = ui.state.runtime_handle().unwrap();
+    let executor = session_executor();
+    let first = executor.block_on(handle.active_session()).unwrap().unwrap();
+    let second = executor
+        .block_on(handle.create_session_with_metadata("Evening", first.metadata))
+        .unwrap();
+    let db = rusqlite::Connection::open(paths.data.join("airi.sqlite")).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER reject_insert BEFORE INSERT ON settings WHEN new.key='settings/chat'
+         BEGIN SELECT RAISE(ABORT,'activation rejected'); END;
+         CREATE TRIGGER reject_update BEFORE UPDATE ON settings WHEN new.key='settings/chat'
+         BEGIN SELECT RAISE(ABORT,'activation rejected'); END;",
+    )
+    .unwrap();
+    detached_sessions(&mut ui);
+    let key = format!("session-{}", second.id);
+    settle(&mut ui, |ui| visible(ui, &key));
+    activate_library_action(&mut ui, &key);
+    settle(&mut ui, |ui| {
+        visible(ui, "session-open") && !visible(ui, "library-working")
+    });
+    activate_library_action(&mut ui, "session-open");
+    settle(&mut ui, |ui| visible(ui, "retry-activation"));
+    detached_sessions(&mut ui);
+    review_session(&mut ui, incoming_session());
+    assert_eq!(
+        ui.request_quit(rune::QuitReason::User),
+        rune::QuitResponse::Defer
+    );
+    ui.frame(0.);
+    assert_import_retired(&ui);
+    assert!(visible(&ui, "retry-activation"));
+    assert_eq!(
+        executor
+            .block_on(handle.active_session())
+            .unwrap()
+            .unwrap()
+            .id,
+        first.id
+    );
+    db.execute_batch("DROP TRIGGER reject_insert; DROP TRIGGER reject_update;")
+        .unwrap();
+    ui.click("retry-activation");
+    settle(&mut ui, |ui| {
+        !visible(ui, "session-activation-error")
+            && executor
+                .block_on(handle.active_session())
+                .unwrap()
+                .unwrap()
+                .id
+                == second.id
+    });
+}
 #[test]
 fn provider_setup_back_preserves_the_composer_and_the_phone_session_return_route() {
     let executor = tokio::runtime::Builder::new_current_thread()

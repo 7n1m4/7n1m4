@@ -22,6 +22,8 @@ description: >-
 
 ## Manual transfer and recovery
 
+In Conversations, `library.rs::pick_session_import` calls `data::prepare_import`. `SessionImport::Review` shows the size and warns about replacing history. Cancel or Back discards the selection. Only `confirm_import` passes the reviewed bytes to `data::apply_import` for JSONL parsing and import; never reopen the path.
+
 `crates/anima-runtime/src/transfer.rs` exposes `export_session`, `save_session` and `import_session`. `crates/anima-core/src/sessions.rs` bounds exports at 8 MiB, never a prefix. `import_jsonl` applies a new/newer revision atomically; identical, older and divergent equal revisions report `Duplicate`, `Older` and `Conflict`. Only `Applied` indicates replacement. Do not log the document or add automatic sync.
 
 For a lost draft inspect [composer ownership](../airi-desktop-chatbox/references/composer.md); for an unfinished turn inspect [cancellation](../airi-interaction-pipelines/references/cancellation.md). `apps/flutter/lib/features/sessions/sessions_screen.dart` is a comparison for visible states, not a routing dependency.
