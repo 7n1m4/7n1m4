@@ -125,8 +125,8 @@ pub enum SessionError {
     /// Re-encoding an existing row could silently change an opaque number.
     #[error("Saved data contains a number that cannot be safely rewritten.")]
     UnsafeRewrite,
-    /// Deletion requested cancellation of an accepted turn; retry after terminal.
-    #[error("conversation is stopping; retry deletion when the turn has finished")]
+    /// An accepted turn still owns this conversation.
+    #[error("retry deletion when the current turn has finished")]
     Busy,
 }
 
@@ -374,6 +374,56 @@ impl RuntimeHandle {
                 services.publish(AppEvent::SessionsChanged);
             }
             Ok(session)
+        })
+        .await
+    }
+
+    /// Delete one exact stored message from the reviewed history, without
+    /// cancelling a turn. Imported message IDs may be empty or contain spaces.
+    /// Returns the new history revision, or `None` for a stale or missing row.
+    pub async fn delete_message(
+        &self,
+        session_id: &str,
+        message_id: &str,
+        expected_revision: u64,
+    ) -> Result<Option<u64>, SessionError> {
+        let session_id = session_id.to_owned();
+        let message_id = message_id.to_owned();
+        self.write(move |services| {
+            valid_id(&session_id)?;
+            if services.turns.history_revision(&session_id) != expected_revision {
+                return Ok(None);
+            }
+            if services.turns.has_active(&session_id) {
+                return Err(SessionError::Busy);
+            }
+            let deleted = services.core.db.with_connection(|connection| {
+                let transaction = connection.unchecked_transaction()?;
+                if transaction.execute(
+                    "delete from messages where session_id = ?1 and id = ?2",
+                    anima_store::params![session_id, message_id],
+                )? == 0
+                {
+                    return Ok(false);
+                }
+                // JSONL compares updated_at, not the runtime history revision.
+                // Guard the increment so SQLite cannot promote overflow to REAL.
+                let touched = transaction.execute(
+                    "update sessions set updated_at = max(created_at, updated_at + 1, ?2)
+                     where id = ?1 and updated_at < ?3",
+                    anima_store::params![session_id, now_ms()?, i64::MAX],
+                )?;
+                anyhow::ensure!(touched == 1, "session revision was not advanced");
+                transaction.commit()?;
+                Ok(true)
+            })?;
+            if !deleted {
+                return Ok(None);
+            }
+            services.turns.invalidate_history(&session_id);
+            let revision = services.turns.history_revision(&session_id);
+            services.publish(AppEvent::SessionsChanged);
+            Ok(Some(revision))
         })
         .await
     }

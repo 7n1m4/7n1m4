@@ -1937,6 +1937,286 @@ fn closing_during_admission_clears_only_the_sent_draft_even_when_parked() {
     }
 }
 
+const DELETE_REVIEW: &str = "chat-delete-review";
+const DELETE_CONFIRM: &str = "chat-delete-confirm";
+const DELETE_CANCEL: &str = "chat-delete-cancel";
+// An imported ID can be the same word as a confirmation action.
+const DELETE_TARGET: &str = "chat-delete-open-confirm";
+
+async fn import_delete_rows(
+    handle: &anima_runtime::RuntimeHandle,
+    session: &str,
+    rows: &[(&str, &str)],
+) {
+    let mut row = handle.session(session).await.unwrap().unwrap();
+    row.updated_at += 1;
+    let mut source = serde_json::json!({"type":"session", "session":row}).to_string();
+    for (index, (id, content)) in rows.iter().enumerate() {
+        source.push('\n');
+        source.push_str(
+            &serde_json::json!({"type":"message", "message":{
+                "id":id, "session_id":session, "role":"user", "content":content,
+                "created_at":index + 1, "metadata":{}
+            }})
+            .to_string(),
+        );
+    }
+    handle.import_session(source.into_bytes()).await.unwrap();
+}
+
+fn reveal_delete_review(rt: &mut Runtime<State>) {
+    wait_for(rt, |tree| {
+        node(tree, DELETE_CONFIRM).is_some() && !is_disabled(tree, DELETE_CONFIRM)
+    });
+    reveal_phone_action(rt, DELETE_REVIEW);
+    let tree = rt.accessibility_json();
+    assert!(text_in(&tree, "Delete this message?"));
+    let elements = rt.elements();
+    for key in [DELETE_CANCEL, DELETE_CONFIRM] {
+        let button = phone_element(&elements, key);
+        assert!(
+            !button.text_cut && button.visible[2] >= 48. && button.visible[3] >= 48.,
+            "{key}"
+        );
+        assert!(rt.find(key).is_some());
+    }
+}
+
+fn open_delete_review(rt: &mut Runtime<State>, key: &'static str) {
+    reveal_phone_action(rt, key);
+    assert_eq!(
+        node(&rt.accessibility_json(), key).unwrap()["name"].as_str(),
+        Some("Delete message")
+    );
+    rt.click(key);
+    reveal_delete_review(rt);
+}
+
+#[test]
+fn message_delete_keeps_duplicate_reply_draft_and_attachment_until_its_own_confirm() {
+    let (_root, executor, mut rt, handle, session, _) = fixture(ChatSendMode::Enter);
+    executor.block_on(import_delete_rows(
+        &handle,
+        &session,
+        &[("kept", "Again"), ("confirm", "Again")],
+    ));
+    wait_for(&mut rt, |tree| {
+        composer_ready(tree)
+            && node(tree, "reply-kept").is_some()
+            && node(tree, DELETE_TARGET).is_some()
+    });
+    let history = || executor.block_on(handle.history(&session)).unwrap();
+    let original = history();
+    assert_eq!(original[0].id, "kept");
+    assert_eq!(original[1].id, "confirm");
+    rt.click("composer");
+    type_text(&mut rt, "My draft\n");
+    reveal_phone_action(&mut rt, "reply-kept");
+    rt.click("reply-kept");
+    pick_chat_images(
+        &mut rt,
+        vec![FileHandle::from_bytes("draft.png", tiny_png(BLUE))],
+    );
+    let draft = editor(&rt);
+    assert!(draft.contains("> Again\n\n") && draft.contains("My draft"));
+    let assert_draft = |rt: &mut Runtime<State>, replying| {
+        assert_eq!(editor(rt), draft);
+        assert_eq!(
+            node(&rt.accessibility_json(), "chat-reply-preview").is_some(),
+            replying
+        );
+        assert_preview(rt, 0, "draft.png", BLUE);
+    };
+    for dismiss in [None, Some(Key::Escape), Some(Key::BrowserBack)] {
+        open_delete_review(&mut rt, DELETE_TARGET);
+        if let Some(key) = dismiss {
+            rt.key(key.into());
+        } else {
+            capture::save(
+                &mut rt,
+                "ANIMA_CP_CAPTURE_DIR",
+                DELETE_REVIEW,
+                "cp1-desktop",
+            );
+            rt.click(DELETE_CANCEL);
+        }
+        wait_for(&mut rt, |tree| {
+            node(tree, DELETE_CONFIRM).is_none()
+                && node(tree, DELETE_TARGET).is_some()
+                && composer_ready(tree)
+        });
+        assert_eq!(history(), original);
+        assert_draft(&mut rt, true);
+    }
+
+    open_delete_review(&mut rt, DELETE_TARGET);
+    rt.click(DELETE_CONFIRM);
+    wait_for(&mut rt, |tree| {
+        node(tree, "message-confirm").is_none()
+            && node(tree, "message-kept").is_some()
+            && node(tree, DELETE_CONFIRM).is_none()
+            && composer_ready(tree)
+    });
+    assert_eq!(history(), original[..1]);
+    assert_draft(&mut rt, true);
+    open_delete_review(&mut rt, "chat-delete-open-kept");
+    rt.click(DELETE_CONFIRM);
+    wait_for(&mut rt, |tree| {
+        node(tree, "chat-empty").is_some() && composer_ready(tree)
+    });
+    assert!(history().is_empty());
+    assert_draft(&mut rt, false);
+}
+
+#[test]
+fn message_delete_blocks_new_chat_and_recovers_from_a_failed_write() {
+    let (root, executor, mut rt, handle, session, _) =
+        fixture_scene("legacy", ChatSendMode::Enter, None);
+    executor.block_on(import_delete_rows(
+        &handle,
+        &session,
+        &[("confirm", "Quote me")],
+    ));
+    wait_for(&mut rt, |tree| {
+        composer_ready(tree) && node(tree, "reply-confirm").is_some()
+    });
+    rt.click("composer");
+    type_text(&mut rt, "Still writing");
+    reveal_phone_action(&mut rt, "reply-confirm");
+    rt.click("reply-confirm");
+    rt.frame(DT);
+    let draft = editor(&rt);
+    assert!(draft.contains("Still writing") && draft.contains("> Quote me"));
+    let original = executor.block_on(handle.history(&session)).unwrap();
+    let db = chat_db(&root);
+    db.execute_batch(
+        "CREATE TRIGGER deny_delete BEFORE DELETE ON messages WHEN OLD.id = 'confirm'
+         BEGIN SELECT RAISE(ABORT, 'private deletion failure'); END;",
+    )
+    .unwrap();
+    open_delete_review(&mut rt, DELETE_TARGET);
+    let new_ready =
+        |tree: &Value| node(tree, "chat-new").is_some() && !is_disabled(tree, "chat-new");
+    assert!(new_ready(&rt.accessibility_json()));
+    let before = executor.block_on(handle.sessions()).unwrap();
+    let release = park_writer(&executor, &handle);
+    rt.click(DELETE_CONFIRM);
+    rt.frame(DT);
+    let tree = rt.accessibility_json();
+    assert!(is_disabled(&tree, "chat-new"));
+    assert!(is_disabled(&tree, DELETE_TARGET));
+    rt.click("chat-new");
+    rt.frame(DT);
+    release.send(()).unwrap();
+    wait_for(&mut rt, |tree| node(tree, "chat-delete-error").is_some());
+    let tree = rt.accessibility_json();
+    assert!(new_ready(&tree));
+    let alert = node(&tree, "chat-delete-error").unwrap();
+    assert!(text_in(alert, "delete") && !text_in(&tree, "private deletion failure"));
+    assert!(node(&tree, "chat-delete-dismiss").is_some() && node(&tree, "chat-retry").is_none());
+    assert!(node(&tree, "chat-reply-preview").is_some());
+    assert_eq!(editor(&rt), draft);
+    assert_eq!(
+        executor.block_on(handle.history(&session)).unwrap(),
+        original
+    );
+
+    db.execute_batch("DROP TRIGGER deny_delete;").unwrap();
+    open_delete_review(&mut rt, DELETE_TARGET);
+    assert!(node(&rt.accessibility_json(), "chat-delete-error").is_none());
+    rt.click(DELETE_CONFIRM);
+    wait_for(&mut rt, |tree| {
+        node(tree, "chat-empty").is_some() && composer_ready(tree) && new_ready(tree)
+    });
+    assert!(node(&rt.accessibility_json(), "chat-reply-preview").is_none());
+    assert_eq!(editor(&rt), draft);
+    assert!(
+        executor
+            .block_on(handle.history(&session))
+            .unwrap()
+            .is_empty()
+    );
+    let sessions = executor.block_on(handle.sessions()).unwrap();
+    assert_eq!(sessions.len(), before.len());
+    assert!(
+        sessions
+            .iter()
+            .all(|row| before.iter().any(|old| old.id == row.id))
+    );
+}
+
+#[test]
+fn message_delete_phone_rejects_held_review_and_same_id_replacement() {
+    let (_root, executor, mut rt, handle, session, _) =
+        fixture_scene("phone", ChatSendMode::Enter, None);
+    rt.set_viewport((390., 844.), 1.);
+    rt.set_safe_area([47., 0., 34., 0.]);
+    let import =
+        |body: &str| executor.block_on(import_delete_rows(&handle, &session, &[("confirm", body)]));
+    let history = || executor.block_on(handle.history(&session)).unwrap();
+    import("Old message");
+    wait_for(&mut rt, |tree| {
+        composer_ready(tree) && node(tree, DELETE_TARGET).is_some()
+    });
+    let original = history();
+    open_delete_review(&mut rt, DELETE_TARGET);
+    capture::save(&mut rt, "ANIMA_CP_CAPTURE_DIR", DELETE_REVIEW, "cp1-phone");
+    assert!(rt.back_gesture(rune::BackGestureEvent::Cancelled));
+    rt.frame(DT);
+    assert!(node(&rt.accessibility_json(), DELETE_CONFIRM).is_some());
+    assert!(rt.back_gesture(rune::BackGestureEvent::Committed));
+    wait_for(&mut rt, |tree| {
+        node(tree, DELETE_CONFIRM).is_none() && node(tree, DELETE_TARGET).is_some()
+    });
+    assert_eq!(history(), original);
+
+    open_delete_review(&mut rt, DELETE_TARGET);
+    for replace in [false, true] {
+        let (x, y) = rt.find(DELETE_CONFIRM).unwrap();
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.frame(DT);
+        assert!(rt.pressing());
+        if replace {
+            import("New message");
+            wait_for(&mut rt, |tree| {
+                text_in(tree, "New message") && node(tree, DELETE_TARGET).is_some()
+            });
+        } else {
+            rt.key(Key::Escape.into());
+            rt.frame(DT);
+        }
+        assert!(node(&rt.accessibility_json(), DELETE_CONFIRM).is_none());
+        let before = history();
+        assert_eq!(before.len(), 1);
+        assert_eq!(before[0].id, "confirm");
+        assert_eq!(
+            before[0].content,
+            if replace {
+                "New message"
+            } else {
+                "Old message"
+            }
+        );
+        // Reopen by keyboard without releasing or synthesizing a second pointer press.
+        rt.update(|_, tx| tx.focus(DELETE_TARGET, true));
+        rt.frame(DT);
+        rt.key(Key::Enter.into());
+        reveal_delete_review(&mut rt);
+        assert_eq!(rt.find(DELETE_CONFIRM), Some((x, y)));
+        rt.pointer_up(x, y);
+        rt.frame(DT);
+        let tree = rt.accessibility_json();
+        assert!(node(&tree, DELETE_CONFIRM).is_some() && !is_disabled(&tree, DELETE_CONFIRM));
+        assert_eq!(history(), before);
+    }
+    rt.click(DELETE_CONFIRM);
+    wait_for(&mut rt, |tree| {
+        node(tree, "chat-empty").is_some() && composer_ready(tree)
+    });
+    assert!(history().is_empty());
+}
+
 #[test]
 fn imported_replacement_discards_old_rows_and_retry_but_not_the_draft() {
     let (_directory, executor, mut rt, handle, id, _) = fixture(ChatSendMode::Enter);
@@ -3864,6 +4144,7 @@ fn phone_empty_history_fits_above_images_and_image_only_swipes_never_quote_or_fo
     assert!(node(row, &format!("chat-copy-{}", image.id)).is_none());
     assert!(node(row, &format!("reply-{}", image.id)).is_none());
     assert!(node(row, &format!("chat-fork-{}", image.id)).is_some());
+    assert!(node(row, &format!("chat-delete-open-{}", image.id)).is_some());
 
     let swipe = |rt: &mut Runtime<State>, id: &str, dx: f32| {
         rt.settle_all();

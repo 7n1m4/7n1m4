@@ -879,59 +879,49 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final draft = _drafts[_SettingsSection.chat]!;
     final values = draft.values;
     final enabled = draft.loaded && !_settingsBusy;
+    const sendItems = <DropdownMenuItem<String>>[
+      DropdownMenuItem(value: 'enter', child: Text('Enter')),
+      DropdownMenuItem(value: 'ctrl-enter', child: Text('Ctrl+Enter')),
+      DropdownMenuItem(value: 'double-enter', child: Text('Double Enter')),
+    ];
+    const shortcuts = [
+      (
+        key: Key('chat-send-mode'),
+        field: 'sendMode',
+        decoration: InputDecoration(labelText: 'Send shortcut'),
+        allowed: chatSendModes,
+        fallback: 'enter',
+        items: sendItems,
+      ),
+      (
+        key: Key('chat-suggest-mode'),
+        field: 'suggestMode',
+        decoration: InputDecoration(labelText: 'Suggestion shortcut'),
+        allowed: chatSuggestModes,
+        fallback: 'double-enter',
+        items: <DropdownMenuItem<String>>[
+          ...sendItems,
+          DropdownMenuItem(value: 'disabled', child: Text('Disabled')),
+        ],
+      ),
+    ];
     return _buildCard(
       _SettingsSection.chat,
       children: <Widget>[
-        DropdownButtonFormField<String>(
-          key: const Key('chat-send-mode'),
-          initialValue: _chatModeValue(
-            values['sendMode'],
-            chatSendModes,
-            'enter',
+        for (final shortcut in shortcuts)
+          DropdownButtonFormField<String>(
+            key: shortcut.key,
+            initialValue: _chatModeValue(
+              values[shortcut.field],
+              shortcut.allowed,
+              shortcut.fallback,
+            ),
+            decoration: shortcut.decoration,
+            items: shortcut.items,
+            onChanged: enabled
+                ? (value) => _edit(_SettingsSection.chat, shortcut.field, value)
+                : null,
           ),
-          decoration: const InputDecoration(labelText: 'Send shortcut'),
-          items: const <DropdownMenuItem<String>>[
-            DropdownMenuItem<String>(value: 'enter', child: Text('Enter')),
-            DropdownMenuItem<String>(
-              value: 'ctrl-enter',
-              child: Text('Ctrl+Enter'),
-            ),
-            DropdownMenuItem<String>(
-              value: 'double-enter',
-              child: Text('Double Enter'),
-            ),
-          ],
-          onChanged: enabled
-              ? (value) => _edit(_SettingsSection.chat, 'sendMode', value)
-              : null,
-        ),
-        DropdownButtonFormField<String>(
-          key: const Key('chat-suggest-mode'),
-          initialValue: _chatModeValue(
-            values['suggestMode'],
-            chatSuggestModes,
-            'double-enter',
-          ),
-          decoration: const InputDecoration(labelText: 'Suggestion shortcut'),
-          items: const <DropdownMenuItem<String>>[
-            DropdownMenuItem<String>(value: 'enter', child: Text('Enter')),
-            DropdownMenuItem<String>(
-              value: 'ctrl-enter',
-              child: Text('Ctrl+Enter'),
-            ),
-            DropdownMenuItem<String>(
-              value: 'double-enter',
-              child: Text('Double Enter'),
-            ),
-            DropdownMenuItem<String>(
-              value: 'disabled',
-              child: Text('Disabled'),
-            ),
-          ],
-          onChanged: enabled
-              ? (value) => _edit(_SettingsSection.chat, 'suggestMode', value)
-              : null,
-        ),
         TextField(
           key: const Key('chat-stream-idle-timeout-ms'),
           controller: _chatTimeout,

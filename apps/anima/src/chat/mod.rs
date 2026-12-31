@@ -2,6 +2,7 @@
 
 pub(crate) mod add;
 pub(crate) mod character_flags;
+mod delete;
 mod drafts;
 mod pacing;
 pub(crate) mod provider_hint;
@@ -213,6 +214,8 @@ pub(crate) struct Chat {
     style_visit: u64,
     flags: character_flags::Flags,
     reply: Option<(String, String)>,
+    deletion: Option<delete::Deletion>,
+    delete_epoch: u64,
     suggestion_generation: u64,
     suggesting: bool,
     suggestion_guidance: Option<String>,
@@ -266,6 +269,8 @@ impl Default for Chat {
             style_visit: 0,
             flags: character_flags::Flags::default(),
             reply: None,
+            deletion: None,
+            delete_epoch: 0,
             suggestion_generation: 0,
             suggesting: false,
             suggestion_guidance: None,
@@ -332,8 +337,10 @@ impl Chat {
         .then_some(self.speech.enabled)
     }
 
-    pub(crate) fn creating(&self) -> bool {
-        self.creating
+    // A pending deletion can reset the history generation and retire the
+    // callback that would open a newly created conversation.
+    pub(crate) fn creation_blocked(&self) -> bool {
+        self.creating || self.deleting()
     }
 
     pub(crate) fn has_parked_draft(&self) -> bool {
@@ -372,6 +379,7 @@ impl Chat {
         self.loading = true;
         self.error = None;
         self.reply = None;
+        self.deletion = None;
         self.follows = true;
         self.add.close();
         self.send_key_return = None;
@@ -534,6 +542,7 @@ pub(crate) fn poll(s: &mut State) -> bool {
     }
     let edited = s.chat.draft.observe();
     let add_dismissed = add::dismiss_stale(s);
+    let delete_dismissed = delete::dismiss_stale(s);
     if edited {
         // An existing conversation can immediately admit a replacement after
         // cancellation. A first Send may already have allocated its session:
@@ -552,7 +561,12 @@ pub(crate) fn poll(s: &mut State) -> bool {
         s.chat.draft.error = None;
     }
     let filler_changed = pacing::poll(s);
-    drafts::dispatch(s) || edited || dismissed || add_dismissed || filler_changed
+    drafts::dispatch(s)
+        || edited
+        || dismissed
+        || add_dismissed
+        || delete_dismissed
+        || filler_changed
 }
 
 fn history_revision(s: &State) -> Option<u64> {
@@ -624,7 +638,7 @@ pub(crate) fn refresh(s: &mut State) {
         return;
     };
     if revision != s.chat.history_revision {
-        s.chat.reset_history(revision);
+        s.chat.replace_history(revision);
         s.cancel_pending_speech();
         stage::captions::refresh(s);
     }
@@ -804,7 +818,7 @@ pub(crate) fn new_chat_character(s: &State) -> Option<&str> {
 }
 
 pub(crate) fn create_conversation(s: &mut State, fork: Option<ForkPoint>) {
-    if !s.interactive() || s.selecting_chat() || s.chat.creating {
+    if !s.interactive() || s.selecting_chat() || s.chat.creation_blocked() {
         return;
     }
     let branching = fork.is_some();
@@ -884,6 +898,7 @@ fn editor_ready(s: &State) -> bool {
     s.interactive()
         && !s.selecting_chat()
         && !s.chat.loading
+        && !s.chat.deleting()
         && !s.chat_card_id.is_empty()
         && s.session_id == s.chat.session
 }
@@ -1499,6 +1514,10 @@ fn reply_to(s: &mut State, id: &str) -> bool {
     }
     quoted.push('\n');
     s.chat.input.insert(&quoted);
+    // A new choice, even if later dismissed, supersedes any pre-reload marker.
+    if let Some(delete::Deletion::Reloaded(reply)) = &mut s.chat.deletion {
+        *reply = None;
+    }
     s.chat.reply = Some((id.to_owned(), source));
     poll(s);
     true
@@ -1643,11 +1662,43 @@ fn bubble(
             .font(t.kit.ty.small),
         );
     }
-    let mut actions = row().gap(8.0).w_full().min_w(0.0).flex_wrap();
     let drag = Arc::<str>::from(id);
+    content
+        .child(message_actions(s, &drag, actionable, created_at.is_some()))
+        .touch_drag_axis(true)
+        .claims_drag_axis(true)
+        .on_drag(move |s: &mut State, event: &mut rune::Drag, tx: &mut Tx| {
+            crate::adaptive::swipe_contacts(s, event, tx);
+            // A same-ID stream can acquire text while a finger is down. The
+            // original row and the current source must both permit a reply.
+            if event.phase == rune::Phase::Down {
+                event.data = if actionable && !delete::reviewing(s, &drag) {
+                    1.0
+                } else {
+                    0.0
+                };
+            } else if event.phase == rune::Phase::Up
+                && event.data == 1.0
+                && !event.cancelled()
+                && event.dx <= -56.0
+                && -event.dx > event.dy.abs()
+                && !delete::reviewing(s, &drag)
+                && reply_to(s, &drag)
+            {
+                tx.focus("composer", true);
+            }
+        })
+}
+
+fn message_actions(s: &State, id: &Arc<str>, actionable: bool, stored: bool) -> El {
+    if stored && let Some(review) = delete::review(s, id) {
+        return review;
+    }
+    let t = s.conversation_theme();
+    let mut actions = row().gap(8.0).w_full().min_w(0.0).flex_wrap();
     if actionable {
-        let reply = drag.clone();
-        let copy = drag.clone();
+        let reply = id.clone();
+        let copy = id.clone();
         actions.push_child(
             theme::button(t, &format!("reply-{id}"), "Reply", move |s| {
                 reply_to(s, &reply);
@@ -1668,7 +1719,7 @@ fn bubble(
             .preserve_focus_on_press(true),
         );
     }
-    let fork = drag.clone();
+    let fork = id.clone();
     actions.push_child(
         theme::button(t, &format!("chat-fork-{id}"), "Fork here", move |s| {
             create_conversation(s, Some(ForkPoint::ThroughMessage(fork.to_string())));
@@ -1676,33 +1727,16 @@ fn bubble(
         .disabled(
             s.selecting_chat()
                 || s.chat.busy()
-                || s.chat.creating
+                || s.chat.creation_blocked()
                 || s.chat.loading
-                || created_at.is_none(),
+                || !stored,
         )
         .preserve_focus_on_press(true),
     );
-    content = content
-        .child(actions)
-        .touch_drag_axis(true)
-        .claims_drag_axis(true)
-        .on_drag(move |s: &mut State, event: &mut rune::Drag, tx: &mut Tx| {
-            crate::adaptive::swipe_contacts(s, event, tx);
-            // A same-ID stream can acquire text while a finger is down. The
-            // original row and the current source must both permit a reply.
-            if event.phase == rune::Phase::Down {
-                event.data = if actionable { 1.0 } else { 0.0 };
-            } else if event.phase == rune::Phase::Up
-                && event.data == 1.0
-                && !event.cancelled()
-                && event.dx <= -56.0
-                && -event.dx > event.dy.abs()
-                && reply_to(s, &drag)
-            {
-                tx.focus("composer", true);
-            }
-        });
-    content
+    if stored {
+        actions.push_child(delete::trigger(s, id.clone()));
+    }
+    actions
 }
 
 fn row_count(s: &State) -> usize {
@@ -2380,7 +2414,7 @@ pub(crate) fn body(s: &State, _cx: &mut Cx<State>) -> El {
         notices.content.push_child(history(s));
         body = conversation_notices(s, notices).content;
     }
-    body.child(composer(s, action_height))
+    delete::with_back(s, body.child(composer(s, action_height)))
 }
 
 fn conversation_tools(s: &State, mut body: Notices) -> Notices {
@@ -2401,7 +2435,9 @@ fn conversation_tools(s: &State, mut body: Notices) -> Notices {
             theme::button(t, "chat-fork", "Fork conversation", |s| {
                 create_conversation(s, Some(ForkPoint::All))
             })
-            .disabled(s.selecting_chat() || s.chat.busy() || s.chat.creating || s.chat.loading)
+            .disabled(
+                s.selecting_chat() || s.chat.busy() || s.chat.creation_blocked() || s.chat.loading,
+            )
             .preserve_focus_on_press(true),
         );
     }
@@ -2413,6 +2449,9 @@ fn conversation_tools(s: &State, mut body: Notices) -> Notices {
 
 fn conversation_notices(s: &State, mut body: Notices) -> Notices {
     let t = s.conversation_theme();
+    if let Some(failure) = delete::failure(s) {
+        body = body.action(failure);
+    }
     if let Some(message) = s.chat.saves.error().or(s.chat.error) {
         body = body
             .child(error(t, "chat-error", message))
@@ -2602,7 +2641,7 @@ fn session_column(s: &State) -> El {
         .child(theme::title(t, "Conversations").wrap_anywhere())
         .child(
             theme::button(t, "chat-new", "New chat", |s| create_conversation(s, None))
-                .disabled(s.selecting_chat() || s.chat.creating),
+                .disabled(s.selecting_chat() || s.chat.creation_blocked()),
         );
     if let Some(flags) = character_flags::group(s) {
         column = column.child(flags);

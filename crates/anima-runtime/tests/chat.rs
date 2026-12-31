@@ -1580,6 +1580,12 @@ async fn replacement_refuses_active_generation_and_retires_previous_turn_cursor_
         .await
         .unwrap();
     let held = call(&mut calls).await;
+    let accepted = handle.history(&id).await.unwrap();
+    assert!(matches!(
+        handle.delete_message(&id, &accepted[0].id, revision).await,
+        Err(SessionError::Busy)
+    ));
+    assert_eq!(handle.history(&id).await.unwrap(), accepted);
     row.updated_at = i64::MAX;
     row.title = "New history".into();
     let replacement =

@@ -1197,6 +1197,148 @@ async fn failed_universe_retag_rolls_back_session_and_all_artifact_changes() {
 }
 
 #[tokio::test]
+async fn message_deletion_scopes_exact_ids_invalidates_pages_and_survives_reopen() {
+    let id = " thread ";
+    let keep = message("item", id, "user", "same", i64::MAX - 1);
+    let target = message(" item ", id, "user", "same", keep.created_at);
+    let foreign = message("foreign", "thread", "user", "same", 10);
+    let (_directory, paths) = fixture(|database| {
+        for session in [id, "thread", "unrelated"] {
+            SessionRepo::new(database.clone())
+                .create(session, session)
+                .unwrap();
+        }
+        for row in [&keep, &target, &foreign] {
+            MessageRepo::new(database.clone()).insert(row).unwrap();
+        }
+    });
+    let runtime = Runtime::open(paths.clone()).unwrap();
+    let handle = runtime.handle();
+    let revision = handle.history_revision(id).unwrap();
+    let size = PageSize::new(1).unwrap();
+    let page = handle.history_page(id, size, None).await.unwrap();
+    let before = handle.export_session(id).await.unwrap();
+    // Another session can change between review and confirmation.
+    handle.delete_session("unrelated").await.unwrap();
+    let mut events = handle.subscribe();
+    for missing in ["absent", foreign.id.as_str()] {
+        assert_eq!(
+            handle.delete_message(id, missing, revision).await.unwrap(),
+            None
+        );
+    }
+    assert_eq!(handle.history_revision(id).unwrap(), revision);
+    assert_eq!(handle.export_session(id).await.unwrap(), before);
+    assert_eq!(changed(&mut events), 0);
+
+    let saved = handle
+        .delete_message(id, &target.id, revision)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_ne!(saved, revision);
+    assert_eq!(handle.history_revision(id).unwrap(), saved);
+    assert_eq!(changed(&mut events), 1);
+    assert!(matches!(
+        handle
+            .history_page(id, size, Some(page.next.unwrap()))
+            .await,
+        Err(SessionError::InvalidCursor)
+    ));
+    let older = handle.import_session(before).await.unwrap();
+    assert_eq!(older.status, anima_core::sessions::ImportStatus::Older);
+    assert_eq!(older.revision, i64::MAX);
+    runtime.shutdown().await.unwrap();
+    drop(runtime);
+    let reopened = Runtime::open(paths).unwrap();
+    assert_eq!(reopened.handle().history(id).await.unwrap(), [keep]);
+    assert_eq!(
+        reopened.handle().history("thread").await.unwrap(),
+        [foreign]
+    );
+    reopened.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn message_deletion_rejects_review_of_replaced_history_even_with_the_same_ids() {
+    let (_directory, paths) = fixture(|_| {});
+    let runtime = Runtime::open(paths).unwrap();
+    let handle = runtime.handle();
+    let document = |at: i64, content: &str| {
+        let header = json!({"type":"session", "session":{
+            "id":"s", "title":"Reviewed", "created_at":1, "updated_at":at, "metadata":{}
+        }});
+        let row = json!({"type":"message", "message":message("", "s", "user", content, 2)});
+        format!("{header}\n{row}\n").into_bytes()
+    };
+    handle
+        .import_session(document(3, "original"))
+        .await
+        .unwrap();
+    let reviewed = handle.history_revision("s").unwrap();
+    handle
+        .import_session(document(4, "replacement"))
+        .await
+        .unwrap();
+    let current = handle.history_revision("s").unwrap();
+    let mut events = handle.subscribe();
+    assert_eq!(
+        handle.delete_message("s", "", reviewed).await.unwrap(),
+        None
+    );
+    assert_eq!(handle.history_revision("s").unwrap(), current);
+    assert_eq!(
+        handle.history("s").await.unwrap(),
+        [message("", "s", "user", "replacement", 2)]
+    );
+    assert_eq!(changed(&mut events), 0);
+    // Even an empty imported message ID is a real key, not a missing choice.
+    assert!(handle
+        .delete_message("s", "", current)
+        .await
+        .unwrap()
+        .is_some());
+    assert!(handle.history("s").await.unwrap().is_empty());
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn message_deletion_rolls_back_when_the_session_revision_cannot_advance() {
+    let (_directory, paths) = fixture(|database| {
+        for (id, at) in [("rejected", 10), ("exhausted", i64::MAX)] {
+            SessionRepo::new(database.clone()).create(id, id).unwrap();
+            MessageRepo::new(database.clone())
+                .insert(&message(id, id, "assistant", "keep", at))
+                .unwrap();
+        }
+        database
+            .with_connection(|connection| {
+                connection.execute_batch(
+                    "create trigger reject_touch before update of updated_at on sessions
+                     when old.id = 'rejected' begin select raise(abort, 'fixture rejects touch'); end;",
+                )?;
+                Ok(())
+            })
+            .unwrap();
+    });
+    let runtime = Runtime::open(paths).unwrap();
+    let handle = runtime.handle();
+    let mut events = handle.subscribe();
+    for id in ["rejected", "exhausted"] {
+        let before = handle.export_session(id).await.unwrap();
+        let revision = handle.history_revision(id).unwrap();
+        assert!(matches!(
+            handle.delete_message(id, id, revision).await,
+            Err(SessionError::Runtime(anima_runtime::RuntimeError::Store))
+        ));
+        assert_eq!(handle.export_session(id).await.unwrap(), before);
+        assert_eq!(handle.history_revision(id).unwrap(), revision);
+    }
+    assert_eq!(changed(&mut events), 0);
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn deletion_cascades_only_the_requested_session_and_is_idempotent() {
     let (_directory, paths) = fixture(|database| {
         for id in ["drop-session", "keep-session"] {

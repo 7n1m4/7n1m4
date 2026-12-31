@@ -346,7 +346,7 @@ fn contacts(s: &State) -> El {
                         chat::create_conversation(s, None);
                     })
                     .w_full()
-                    .disabled(s.selecting_chat() || s.chat.creating()),
+                    .disabled(s.selecting_chat() || s.chat.creation_blocked()),
                 ),
         );
         if s.adaptive.creation_failed {
