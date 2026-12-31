@@ -36,21 +36,33 @@ replace unrelated metadata or restore dream chips already consumed by chat.
    Preserve the inactive key. Only absent `greetings` uses `first_mes`. An
    empty list opens blank and accepts a first entry. Repair a malformed list
    or first slot before editing it. Replacing the first greeting keeps the tail.
-4. `GENERATION_NUMBERS` maps the numeric controls to
+4. **Use generation overrides** edits the draft until Save or Create. A missing
+   `extensions.airi.generation.enabled` opens Off. Editing numbers never turns
+   it on. Turning it off keeps the numbers editable and saves `false` when the
+   card opened On. If the checkbox is untouched or returned to its opening
+   state, leave `CardFormEdits::generation_enabled` unset. The raw JSON then
+   decides the flag, even when another form field changes. Import JSON creates
+   a separate card from the raw document, not the form controls.
+5. `GENERATION_NUMBERS` maps the numeric controls to
    `extensions.airi.generation.known.{maxTokens,temperature,topP,contextWidth}`.
+   With overrides On, Chat requests use valid saved values for Maximum tokens
+   (a positive whole `u32`), Temperature and Top P. Off leaves those options
+   to the normal chat settings. Check the outgoing request in
+   `crates/anima-runtime/tests/chat.rs`: the profile still selects the account
+   and model, and the checkbox grants no tool access. Saving `contextWidth`
+   does not establish that an inference backend uses it.
    Reject invalid numbers. Validate `compaction.strategy` with the core
    `AiriCompactionStrategy` (`none`, `prune`, `winnow`, `distill`). Clearing a
    control removes its key, not unrelated options, `minKeepTurns`, vendor data
-   or a tool allowlist. `contextWidth` is a document field, not proof that an
-   inference backend uses it. Don't reconstruct the document from a typed view.
-5. `begin_write` invalidates older list work. Send the opened `StoredCard` as
+   or a tool allowlist. Don't reconstruct the document from a typed view.
+6. `begin_write` invalidates older list work. Send the opened `StoredCard` as
    the update baseline. A changed stage background or consumed dream can make
    the draft stale; retain it for explicit reconciliation, never replay it
    against the newer row automatically. On success reopen the committed
    `StoredCard`; on failure keep the form editable with `library-error` and no
    stale success message. Refreshing rows, liking a card, selecting an
    [outfit](../airi-modular-outfits-system/SKILL.md) or exporting saved JSON
-   must not submit the draft. Import is a separate new-record action.
+   must not submit the draft.
 
 For format details see [card schema](../airi-card-schema/SKILL.md); for list
 and selection see [card library](../airi-card-manager-hub/SKILL.md).

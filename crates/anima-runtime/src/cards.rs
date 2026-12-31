@@ -785,6 +785,8 @@ pub struct CardFormEdits<'a> {
     pub system_prompt: Option<&'a str>,
     /// First native greeting, or CC first message if there is no native list.
     pub greeting: Option<&'a str>,
+    /// Explicitly enable or disable generation overrides without clearing the preset.
+    pub generation_enabled: Option<bool>,
     /// Output token budget.
     pub max_tokens: Option<Option<serde_json::Number>>,
     /// Sampling temperature.
@@ -882,8 +884,8 @@ impl CardFormEdits<'_> {
                 ));
             }
         }
-        if !known.is_empty() || self.strategy.is_some() {
-            let generation = generation_edits(data, known, self.strategy)?;
+        if self.generation_enabled.is_some() || !known.is_empty() || self.strategy.is_some() {
+            let generation = generation_edits(data, self.generation_enabled, known, self.strategy)?;
             fields.push((
                 "extensions",
                 Edit::field("airi", Edit::field("generation", generation)),
@@ -900,6 +902,7 @@ impl CardFormEdits<'_> {
 
 fn generation_edits(
     data: &Value,
+    enabled: Option<bool>,
     known: Fields,
     strategy: Option<Option<AiriCompactionStrategy>>,
 ) -> Result<Edit, CardError> {
@@ -914,6 +917,9 @@ fn generation_edits(
     let airi = object(&extensions["airi"])?;
     let generation = object(&airi["generation"])?;
     let mut fields = Vec::new();
+    if let Some(enabled) = enabled {
+        fields.push(("enabled", Edit::Set(Value::Bool(enabled))));
+    }
     if !known.is_empty() {
         object(&generation["known"])?;
         fields.push(("known", Edit::Object(known)));

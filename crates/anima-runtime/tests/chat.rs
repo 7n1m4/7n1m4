@@ -2347,6 +2347,9 @@ async fn shutdown_cancels_preregistered_queue_and_reopen_keeps_only_durable_rows
 
 #[tokio::test]
 async fn explicit_chat_selection_outranks_the_stored_card_account_and_model() {
+    use anima_core::settings::ChatProviderSettings;
+    use anima_runtime::cards::CardFormEdits;
+
     let temporary = tempfile::tempdir().unwrap();
     let (selected, mut calls) = provider(HashMap::new());
     let (other, mut redirected) = provider(HashMap::new());
@@ -2362,16 +2365,16 @@ async fn explicit_chat_selection_outranks_the_stored_card_account_and_model() {
         .select_provider("controlled", "selected-model")
         .await
         .unwrap();
-    let document = serde_json::json!({
+    let mut document = serde_json::json!({
         "name": "Mira", "extensions": {"airi": {"generation": {
-            "enabled": true, "provider": "other", "model": "card-model", "known": {"temperature": 0.35}
+            "provider": "other", "model": "card-model",
+            "known": {"temperature": 0.35, "topP": 0.9, "maxTokens": 128, "allowedTools": ["bash"]}
         }}}
     });
-    let card = handle
+    let mut card = handle
         .create_card("Mira", document.to_string())
         .await
         .unwrap();
-    let saved = handle.export_card(&card.id).await.unwrap();
     let session = handle
         .create_session_with_metadata(
             "Private conversation",
@@ -2379,32 +2382,60 @@ async fn explicit_chat_selection_outranks_the_stored_card_account_and_model() {
         )
         .await
         .unwrap();
-    let revision = handle.history_revision(&session.id).unwrap();
-    handle
-        .send_for_character(
-            request(&session.id, "A private question"),
-            &card.id,
-            revision,
-            None,
-            &TurnAdmission::default(),
-        )
-        .await
+    for enabled in [false, true, false] {
+        let edited = CardFormEdits {
+            generation_enabled: Some(enabled),
+            ..Default::default()
+        }
+        .apply(&card.document)
         .unwrap();
-    let selected_call = call(&mut calls).await;
-    assert_eq!(selected_call.request.model, "selected-model");
-    assert_eq!(selected_call.request.temperature, Some(0.35));
-    finish(
-        selected_call,
-        [ChatChunk::text("Here"), ChatChunk::finish("stop")],
-    );
-    assert_eq!(
-        terminal(&handle, &session.id).await.outcome,
-        Some(TurnOutcome::Complete)
-    );
-    assert!(redirected.try_recv().is_err());
-    let history = handle.history(&session.id).await.unwrap();
-    assert_eq!(history[1].metadata["providerId"], "controlled");
-    assert_eq!(handle.export_card(&card.id).await.unwrap(), saved);
+        card = handle
+            .update_card_if_unchanged(card, "Mira", edited)
+            .await
+            .unwrap();
+        document["extensions"]["airi"]["generation"]["enabled"] = enabled.into();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&card.document).unwrap(),
+            document
+        );
+
+        let revision = handle.history_revision(&session.id).unwrap();
+        handle
+            .send_for_character(
+                request(&session.id, "A private question"),
+                &card.id,
+                revision,
+                None,
+                &TurnAdmission::default(),
+            )
+            .await
+            .unwrap();
+        let selected_call = call(&mut calls).await;
+        let outgoing = &selected_call.request;
+        assert_eq!(outgoing.model, "selected-model");
+        assert_eq!(outgoing.temperature, enabled.then_some(0.35));
+        assert_eq!(outgoing.top_p, enabled.then_some(0.9));
+        assert_eq!(outgoing.max_tokens, enabled.then_some(128));
+        assert!(outgoing.tools.is_empty());
+        finish(
+            selected_call,
+            [ChatChunk::text("Here"), ChatChunk::finish("stop")],
+        );
+        let turn = terminal(&handle, &session.id).await;
+        assert_eq!(turn.outcome, Some(TurnOutcome::Complete));
+        assert_eq!(turn.character_id, card.id);
+        assert!(redirected.try_recv().is_err());
+        let history = handle.history(&session.id).await.unwrap();
+        let reply = history
+            .iter()
+            .find(|row| row.id == turn.message_id)
+            .unwrap();
+        assert_eq!(reply.metadata["providerId"], "controlled");
+        let selected = handle.settings::<ChatProviderSettings>().await.unwrap();
+        assert_eq!(selected.active_provider, "controlled");
+        assert_eq!(selected.active_model, "selected-model");
+        assert_eq!(handle.export_card(&card.id).await.unwrap(), card.document);
+    }
     runtime.shutdown().await.unwrap();
 }
 

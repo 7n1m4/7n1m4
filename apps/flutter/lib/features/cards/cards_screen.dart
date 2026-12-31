@@ -51,10 +51,13 @@ class _CardsScreenState extends State<CardsScreen> {
   final TextEditingController _personalityController = TextEditingController();
   final TextEditingController _scenarioController = TextEditingController();
   final TextEditingController _greetingsController = TextEditingController();
-  final TextEditingController _maxTokensController = TextEditingController();
-  final TextEditingController _temperatureController = TextEditingController();
-  final TextEditingController _topPController = TextEditingController();
-  final TextEditingController _contextWidthController = TextEditingController();
+  // Insertion order determines both field order and the first validation error.
+  final _generationNumbers = <String, TextEditingController>{
+    'maxTokens': TextEditingController(),
+    'temperature': TextEditingController(),
+    'topP': TextEditingController(),
+    'contextWidth': TextEditingController(),
+  };
   final TextEditingController _compactionStrategyController =
       TextEditingController();
   List<Map<String, dynamic>> _cards = const <Map<String, dynamic>>[];
@@ -101,10 +104,9 @@ class _CardsScreenState extends State<CardsScreen> {
     _personalityController.dispose();
     _scenarioController.dispose();
     _greetingsController.dispose();
-    _maxTokensController.dispose();
-    _temperatureController.dispose();
-    _topPController.dispose();
-    _contextWidthController.dispose();
+    for (final controller in _generationNumbers.values) {
+      controller.dispose();
+    }
     _compactionStrategyController.dispose();
     super.dispose();
   }
@@ -543,16 +545,12 @@ class _CardsScreenState extends State<CardsScreen> {
     final known = generation is Map<String, dynamic>
         ? generation['known']
         : null;
-    if (known is Map<String, dynamic>) {
-      _maxTokensController.text = known['maxTokens']?.toString() ?? '';
-      _temperatureController.text = known['temperature']?.toString() ?? '';
-      _topPController.text = known['topP']?.toString() ?? '';
-      _contextWidthController.text = known['contextWidth']?.toString() ?? '';
-    } else {
-      _maxTokensController.clear();
-      _temperatureController.clear();
-      _topPController.clear();
-      _contextWidthController.clear();
+    for (final field in _generationNumbers.entries) {
+      if (known is Map<String, dynamic>) {
+        field.value.text = known[field.key]?.toString() ?? '';
+      } else {
+        field.value.clear();
+      }
     }
     final compaction = generation is Map<String, dynamic>
         ? generation['compaction']
@@ -594,42 +592,16 @@ class _CardsScreenState extends State<CardsScreen> {
       setState(() => _error = 'A name is required.');
       return;
     }
-    // Validate generation number fields.
-    final maxTokensText = _maxTokensController.text.trim();
-    final temperatureText = _temperatureController.text.trim();
-    final topPText = _topPController.text.trim();
-    final contextWidthText = _contextWidthController.text.trim();
-    num? maxTokens;
-    num? temperature;
-    num? topP;
-    num? contextWidth;
-    if (maxTokensText.isNotEmpty) {
-      maxTokens = num.tryParse(maxTokensText);
-      if (maxTokens == null) {
-        setState(() => _error = 'maxTokens must be a number.');
+    final numbers = <String, num>{};
+    for (final field in _generationNumbers.entries) {
+      final text = field.value.text.trim();
+      if (text.isEmpty) continue;
+      final value = num.tryParse(text);
+      if (value == null) {
+        setState(() => _error = '${field.key} must be a number.');
         return;
       }
-    }
-    if (temperatureText.isNotEmpty) {
-      temperature = num.tryParse(temperatureText);
-      if (temperature == null) {
-        setState(() => _error = 'temperature must be a number.');
-        return;
-      }
-    }
-    if (topPText.isNotEmpty) {
-      topP = num.tryParse(topPText);
-      if (topP == null) {
-        setState(() => _error = 'topP must be a number.');
-        return;
-      }
-    }
-    if (contextWidthText.isNotEmpty) {
-      contextWidth = num.tryParse(contextWidthText);
-      if (contextWidth == null) {
-        setState(() => _error = 'contextWidth must be a number.');
-        return;
-      }
+      numbers[field.key] = value;
     }
     final compactionStrategy = _compactionStrategyController.text.trim();
     if (compactionStrategy.isNotEmpty &&
@@ -687,38 +659,19 @@ class _CardsScreenState extends State<CardsScreen> {
 
     // Apply typed generation fields.
     final existingAiri = _airiExtensions(document);
-    final hasGenerationInput =
-        maxTokensText.isNotEmpty ||
-        temperatureText.isNotEmpty ||
-        topPText.isNotEmpty ||
-        contextWidthText.isNotEmpty ||
-        compactionStrategy.isNotEmpty;
-    Map<String, dynamic>? airi;
-    if (existingAiri != null || hasGenerationInput) {
-      airi = existingAiri ?? _ensureAiriExtensions(document);
-    }
-    if (airi != null) {
+    if (existingAiri != null ||
+        numbers.isNotEmpty ||
+        compactionStrategy.isNotEmpty) {
+      final airi = existingAiri ?? _ensureAiriExtensions(document);
       final generation = _ensureMap(airi, 'generation');
       final known = _ensureMap(generation, 'known');
-      if (maxTokensText.isNotEmpty) {
-        known['maxTokens'] = maxTokens;
-      } else if (known.containsKey('maxTokens')) {
-        known.remove('maxTokens');
-      }
-      if (temperatureText.isNotEmpty) {
-        known['temperature'] = temperature;
-      } else if (known.containsKey('temperature')) {
-        known.remove('temperature');
-      }
-      if (topPText.isNotEmpty) {
-        known['topP'] = topP;
-      } else if (known.containsKey('topP')) {
-        known.remove('topP');
-      }
-      if (contextWidthText.isNotEmpty) {
-        known['contextWidth'] = contextWidth;
-      } else if (known.containsKey('contextWidth')) {
-        known.remove('contextWidth');
+      for (final key in _generationNumbers.keys) {
+        final value = numbers[key];
+        if (value == null) {
+          known.remove(key);
+        } else {
+          known[key] = value;
+        }
       }
       if (compactionStrategy.isNotEmpty) {
         final compaction = _ensureMap(generation, 'compaction');
@@ -1010,34 +963,12 @@ class _CardsScreenState extends State<CardsScreen> {
                               labelText: 'greetings',
                             ),
                           ),
-                          TextField(
-                            controller: _maxTokensController,
-                            decoration: const InputDecoration(
-                              labelText: 'maxTokens',
+                          for (final field in _generationNumbers.entries)
+                            TextField(
+                              controller: field.value,
+                              decoration: InputDecoration(labelText: field.key),
+                              keyboardType: TextInputType.number,
                             ),
-                            keyboardType: TextInputType.number,
-                          ),
-                          TextField(
-                            controller: _temperatureController,
-                            decoration: const InputDecoration(
-                              labelText: 'temperature',
-                            ),
-                            keyboardType: TextInputType.number,
-                          ),
-                          TextField(
-                            controller: _topPController,
-                            decoration: const InputDecoration(
-                              labelText: 'topP',
-                            ),
-                            keyboardType: TextInputType.number,
-                          ),
-                          TextField(
-                            controller: _contextWidthController,
-                            decoration: const InputDecoration(
-                              labelText: 'contextWidth',
-                            ),
-                            keyboardType: TextInputType.number,
-                          ),
                           TextField(
                             controller: _compactionStrategyController,
                             decoration: const InputDecoration(

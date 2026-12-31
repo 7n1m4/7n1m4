@@ -356,6 +356,8 @@ struct CardEditor {
     system: TextEdit,
     greeting: TextEdit,
     original: [String; 5],
+    original_generation_enabled: bool,
+    generation_enabled: bool,
     numbers: [DraftField; 4],
     compaction: DraftField,
     metadata: CardMetadata,
@@ -396,6 +398,8 @@ impl CardEditor {
             editor.greeting.replace_text(&fields[4]);
             editor.original = fields;
             let generation = &data["extensions"]["airi"]["generation"];
+            editor.generation_enabled = generation["enabled"].as_bool().unwrap_or_default();
+            editor.original_generation_enabled = editor.generation_enabled;
             for (field, key) in editor.numbers.iter_mut().zip(GENERATION_NUMBERS) {
                 if let Some(number) = generation["known"][key].as_number() {
                     field.load(number.to_string());
@@ -443,6 +447,8 @@ impl CardEditor {
             scenario: changed(2),
             system_prompt: changed(3),
             greeting: changed(4),
+            generation_enabled: (self.generation_enabled != self.original_generation_enabled)
+                .then_some(self.generation_enabled),
             max_tokens: number(0)?,
             temperature: number(1)?,
             top_p: number(2)?,
@@ -1919,6 +1925,39 @@ fn card_delete_button(s: &State, key: &str, label: &str, id: &str, name: &str) -
     .disabled(!valid || !s.ready() || s.library.busy)
 }
 
+fn generation_toggle(s: &State, enabled: bool) -> El {
+    // A held press must not toggle a replacement draft, even New → New.
+    let request = s.library.request;
+    let label = if enabled {
+        "Use generation overrides · On"
+    } else {
+        "Use generation overrides · Off"
+    };
+    col()
+        .key(format!("card-generation-choice-{request}"))
+        .w_full()
+        .child(
+            theme::wrapping_button(
+                &s.theme,
+                "card-generation-enabled",
+                label,
+                false,
+                move |s| {
+                    if s.library.request == request
+                        && !s.library.busy
+                        && let Some(editor) = &mut s.library.card
+                    {
+                        editor.generation_enabled = !editor.generation_enabled;
+                    }
+                },
+            )
+            .role("checkbox")
+            .label("Use generation overrides")
+            .checked(enabled)
+            .disabled(s.library.busy),
+        )
+}
+
 fn card_form(s: &State, editor: &CardEditor, compact: bool) -> El {
     let saved = editor.saved.as_ref();
     let title = saved.map_or("New character", |card| card.name.as_str());
@@ -1980,13 +2019,14 @@ fn card_form(s: &State, editor: &CardEditor, compact: bool) -> El {
         .child(multiline(s, "card-system", "System prompt", &editor.system, |s| &mut s.library.card.as_mut().unwrap().system, 80.0))
         .child(multiline(s, "card-greeting", "First greeting", &editor.greeting, |s| &mut s.library.card.as_mut().unwrap().greeting, 80.0))
         .child(theme::title(&s.theme, "Generation settings"))
-        .child(theme::hint(&s.theme, "Optional overrides. Clear a value to remove it from this card."))
+        .child(generation_toggle(s, editor.generation_enabled))
+        .child(theme::hint(&s.theme, "Use this character’s maximum tokens, temperature and Top P in chat. Only positive whole numbers set a token limit. Turning this off keeps the values. Clear a field to remove its value."))
         .child(field(s, "card-max-tokens", "Maximum tokens", &editor.numbers[0].input, |s| &mut s.library.card.as_mut().unwrap().numbers[0].input))
         .child(field(s, "card-temperature", "Temperature", &editor.numbers[1].input, |s| &mut s.library.card.as_mut().unwrap().numbers[1].input))
         .child(field(s, "card-top-p", "Top P", &editor.numbers[2].input, |s| &mut s.library.card.as_mut().unwrap().numbers[2].input))
         .child(field(s, "card-context-width", "Context width", &editor.numbers[3].input, |s| &mut s.library.card.as_mut().unwrap().numbers[3].input))
         .child(field(s, "card-compaction", "Compaction strategy (none, prune, winnow or distill)", &editor.compaction.input, |s| &mut s.library.card.as_mut().unwrap().compaction.input))
-        .child(theme::hint(&s.theme, "Changed fields above update the JSON on Save. Untouched fields, later greetings and vendor data are kept."))
+        .child(theme::hint(&s.theme, "On Save, changed fields update the JSON below. For unchanged fields, including those reset to their original values, the JSON takes precedence. Later greetings and vendor data are kept."))
         .child(multiline(s, "card-document", "Full JSON document", &editor.document, |s| &mut s.library.card.as_mut().unwrap().document, 240.0));
     if saved.is_none() {
         form = form.child(

@@ -155,23 +155,31 @@ fn card_text<'a>(tree: &'a Value, key: &str) -> &'a str {
         .unwrap_or_else(|| panic!("missing text for {key}"))
 }
 
-fn capture_card_prompt(rt: &mut Runtime<State>, name: &str) {
-    rt.update(|_, tx| {
+fn reveal_card_control(rt: &mut Runtime<State>, key: &'static str) -> [f32; 4] {
+    rt.update(move |_, tx| {
         tx.instant();
-        tx.scroll_into_view("card-system");
+        tx.scroll_into_view(key);
     });
     rt.frame(DT);
     rt.settle_all();
     rt.frame(0.);
     let elements = rt.elements();
-    let prompt = elements
+    let control = elements
         .iter()
-        .find(|el| el.key.as_deref() == Some("card-system") && !el.exiting)
+        .find(|el| el.key.as_deref() == Some(key) && !el.exiting)
         .unwrap();
-    assert!(!prompt.text_cut && prompt.rect[2] > 0. && prompt.rect[3] > 0.);
-    for (visible, raw) in prompt.visible.into_iter().zip(prompt.rect) {
-        assert!((visible - raw).abs() < 0.5, "clipped prompt: {name}");
+    assert!(
+        !control.text_cut && control.rect[2] > 0. && control.rect[3] > 0.,
+        "{key}"
+    );
+    for (visible, raw) in control.visible.into_iter().zip(control.rect) {
+        assert!((visible - raw).abs() < 0.5, "clipped {key}");
     }
+    control.rect
+}
+
+fn capture_card_prompt(rt: &mut Runtime<State>, name: &str) {
+    reveal_card_control(rt, "card-system");
     capture::save(rt, "ANIMA_CM_CAPTURE_DIR", "card-system", name);
 }
 
@@ -352,6 +360,150 @@ fn empty_greetings_hide_first_message_and_rejected_edits_keep_the_draft() {
     assert_eq!(card_text(&tree, "card-document"), raw_only);
     assert_eq!(card_text(&tree, "card-system"), "Speak freely.");
     assert_eq!(card_text(&tree, "card-greeting"), "Hello!");
+}
+
+const GENERATION_TOGGLE: &str = "card-generation-enabled";
+
+#[test]
+fn generation_overrides_require_explicit_activation_and_survive_reopen() {
+    let executor = tokio::runtime::Runtime::new().unwrap();
+    for (size, viewport) in [(SIZE, "desktop"), ((390., 844.), "narrow")] {
+        let mut rt = anima_app::test_app("cards", size)
+            .headless_runtime_with_on_ready(size, Env::new(true, 1.));
+        wait_for(&mut rt, |rt| {
+            has(rt, "card-new") && !has(rt, "library-loading")
+        });
+        let runtime = handle(&rt);
+        rt.activate("card-new");
+        let tree = rt.accessibility_json();
+        let toggle = node(&tree, GENERATION_TOGGLE).unwrap();
+        assert_eq!(toggle["role"].as_str(), Some("check-box"));
+        assert_eq!(toggle["name"].as_str(), Some("Use generation overrides"));
+        assert!(!checked(&tree, GENERATION_TOGGLE));
+        replace(&mut rt, "card-name", "April");
+        replace(&mut rt, "card-max-tokens", "128");
+        replace(&mut rt, "card-temperature", "0.35");
+        replace(&mut rt, "card-top-p", "0.9");
+        save_card(&mut rt);
+        let created = executor.block_on(runtime.cards()).unwrap().remove(0);
+        let initial: serde_json::Value = serde_json::from_str(&created.document).unwrap();
+        assert_eq!(
+            initial.pointer("/extensions/airi/generation"),
+            Some(&json!({"known":{"maxTokens":128,"temperature":0.35,"topP":0.9}}))
+        );
+        let id = created.id;
+        let stored = || executor.block_on(runtime.card(&id)).unwrap().unwrap();
+        reopen_card(&mut rt, &id);
+        assert!(!checked(&rt.accessibility_json(), GENERATION_TOGGLE));
+
+        let raw = r#"{ "name" : "April", "extensions":{"airi":{"generation":{
+            "enabled":false, "provider":"other", "model":"card-model",
+            "known":{"maxTokens":128,"temperature":0.2,"topP":0.9,"allowedTools":[]},
+            "vendorId":18446744073709551617
+        }}} }"#;
+        replace(&mut rt, "card-document", raw);
+        save_card(&mut rt);
+        assert_eq!(stored().document, raw);
+        replace(&mut rt, "card-temperature", "0.35");
+        save_card(&mut rt);
+        let disabled = stored();
+        let mut expected: serde_json::Value = serde_json::from_str(raw).unwrap();
+        expected["extensions"]["airi"]["generation"]["known"]["temperature"] = json!(0.35);
+        assert_vendor_token(&disabled.document);
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&disabled.document).unwrap(),
+            expected
+        );
+        assert!(!checked(&rt.accessibility_json(), GENERATION_TOGGLE));
+
+        rt.activate(GENERATION_TOGGLE);
+        replace(&mut rt, "card-temperature", "NaN");
+        rt.activate("card-save");
+        let tree = rt.accessibility_json();
+        assert!(node(&tree, "library-error").is_some());
+        assert!(node(&tree, "library-status").is_none());
+        assert!(checked(&tree, GENERATION_TOGGLE));
+        assert_eq!(stored(), disabled);
+        replace(&mut rt, "card-temperature", "0.35");
+
+        // Repair returns the number to its baseline. Only the checkbox changes on both saves.
+        for (active, suffix) in [(true, "on"), (false, "off")] {
+            if !active {
+                rt.activate(GENERATION_TOGGLE);
+            }
+            save_card(&mut rt);
+            reopen_card(&mut rt, &id);
+            let saved = stored();
+            expected["extensions"]["airi"]["generation"]["enabled"] = json!(active);
+            assert_vendor_token(&saved.document);
+            assert_eq!(
+                serde_json::from_str::<serde_json::Value>(&saved.document).unwrap(),
+                expected
+            );
+            let [x, y, w, h] = reveal_card_control(&mut rt, GENERATION_TOGGLE);
+            assert!(w >= 48. && h >= 48. && rt.find(GENERATION_TOGGLE).is_some());
+            assert!(x >= 0. && y >= 0. && x + w <= size.0 + 0.5 && y + h <= size.1 + 0.5);
+            let tree = rt.accessibility_json();
+            assert_eq!(checked(&tree, GENERATION_TOGGLE), active);
+            for (key, value) in [
+                ("card-max-tokens", "128"),
+                ("card-temperature", "0.35"),
+                ("card-top-p", "0.9"),
+            ] {
+                assert_field(&tree, key, value);
+            }
+            capture::save(
+                &mut rt,
+                "ANIMA_CO_CAPTURE_DIR",
+                GENERATION_TOGGLE,
+                &format!("co1-{viewport}-{suffix}"),
+            );
+        }
+
+        // A reverted toggle is no override, even when a different typed field is dirty.
+        rt.activate(GENERATION_TOGGLE);
+        assert!(checked(&rt.accessibility_json(), GENERATION_TOGGLE));
+        rt.activate(GENERATION_TOGGLE);
+        assert!(!checked(&rt.accessibility_json(), GENERATION_TOGGLE));
+        let raw_on = raw.replace("\"enabled\":false", "\"enabled\":true");
+        replace(&mut rt, "card-document", &raw_on);
+        replace(&mut rt, "card-description", "A navigator");
+        save_card(&mut rt);
+        reopen_card(&mut rt, &id);
+        let mixed = stored();
+        let mut expected: serde_json::Value = serde_json::from_str(&raw_on).unwrap();
+        expected["description"] = json!("A navigator");
+        assert_vendor_token(&mixed.document);
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&mixed.document).unwrap(),
+            expected
+        );
+        assert!(checked(&rt.accessibility_json(), GENERATION_TOGGLE));
+    }
+}
+
+#[test]
+fn held_generation_toggle_cannot_enable_a_replacement_draft() {
+    let mut rt = start("cards");
+    rt.activate("card-new");
+    replace(&mut rt, "card-name", "First draft");
+    assert_field(&rt.accessibility_json(), "card-name", "First draft");
+    reveal_card_control(&mut rt, GENERATION_TOGGLE);
+    let (x, y) = rt.find(GENERATION_TOGGLE).unwrap();
+    rt.pointer_move(x, y);
+    rt.pointer_down(x, y);
+    rt.frame(DT);
+    assert!(rt.pressing());
+    rt.activate("card-new");
+    assert_field(&rt.accessibility_json(), "card-name", "");
+    reveal_card_control(&mut rt, GENERATION_TOGGLE);
+    assert_eq!(rt.find(GENERATION_TOGGLE), Some((x, y)));
+    rt.pointer_up(x, y);
+    rt.frame(DT);
+    assert!(!checked(&rt.accessibility_json(), GENERATION_TOGGLE));
+    rt.click(GENERATION_TOGGLE);
+    rt.frame(DT);
+    assert!(checked(&rt.accessibility_json(), GENERATION_TOGGLE));
 }
 
 #[test]
@@ -3457,7 +3609,7 @@ fn session_import_held_confirm_and_cancel_cannot_act_on_a_replacement() {
     }
 }
 
-fn assert_session_field(tree: &Value, key: &str, expected: &str) {
+fn assert_field(tree: &Value, key: &str, expected: &str) {
     fn value(tree: &Value) -> Option<&str> {
         tree.get("value")
             .and_then(Value::as_str)
@@ -3500,8 +3652,8 @@ fn session_import_preserves_filter_loaded_prefix_selection_and_dirty_editor() {
         node(&pending, "session-detail").unwrap(),
         "edited"
     ));
-    assert_session_field(&pending, "session-title", "Unsent title");
-    assert_session_field(&pending, "session-universe", "draft-world");
+    assert_field(&pending, "session-title", "Unsent title");
+    assert_field(&pending, "session-universe", "draft-world");
     db.execute_batch("COMMIT").unwrap();
     assert_eq!(session_receipt(&mut rt), "Imported session (revision 7).");
     assert_eq!(session_name(&rt, "session-edited"), "Imported star chart");
@@ -3519,7 +3671,7 @@ fn session_import_preserves_filter_loaded_prefix_selection_and_dirty_editor() {
         ("session-universe", "draft-world"),
         ("session-character", "new-reader"),
     ] {
-        assert_session_field(&tree, key, value);
+        assert_field(&tree, key, value);
     }
     let executor = tokio::runtime::Runtime::new().unwrap();
     let runtime = handle(&rt);
@@ -3623,7 +3775,7 @@ fn session_import_review_fits_desktop_and_keyboard_phone() {
         });
         let tree = rt.accessibility_json();
         assert!(has_name(node(&tree, "session-detail").unwrap(), &active.id));
-        assert_session_field(&tree, "session-universe", "keep-this-edit");
+        assert_field(&tree, "session-universe", "keep-this-edit");
         assert!(
             executor
                 .block_on(handle(&rt).session("new"))
