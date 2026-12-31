@@ -4022,6 +4022,221 @@ fn assert_preview(rt: &mut Runtime<State>, slot: usize, name: &str, color: [u8; 
     );
 }
 
+// Standard base64 of solid 2×2 RGBA PNGs: two filter-0 scanlines of RED or BLUE,
+// zlib-compressed into IDAT. JSONL needs the stored bytes, not picker thumbnails.
+const RED_PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAEUlEQVR4nGP4z8DwH4QZYAwAR8oH+WdZbrcAAAAASUVORK5CYII=";
+const BLUE_PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAEElEQVR4nGNgYPj/H4KhDAA/0gf5tBJPzQAAAABJRU5ErkJggg==";
+const PHOTO: &str = "chat-image-open-0-photo";
+const VIEWER: &str = "chat-image-preview";
+
+async fn import_saved_images(
+    handle: &anima_runtime::RuntimeHandle,
+    session: &str,
+    caption: &str,
+    images: &[&str],
+    tail: &str,
+) {
+    let mut row = handle.session(session).await.unwrap().unwrap();
+    row.updated_at += 1;
+    let files: Vec<_> = images
+        .iter()
+        .map(|data| serde_json::json!({"fileName":"twin.png", "mimeType":"image/png", "data":data}))
+        .collect();
+    let mut source = format!(
+        "{}\n{}",
+        serde_json::json!({"type":"session", "session":row}),
+        serde_json::json!({"type":"message", "message":{
+            "id":"photo", "session_id":session, "role":"user", "content":caption,
+            "created_at":1, "metadata":{"attachments":files}
+        }})
+    );
+    if !tail.is_empty() {
+        source.push('\n');
+        source.push_str(
+            &serde_json::json!({"type":"message", "message":{
+                "id":"tail", "session_id":session, "role":"assistant", "content":tail,
+                "created_at":2, "metadata":{}
+            }})
+            .to_string(),
+        );
+    }
+    handle.import_session(source.into_bytes()).await.unwrap();
+}
+
+#[track_caller]
+fn open_saved_image(
+    rt: &mut Runtime<State>,
+    key: &'static str,
+    ordinal: &str,
+    color: Option<[u8; 4]>,
+) -> f32 {
+    reveal_phone_action(rt, key);
+    let top = {
+        let elements = rt.elements();
+        let opener = phone_element(&elements, key);
+        assert_eq!(opener.role, "button");
+        assert_eq!(
+            opener.accessible_name.as_deref(),
+            Some(format!("View image: twin.png, {ordinal}").as_str())
+        );
+        opener.rect[1]
+    };
+    rt.click(key);
+    wait_for(rt, |tree| {
+        node(tree, "chat-image-content").is_some() || node(tree, "chat-image-unavailable").is_some()
+    });
+    rt.settle_all();
+    rt.frame(0.);
+    let elements = rt.elements();
+    let modal = phone_element(&elements, VIEWER);
+    assert_eq!(modal.role, "dialog");
+    assert_eq!(modal.accessible_name.as_deref(), Some("Image preview"));
+    let close = phone_element(&elements, "chat-image-close");
+    assert!(close.visible[2] >= 48. && close.visible[3] >= 48. && !close.text_cut);
+    assert!(rt.find("chat-image-close").is_some());
+    if let Some(expected) = color {
+        let image = phone_element(&elements, "chat-image-content");
+        assert_eq!(image.role, "img");
+        assert_eq!(image.accessible_name.as_deref(), Some("twin.png"));
+        assert!(image.visible[2] > 0. && image.visible[3] > 0.);
+        for (visible, raw) in image.visible.into_iter().zip(image.rect) {
+            assert!((visible - raw).abs() < 0.5, "clipped preview");
+        }
+        rt.capture_subtree_pixels("chat-image-content")
+            .unwrap()
+            .with_rgba(|w, h, pixels| {
+                let center = ((h / 2 * w + w / 2) * 4) as usize;
+                assert_eq!(&pixels[center..center + 4], &expected, "{key}");
+            })
+            .unwrap();
+    } else {
+        let tree = rt.accessibility_json();
+        assert!(text_in(
+            node(&tree, "chat-image-unavailable").unwrap(),
+            "This image is unavailable."
+        ));
+        assert!(node(&tree, "chat-image-content").is_none() && !text_in(&tree, "private-asset"));
+    }
+    top
+}
+
+#[test]
+fn saved_image_preview_desktop_preserves_reader_and_selects_duplicate_names() {
+    let (_root, executor, mut rt, handle, session, _) = fixture(ChatSendMode::Enter);
+    executor.block_on(import_saved_images(
+        &handle,
+        &session,
+        "Photographs",
+        &[RED_PNG, "airi-asset://private-asset", BLUE_PNG],
+        &"A later paragraph.\n\n".repeat(24),
+    ));
+    wait_for(&mut rt, |tree| {
+        composer_ready(tree) && node(tree, "message-tail").is_some()
+    });
+    let history = executor.block_on(handle.history(&session)).unwrap();
+    rt.click("composer");
+    type_text(&mut rt, "An unsent thought");
+    rt.settle_all();
+    rt.frame(0.);
+    let [x, y, w, h] = phone_element(&rt.elements(), &format!("chat-history-{session}")).rect;
+    rt.wheel(x + w * 0.5, y + h * 0.5, 4096.);
+    wait_for(&mut rt, |tree| {
+        node(tree, "chat-latest").is_some() && node(tree, "message-photo").is_some()
+    });
+    for (key, ordinal, color, dismiss) in [
+        (PHOTO, "1 of 3", Some(RED), None),
+        (
+            "chat-image-open-2-photo",
+            "3 of 3",
+            Some(BLUE),
+            Some(Key::Escape),
+        ),
+        (
+            "chat-image-open-1-photo",
+            "2 of 3",
+            None,
+            Some(Key::BrowserBack),
+        ),
+    ] {
+        let before = open_saved_image(&mut rt, key, ordinal, color);
+        let keyboard = dismiss.is_some();
+        if let Some(dismiss) = dismiss {
+            rt.key(dismiss.into());
+        } else {
+            capture::save(&mut rt, "ANIMA_CQ_CAPTURE_DIR", VIEWER, "cq1-desktop");
+            rt.click("chat-image-close");
+        }
+        wait_for(&mut rt, |tree| {
+            node(tree, VIEWER).is_none() && node(tree, "chat-latest").is_some()
+        });
+        rt.settle_all();
+        rt.frame(0.);
+        let elements = rt.elements();
+        let opener = phone_element(&elements, key);
+        assert!(
+            (opener.rect[1] - before).abs() < 1.,
+            "reader moved after dismissal"
+        );
+        if keyboard {
+            assert!(opener.focused, "keyboard focus did not return to {key}");
+        }
+        assert_eq!(editor(&rt), "An unsent thought");
+    }
+    assert_eq!(
+        executor.block_on(handle.history(&session)).unwrap(),
+        history
+    );
+}
+
+#[test]
+fn saved_image_preview_phone_back_and_replacement_retire_prior_pixels() {
+    let (_root, executor, mut rt, handle, session, _) =
+        fixture_scene("phone", ChatSendMode::Enter, None);
+    rt.set_viewport((390., 844.), 1.);
+    rt.set_safe_area([47., 0., 34., 0.]);
+    let replace = |rt: &mut Runtime<State>, caption: &str, png: &str| {
+        executor.block_on(import_saved_images(&handle, &session, caption, &[png], ""));
+        wait_for(rt, |tree| {
+            node(tree, VIEWER).is_none() && text_in(tree, caption) && composer_ready(tree)
+        });
+    };
+    replace(&mut rt, "Visit A", RED_PNG);
+    rt.click("composer");
+    type_text(&mut rt, "Still here");
+    open_saved_image(&mut rt, PHOTO, "1 of 1", Some(RED));
+    assert!(rt.back_gesture(rune::BackGestureEvent::Cancelled));
+    rt.frame(DT);
+    assert!(node(&rt.accessibility_json(), "chat-image-content").is_some());
+    assert!(rt.back_gesture(rune::BackGestureEvent::Committed));
+    wait_for(&mut rt, |tree| {
+        node(tree, VIEWER).is_none() && node(tree, PHOTO).is_some()
+    });
+    assert_eq!(editor(&rt), "Still here");
+
+    open_saved_image(&mut rt, PHOTO, "1 of 1", Some(RED));
+    replace(&mut rt, "Visit B", BLUE_PNG);
+    open_saved_image(&mut rt, PHOTO, "1 of 1", Some(BLUE));
+    capture::save(&mut rt, "ANIMA_CQ_CAPTURE_DIR", VIEWER, "cq1-phone");
+    rt.click("chat-image-close");
+    wait_for(&mut rt, |tree| {
+        node(tree, VIEWER).is_none() && node(tree, PHOTO).is_some()
+    });
+    reveal_phone_action(&mut rt, PHOTO);
+    let (x, y) = rt.find(PHOTO).unwrap();
+    rt.pointer_move(x, y);
+    rt.pointer_down(x, y);
+    rt.frame(DT);
+    assert!(rt.pressing());
+    replace(&mut rt, "Visit C", RED_PNG);
+    reveal_phone_action(&mut rt, PHOTO);
+    assert_eq!(rt.find(PHOTO), Some((x, y)));
+    rt.pointer_up(x, y);
+    rt.frame(DT);
+    assert!(node(&rt.accessibility_json(), VIEWER).is_none());
+    assert_eq!(editor(&rt), "Still here");
+    open_saved_image(&mut rt, PHOTO, "1 of 1", Some(RED));
+}
+
 fn ten_line_phone_draft(rt: &mut Runtime<State>) -> String {
     type_text(rt, "keep this");
     for _ in 0..9 {

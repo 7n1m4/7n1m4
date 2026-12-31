@@ -5,6 +5,8 @@ use anima_runtime::sessions::{ForkPoint, PageSize, SessionError, MAX_PAGE_SIZE};
 use anima_runtime::transfer::TransferError;
 use anima_runtime::{AppEvent, ProfilePaths, Runtime};
 use anima_store::{Database, MessageRepo, SessionRepo, SettingsRepo, StoredMessage, StoredSession};
+use base64::{engine::general_purpose::STANDARD, Engine as _};
+use image::{ImageFormat, Rgba, RgbaImage};
 use serde_json::{json, Value};
 use tempfile::TempDir;
 
@@ -225,6 +227,190 @@ async fn invalid_session_actions_cannot_replace_or_export_the_selected_conversat
     assert_eq!(handle.sessions().await.unwrap(), [selected]);
     assert_eq!(handle.history("kept").await.unwrap(), history);
     assert_eq!(changed(&mut events), 0);
+    runtime.shutdown().await.unwrap();
+}
+
+fn preview_png(width: u32, red: u8) -> Vec<u8> {
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    RgbaImage::from_pixel(width, 1, Rgba([red, 17, 35, 255]))
+        .write_to(&mut bytes, ImageFormat::Png)
+        .unwrap();
+    bytes.into_inner()
+}
+
+#[tokio::test]
+async fn message_image_preview_uses_exact_stored_slots_across_reopen_scrub_and_replacement() {
+    let id = " thread ";
+    let first = STANDARD.encode(preview_png(1, 23));
+    let second = STANDARD.encode(preview_png(2048, 87));
+    let mut row = message("", id, "user", &format!("data:image/png;base64,{first}"), 1);
+    row.metadata = json!({"attachments":[
+        {"fileName":"same.png", "mimeType":"image/png", "data":first},
+        null,
+        {"fileName":"same.png", "mimeType":"IMAGE/PNG", "data":second,
+         "url":"https://example.invalid/ignored"},
+        {"mimeType":"image/png", "data":""},
+        {"mimeType":"image/png", "data":first}
+    ]});
+    let (_directory, paths) = fixture(|db| {
+        for session in [id, "thread"] {
+            SessionRepo::new(db.clone())
+                .create(session, session)
+                .unwrap();
+        }
+        MessageRepo::new(db.clone()).insert(&row).unwrap();
+    });
+    let runtime = Runtime::open(paths.clone()).unwrap();
+    let handle = runtime.handle();
+    let revision = handle.history_revision(id).unwrap();
+    let mut events = handle.subscribe();
+    let pixels = handle
+        .preview_message_image(id, "", 2, revision)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(pixels.dimensions(), (1024, 1));
+    assert_eq!(pixels.get_pixel(0, 0).0, [87, 17, 35, 255]);
+    for (session, key, index) in [
+        (id, "", 1),
+        (id, "", 3),
+        (id, "", 4),
+        ("thread", "", 0),
+        (id, " ", 0),
+    ] {
+        assert!(handle
+            .preview_message_image(session, key, index, revision)
+            .await
+            .unwrap()
+            .is_none());
+    }
+    assert_eq!(changed(&mut events), 0);
+    runtime.shutdown().await.unwrap();
+    drop(runtime);
+
+    let reopened = Runtime::open(paths).unwrap();
+    let handle = reopened.handle();
+    let before = handle.history_revision(id).unwrap();
+    let original = handle
+        .preview_message_image(id, "", 0, before)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(original.get_pixel(0, 0).0, [23, 17, 35, 255]);
+    handle
+        .scrub_media(anima_runtime::transfer::ScrubDecision::WithoutBackup)
+        .await
+        .unwrap();
+    assert!(handle
+        .preview_message_image(id, "", 0, before)
+        .await
+        .unwrap()
+        .is_none());
+    let scrubbed = handle.history_revision(id).unwrap();
+    assert_eq!(
+        handle
+            .preview_message_image(id, "", 0, scrubbed)
+            .await
+            .unwrap(),
+        Some(original)
+    );
+
+    let mut session = handle.session(id).await.unwrap().unwrap();
+    session.updated_at = i64::MAX;
+    row.metadata["attachments"][0]["data"] = json!(STANDARD.encode(preview_png(1, 105)));
+    let header = json!({"type":"session", "session":session});
+    let replacement = json!({"type":"message", "message":row});
+    handle
+        .import_session(format!("{header}\n{replacement}\n").into_bytes())
+        .await
+        .unwrap();
+    assert!(handle
+        .preview_message_image(id, "", 0, scrubbed)
+        .await
+        .unwrap()
+        .is_none());
+    let current = handle.history_revision(id).unwrap();
+    let fresh = handle
+        .preview_message_image(id, "", 0, current)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(fresh.get_pixel(0, 0).0, [105, 17, 35, 255]);
+    reopened.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn message_image_preview_refuses_invalid_oversized_or_external_sources() {
+    let png = STANDARD.encode(preview_png(1, 20));
+    let mut oversized = preview_png(1, 23);
+    // One byte over the decoded limit still fits the maximum padded base64 length.
+    oversized.resize(anima_types::CHAT_ATTACHMENT_MAX_BYTES + 1, 0);
+    let cases = [
+        ("assistant", json!({"mimeType":"image/png", "data":png})),
+        ("huge-metadata", json!({"mimeType":"image/png", "data":png})),
+        ("mismatch", json!({"mimeType":"image/gif", "data":png})),
+        (
+            "malformed",
+            json!({"mimeType":"image/png", "data":"not base64"}),
+        ),
+        (
+            "corrupt",
+            json!({"mimeType":"image/png", "data":"AQIDBA=="}),
+        ),
+        (
+            "wide",
+            json!({"mimeType":"image/png", "data":STANDARD.encode(preview_png(8193, 7))}),
+        ),
+        (
+            "large",
+            json!({"mimeType":"image/png", "data":STANDARD.encode(oversized)}),
+        ),
+        (
+            "url",
+            json!({"mimeType":"image/png", "url":"https://example.invalid/image.png"}),
+        ),
+        (
+            "path",
+            json!({"mimeType":"image/png", "fileName":"/private/photo.png"}),
+        ),
+        (
+            "asset",
+            json!({"mimeType":"image/png", "data":"airi-asset://photo.png"}),
+        ),
+        (
+            "uri",
+            json!({"mimeType":"image/png", "data":format!("data:image/png;base64,{png}")}),
+        ),
+    ];
+    let (_directory, paths) = fixture(|db| {
+        SessionRepo::new(db.clone()).create("s", "test").unwrap();
+        for (id, descriptor) in &cases {
+            let role = if *id == "assistant" {
+                "assistant"
+            } else {
+                "user"
+            };
+            let mut row = message(id, "s", role, "", 1);
+            row.metadata = json!({"attachments":[descriptor]});
+            if *id == "huge-metadata" {
+                row.metadata["extension"] = Value::String("x".repeat(1024 * 1024));
+            }
+            MessageRepo::new(db.clone()).insert(&row).unwrap();
+        }
+    });
+    let runtime = Runtime::open(paths).unwrap();
+    let handle = runtime.handle();
+    let revision = handle.history_revision("s").unwrap();
+    for (id, _) in cases {
+        assert!(
+            handle
+                .preview_message_image("s", id, 0, revision)
+                .await
+                .unwrap()
+                .is_none(),
+            "{id}"
+        );
+    }
     runtime.shutdown().await.unwrap();
 }
 

@@ -1284,7 +1284,7 @@ class ChatScreenState extends State<ChatScreen> {
       setState(() {
         _messages
           ..clear()
-          ..addAll(messages.toList());
+          ..addAll(messages);
         _historyCursor = page.nextCursor;
         _historyUnavailable = false;
       });
@@ -1333,8 +1333,6 @@ class ChatScreenState extends State<ChatScreen> {
       // first, so they are prepended in their existing oldest-first order.
       final messages = await Future.wait(page.items.map(_messageFromHistory));
       if (!_readStillCurrent(generation, sid)) return;
-      final existing = _messages.toList();
-      final older = messages.toList();
       // Prepending grows the content above the viewport. Capture the current
       // geometry before the rebuild, then shift the offset by that growth so
       // the same rows stay under the user's eyes (history.vue loadMore).
@@ -1344,10 +1342,7 @@ class ChatScreenState extends State<ChatScreen> {
       final oldOffset = hadClient ? controller.offset : 0.0;
       setState(() {
         _historyCursor = page.nextCursor;
-        _messages
-          ..clear()
-          ..addAll(older)
-          ..addAll(existing);
+        _messages.insertAll(0, messages);
       });
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!_readStillCurrent(generation, sid) || !controller.hasClients) {

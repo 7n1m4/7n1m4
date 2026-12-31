@@ -14,6 +14,8 @@ use serde_json::{json, Value};
 
 use crate::{AppEvent, RuntimeError, RuntimeHandle};
 
+mod images;
+
 const CHAT_SETTINGS: &str = "settings/chat";
 
 /// Maximum number of records materialized by one paged request.

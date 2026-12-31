@@ -11,7 +11,7 @@
 
 ## Generated surfaces
 
-`completed` requires a complete assistant snapshot or stored `turnOutcome: complete`. In-progress, failed, cancelled and unsealed legacy rows never instantiate controls. `apps/anima/src/chat/surfaces.rs::render` consumes raw text before cleanup. `Turn::parse`, `validate_component` and `Budget` bound the no-asset catalog. Invalid or unsupported surfaces fall back to readable Markdown atomically. Never turn a button definition, image URI, Markdown link or `airi-asset://` string into a capability. History shows attachment names; this is not media rehydration.
+`completed` requires a complete assistant snapshot or stored `turnOutcome: complete`. In-progress, failed, cancelled and unsealed legacy rows never instantiate controls. `apps/anima/src/chat/surfaces.rs::render` consumes raw text before cleanup. `Turn::parse`, `validate_component` and `Budget` bound the no-asset catalog. Invalid or unsupported surfaces fall back to readable Markdown atomically. Never turn a button definition, image URI, Markdown link or `airi-asset://` string into a capability. For saved user images, trace the explicit preview from session, message ID, original attachment index and history revision. Read only bounded stored image data; a name, path or URL grants no access.
 
 ## Scroll and paging
 

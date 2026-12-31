@@ -45,6 +45,7 @@ fn available(s: &State) -> bool {
         && !s.selecting_chat()
         && !crate::adaptive::obscured(s)
         && !s.chat.input.is_composing()
+        && !s.chat.viewer.active()
         && !s.chat.session.is_empty()
         && s.chat.session == s.session_id
         && !s.chat.loading

@@ -4,6 +4,7 @@ pub(crate) mod add;
 pub(crate) mod character_flags;
 mod delete;
 mod drafts;
+pub(crate) mod images;
 mod pacing;
 pub(crate) mod provider_hint;
 mod send_key;
@@ -214,6 +215,7 @@ pub(crate) struct Chat {
     style_visit: u64,
     flags: character_flags::Flags,
     reply: Option<(String, String)>,
+    viewer: images::Viewer,
     deletion: Option<delete::Deletion>,
     delete_epoch: u64,
     suggestion_generation: u64,
@@ -269,6 +271,7 @@ impl Default for Chat {
             style_visit: 0,
             flags: character_flags::Flags::default(),
             reply: None,
+            viewer: images::Viewer::default(),
             deletion: None,
             delete_epoch: 0,
             suggestion_generation: 0,
@@ -379,6 +382,7 @@ impl Chat {
         self.loading = true;
         self.error = None;
         self.reply = None;
+        self.viewer.close();
         self.deletion = None;
         self.follows = true;
         self.add.close();
@@ -478,6 +482,7 @@ pub(crate) fn recover_after_close(s: &mut State) {
     invalidate_filler(s);
     let revision = s.chat.history_revision;
     s.chat.reset_history(revision);
+    s.chat.viewer.recover_after_close();
     character_flags::recover(s);
     s.chat.muted_busy = false;
     for draft in std::iter::once(&mut s.chat.draft).chain(s.chat.drafts.values_mut()) {
@@ -543,6 +548,7 @@ pub(crate) fn poll(s: &mut State) -> bool {
     let edited = s.chat.draft.observe();
     let add_dismissed = add::dismiss_stale(s);
     let delete_dismissed = delete::dismiss_stale(s);
+    let image_dismissed = images::dismiss_stale(s);
     if edited {
         // An existing conversation can immediately admit a replacement after
         // cancellation. A first Send may already have allocated its session:
@@ -566,6 +572,7 @@ pub(crate) fn poll(s: &mut State) -> bool {
         || dismissed
         || add_dismissed
         || delete_dismissed
+        || image_dismissed
         || filler_changed
 }
 
@@ -1628,23 +1635,14 @@ fn bubble(
             message_content(s, id, raw, source, assistant, completed).key("message-content"),
         );
     }
+    let drag = Arc::<str>::from(id);
     if let Some(files) = metadata
         .and_then(|value| value.get("attachments"))
         .and_then(serde_json::Value::as_array)
     {
-        for (index, file) in files.iter().enumerate() {
-            let name = file
-                .get("fileName")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or("Image");
-            content = content.child(
-                text(name)
-                    .key(format!("message-{id}-image-{index}"))
-                    .label("Attached image")
-                    .font(t.kit.ty.body)
-                    .color(t.muted)
-                    .wrap_anywhere(),
-            );
+        let count = files.len().min(anima_types::CHAT_ATTACHMENT_MAX_COUNT);
+        for (index, file) in files[..count].iter().enumerate() {
+            content.push_child(images::attachment(s, &drag, user, file, index, count));
         }
     }
     if s.chat.details
@@ -1662,7 +1660,6 @@ fn bubble(
             .font(t.kit.ty.small),
         );
     }
-    let drag = Arc::<str>::from(id);
     content
         .child(message_actions(s, &drag, actionable, created_at.is_some()))
         .touch_drag_axis(true)
@@ -3098,6 +3095,57 @@ mod tests {
         ui.key(Key::Text(value.to_owned()).into());
         ui.frame(0.);
         assert_eq!(ui.state.chat.input.text, value);
+    }
+
+    #[cfg(feature = "ui-test")]
+    #[test]
+    fn keep_editing_allows_another_saved_image_after_an_interrupted_read() {
+        const OPEN: &str = "chat-image-open-0-photo";
+        // Two opaque red pixels per row, two rows.
+        const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAEUlEQVR4nGP4z8DwH4QZYAwAR8oH+WdZbrcAAAAASUVORK5CYII=";
+        for dismissed in [false, true] {
+            let mut fixture = conversations(None);
+            let ui = &mut fixture.ui;
+            let metadata = serde_json::json!({
+                "attachments": [{"mimeType":"image/png", "data":PNG}]
+            });
+            fixture
+                .db
+                .execute(
+                    "INSERT INTO messages(id,session_id,role,content,created_at,metadata)
+                 VALUES('photo',?1,'user','',1,?2)",
+                    rusqlite::params![fixture.first, metadata.to_string()],
+                )
+                .unwrap();
+            ui.update(|s, _| refresh(s));
+            until_chat(ui, |ui| settled(&ui.state) && ui.find(OPEN).is_some());
+            let paths = anima_runtime::ProfilePaths::preview(fixture._root.path()).unwrap();
+            let blocked = paths.support.join("composer_drafts.json");
+            std::fs::create_dir(&blocked).unwrap();
+            replace_draft(ui, "Still editing");
+            let read = park(ui, |ui| ui.click(OPEN));
+            ui.frame(0.);
+            assert!(ui.find("chat-image-close").is_some());
+            if dismissed {
+                ui.click("chat-image-close");
+            }
+            ui.request_quit(rune::QuitReason::User);
+            until_chat(ui, |ui| ui.find("keep-editing").is_some());
+            std::fs::remove_dir(blocked).unwrap();
+            ui.click("keep-editing");
+            release(read);
+            until_chat(ui, |ui| settled(&ui.state) && ui.find(OPEN).is_some());
+            assert_eq!(ui.state.chat.input.text, "Still editing");
+            ui.click(OPEN);
+            until_chat(ui, |ui| ui.find("chat-image-content").is_some());
+            ui.capture_subtree_pixels("chat-image-content")
+                .unwrap()
+                .with_rgba(|w, h, pixels| {
+                    let center = ((h / 2 * w + w / 2) * 4) as usize;
+                    assert_eq!(&pixels[center..center + 4], &[255, 0, 0, 255]);
+                })
+                .unwrap();
+        }
     }
 
     #[cfg(feature = "ui-test")]

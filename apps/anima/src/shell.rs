@@ -670,6 +670,20 @@ impl State {
         self.hidden || self.primary_closed
     }
 
+    // A transfer can briefly mount the same conversation in two windows.
+    pub(crate) fn chat_host(&self) -> Option<chat::images::Host> {
+        if self.changing.is_some() || self.retiring.is_some() {
+            return None;
+        }
+        if let Some(window) = &self.detached {
+            return (window.is_ready() && !window.is_closed() && window.failure().is_none())
+                .then_some(chat::images::Host::Detached);
+        }
+        (!self.window_hidden()
+            && (self.screen == Screen::Chat || self.mobile && self.screen == Screen::Stage))
+            .then_some(chat::images::Host::Primary)
+    }
+
     pub(crate) fn desktop_chat_presented(&self) -> bool {
         !self.mobile
             && ((self.screen == Screen::Chat && !self.window_hidden())
@@ -2801,7 +2815,8 @@ fn chat_window(s: &State, cx: &mut Cx<State>) -> El {
     if s.phase != Phase::Ready {
         return status(s);
     }
-    activation_alert(s, chat::view(s, cx))
+    let body = activation_alert(s, chat::view(s, cx));
+    chat::images::overlay(s, cx, chat::images::Host::Detached, body)
 }
 
 fn activation_alert(s: &State, body: El) -> El {
@@ -2989,7 +3004,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
     if let Some(message) = &s.notice {
         let t = s.page_theme();
-        col()
+        body = col()
             .w_full()
             .h_full()
             .fill(t.bg)
@@ -3014,10 +3029,9 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
                         s.notice = None
                     })),
             )
-            .child(el().grow(1.).min_h(0.).w_full().child(body))
-    } else {
-        body
+            .child(el().grow(1.).min_h(0.).w_full().child(body));
     }
+    chat::images::overlay(s, cx, chat::images::Host::Primary, body)
 }
 
 #[cfg(all(test, feature = "ui-test"))]
