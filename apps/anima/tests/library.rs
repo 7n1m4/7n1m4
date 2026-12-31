@@ -3092,6 +3092,568 @@ fn saved_titles_and_counts_survive_filtering_by_name_or_exact_identifier() {
     );
 }
 
+const TIDE: &str = "session-message-result-tide";
+const TWIN: &str = "session-message-result-twin";
+
+fn message_library(scene: &str) -> (tempfile::TempDir, Runtime<State>, String) {
+    let root = tempfile::tempdir().unwrap();
+    let paths = ProfilePaths::preview(root.path()).unwrap();
+    let profile = Profile::open(paths.clone()).unwrap();
+    let db = rusqlite::Connection::open(paths.data.join("airi.sqlite")).unwrap();
+    let runtime = profile.handle();
+    let stage = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            runtime.skip_onboarding().await.unwrap();
+            let stage = runtime
+                .create_card("Mira", r#"{"name":"Mira"}"#.into())
+                .await
+                .unwrap();
+            let speaker = runtime
+                .create_card("Oriel", r#"{"name":"Oriel"}"#.into())
+                .await
+                .unwrap();
+            let active = stage.id.clone();
+            runtime
+                .update::<CardsSettings>(move |s| s.active_card_id = active)
+                .await
+                .unwrap();
+            db.execute(
+                "insert into sessions(id,title,created_at,updated_at,metadata) values
+                 ('source','Harbor',1,500,json_object('characterId',?1)),
+                 ('by-title','Lantern',1,499,json_object('characterId',?1)),
+                 ('stage','Other speaker',1,498,json_object('characterId',?2)),
+                 ('unbound','Unassigned',1,497,'{}'),
+                 ('tide','Night walk',1,4,json_object('characterId',?1)),
+                 ('twin','Night walk',1,3,json_object('characterId',?1))",
+                [&speaker.id, &stage.id],
+            )
+            .unwrap();
+            if scene != "sessions" {
+                // Neither hit is in the loaded title/ID page.
+                db.execute(
+                    "with recursive n(i) as (values(1) union all select i+1 from n where i<200)
+                     insert into sessions(id,title,created_at,updated_at,metadata)
+                     select 'pier-' || i, 'Pier', 1, 100+i, json_object('characterId',?1) from n",
+                    [&stage.id],
+                )
+                .unwrap();
+            }
+            db.execute_batch(
+                "insert into messages(id,session_id,role,content,created_at) values
+                 ('start','source','user','Meet me at the harbor',1),
+                 ('old','tide','user','Old lantern at noon',1),
+                 ('latest','tide','assistant','A Lantern by the sea',2),
+                 ('end','tide','user','See you at dusk',3),
+                 ('other','twin','user','Red LANTERN on the hill',1),
+                 ('foreign','stage','user','Mira only lantern',1),
+                 ('missing','unbound','user','Unbound lantern',1);",
+            )
+            .unwrap();
+            runtime.activate_session(Some("source")).await.unwrap();
+            runtime
+                .set_draft("tide", "Tide draft".into())
+                .await
+                .unwrap();
+            stage.id
+        });
+    let size = if scene == "phone" { (320., 844.) } else { SIZE };
+    let mut rt = anima_app::test_app_with_runtime(scene, size, profile)
+        .headless_runtime_with_on_ready(size, Env::new(true, 1.));
+    if scene != "sessions" {
+        wait_for(&mut rt, |rt| {
+            has(rt, "chat-history-source") && !has(rt, "chat-loading") && has(rt, "composer")
+        });
+        replace(&mut rt, "composer", "Unsent from the harbor");
+        if scene == "phone" {
+            rt.set_safe_area([44., 0., 34., 0.]);
+            rt.frame(DT);
+            rt.activate("mobile-contacts-open");
+            rt.activate("mobile-all-sessions");
+        } else {
+            rt.activate("chat-sessions");
+        }
+    }
+    wait_for(&mut rt, |rt| {
+        has(rt, "session-source") && !has(rt, "library-loading")
+    });
+    (root, rt, stage)
+}
+
+fn search_lantern(rt: &mut Runtime<State>) {
+    rt.activate("session-search-messages");
+    assert!(session_name(rt, "session-message-scope").contains("Oriel"));
+    replace(rt, "session-message-query", "  lAnTeRn  ");
+    rt.activate("session-message-search");
+    wait_for(rt, |rt| has(rt, TIDE) && has(rt, TWIN));
+}
+
+#[test]
+fn saved_message_search_opens_the_exact_history_on_desktop_and_phone() {
+    for (scene, name) in [("legacy", "cr1-desktop"), ("phone", "cr1-phone")] {
+        let (_root, mut rt, _) = message_library(scene);
+        assert!(has(&rt, "library-load-more") && !has(&rt, "session-tide"));
+        replace(&mut rt, "library-search", "lantern");
+        assert!(has(&rt, "session-by-title") && !has(&rt, "session-stage"));
+        if scene == "phone" {
+            rt.set_keyboard_inset(300.);
+            rt.frame(DT);
+        }
+        search_lantern(&mut rt);
+        let tree = rt.accessibility_json();
+        for (key, id, snippet) in [
+            (TIDE, "tide", "A Lantern by the sea"),
+            (TWIN, "twin", "Red LANTERN on the hill"),
+        ] {
+            let row = node(&tree, key).unwrap();
+            assert_eq!(row.get("name").and_then(Value::as_str), Some("Night walk"));
+            let description = row.get("description").and_then(Value::as_str).unwrap();
+            assert!(description.contains(id) && description.contains(snippet));
+        }
+        for id in ["stage", "unbound", "by-title", "source"] {
+            assert!(node(&tree, &format!("session-message-result-{id}")).is_none());
+        }
+        assert!(!tree.to_string().contains("Old lantern at noon"));
+        if scene == "phone" {
+            for key in [
+                "session-message-search",
+                "session-message-clear",
+                TIDE,
+                TWIN,
+            ] {
+                let [x, y, w, h] = reveal_card_control(&mut rt, key);
+                assert!(x >= 0. && x + w <= 320.5 && y >= 44. && y + h <= 544.5);
+                assert!(w >= 48. && h >= 48. && rt.find(key).is_some(), "{key}");
+            }
+            rt.set_keyboard_inset(0.);
+            rt.frame(DT);
+        }
+        reveal_card_control(&mut rt, TIDE);
+        assert!(rt.find(TWIN).is_some());
+        capture::save(
+            &mut rt,
+            "ANIMA_CR_CAPTURE_DIR",
+            "session-message-results",
+            name,
+        );
+        rt.click(TIDE);
+        wait_for(&mut rt, |rt| {
+            node(&rt.accessibility_json(), "session-detail").is_some_and(|d| has_name(d, "tide"))
+                && !has(rt, "library-working")
+        });
+        rt.activate("session-open");
+        wait_for(&mut rt, |rt| {
+            has(rt, "chat-history-tide") && !has(rt, "chat-loading") && has(rt, "composer")
+        });
+        let tree = rt.accessibility_json();
+        let log = node(&tree, "chat-history-tide").unwrap().to_string();
+        assert!(log.contains("A Lantern by the sea") && log.contains("See you at dusk"));
+        assert!(!log.contains("Red LANTERN on the hill"));
+        assert_field(&tree, "composer", "Tide draft");
+        let executor = tokio::runtime::Runtime::new().unwrap();
+        let runtime = handle(&rt);
+        wait_for(&mut rt, |_| {
+            executor.block_on(runtime.draft("source")).unwrap() == "Unsent from the harbor"
+        });
+        if scene == "legacy" {
+            rt.activate("chat-sessions");
+            wait_for(&mut rt, |rt| {
+                has(rt, "library-search") && !has(rt, "library-loading")
+            });
+            assert!(!has(&rt, TIDE) && !has(&rt, TWIN));
+            rt.activate("session-search-messages");
+            assert_field(&rt.accessibility_json(), "session-message-query", "");
+        }
+    }
+}
+
+async fn replace_tide_history(runtime: &RuntimeHandle, title: &str) {
+    let mut session = runtime.session("tide").await.unwrap().unwrap();
+    session.updated_at += 1;
+    session.title = title.into();
+    session.metadata["universeId"] = json!("estuary");
+    let mut message = runtime
+        .history("tide")
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|m| m.id == "latest")
+        .unwrap();
+    message.content = "A Lantern by the bay".into();
+    let replacement = format!(
+        "{}\n{}\n",
+        json!({"type":"session","session":session}),
+        json!({"type":"message","message":message})
+    );
+    runtime
+        .import_session(replacement.into_bytes())
+        .await
+        .unwrap();
+}
+
+fn off_page_tide() -> (tempfile::TempDir, Runtime<State>) {
+    let (root, mut rt, _) = message_library("legacy");
+    assert!(has(&rt, "library-load-more") && !has(&rt, "session-tide"));
+    search_lantern(&mut rt);
+    rt.activate(TIDE);
+    wait_for(&mut rt, |rt| {
+        node(&rt.accessibility_json(), "session-detail").is_some_and(|d| has_name(d, "tide"))
+            && !has(rt, "library-working")
+    });
+    (root, rt)
+}
+
+#[test]
+fn saved_message_search_retires_pending_delete_on_replacement() {
+    let (_root, mut rt) = off_page_tide();
+    let runtime = handle(&rt);
+    let executor = tokio::runtime::Runtime::new().unwrap();
+    rt.activate("session-delete");
+    assert_eq!(
+        session_name(&rt, "library-delete-confirmation"),
+        "Delete \"Night walk\"?"
+    );
+    let (x, y) = rt.find("library-delete-confirm").unwrap();
+    rt.pointer_move(x, y);
+    rt.pointer_down(x, y);
+    rt.frame(DT);
+    assert!(rt.pressing());
+    executor.block_on(replace_tide_history(&runtime, "Morning walk"));
+    wait_for(&mut rt, |rt| {
+        let tree = rt.accessibility_json();
+        node(&tree, TIDE).is_some_and(|hit| hit.to_string().contains("A Lantern by the bay"))
+            && enabled(&tree, "session-delete")
+            && node(&tree, "library-loading").is_none()
+    });
+    assert!(!has(&rt, "library-delete-confirmation"));
+    assert_field(&rt.accessibility_json(), "session-title", "Morning walk");
+    rt.activate("session-delete");
+    assert_eq!(
+        session_name(&rt, "library-delete-confirmation"),
+        "Delete \"Morning walk\"?"
+    );
+    assert_eq!(rt.find("library-delete-confirm"), Some((x, y)));
+    rt.pointer_up(x, y);
+    rt.frame(DT);
+    assert!(has(&rt, "library-delete-confirmation") && !has(&rt, "library-working"));
+    assert_eq!(
+        executor.block_on(runtime.history("tide")).unwrap()[0].content,
+        "A Lantern by the bay"
+    );
+    rt.click("library-delete-confirm");
+    assert_eq!(
+        session_receipt(&mut rt),
+        "Deleted session tide (\"Morning walk\")."
+    );
+    assert!(
+        executor
+            .block_on(runtime.session("tide"))
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        executor.block_on(runtime.history("twin")).unwrap()[0].content,
+        "Red LANTERN on the hill"
+    );
+}
+
+#[test]
+fn saved_message_search_retag_retires_unanswered_export() {
+    let (root, mut rt, stage) = message_library("sessions");
+    let runtime = handle(&rt);
+    let executor = tokio::runtime::Runtime::new().unwrap();
+    let original = executor.block_on(runtime.session("tide")).unwrap().unwrap();
+    let speaker = original.metadata["characterId"].as_str().unwrap();
+    search_lantern(&mut rt);
+    rt.activate(TIDE);
+    wait_for(&mut rt, |rt| {
+        enabled(&rt.accessibility_json(), "session-export")
+    });
+    replace(&mut rt, "session-title", "Unsent title");
+    rt.activate("session-export");
+    wait_for(&mut rt, |rt| rt.file_dialog().is_some());
+    executor
+        .block_on(runtime.set_session_character("tide", &stage))
+        .unwrap();
+    wait_for(&mut rt, |rt| {
+        let tree = rt.accessibility_json();
+        node(&tree, TIDE).is_none()
+            && node(&tree, TWIN).is_some()
+            && node(&tree, "library-working").is_none()
+            && node(&tree, "library-loading").is_none()
+    });
+    let tree = rt.accessibility_json();
+    assert_field(&tree, "session-title", "Unsent title");
+    assert!(node(&tree, "session-export").is_some() && !enabled(&tree, "session-export"));
+    assert!(!enabled(&tree, "session-delete"));
+    let saved = executor.block_on(runtime.export_session("tide")).unwrap();
+    let (access, opened) = std::sync::mpsc::channel();
+    rt.resolve_file_dialog_handle(Some(FileHandle::from_provider(
+        "stale.jsonl",
+        PickerAccess(access),
+    )))
+    .unwrap();
+    wait_for(&mut rt, |rt| {
+        rt.file_dialog().is_none() && !has(rt, "library-working")
+    });
+    assert_eq!(
+        opened.recv_timeout(Duration::from_secs(5)),
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
+    );
+    assert_eq!(
+        executor.block_on(runtime.export_session("tide")).unwrap(),
+        saved
+    );
+    assert!(!enabled(&rt.accessibility_json(), "session-export"));
+
+    executor
+        .block_on(runtime.set_session_character("tide", speaker))
+        .unwrap();
+    wait_for(&mut rt, |rt| {
+        has(rt, TIDE) && enabled(&rt.accessibility_json(), "session-export")
+    });
+    let expected = executor.block_on(runtime.export_session("tide")).unwrap();
+    let destination = root.path().join("fresh.jsonl");
+    rt.activate("session-export");
+    wait_for(&mut rt, |rt| rt.file_dialog().is_some());
+    // The same unanswered chooser survives a visibility-driven profile reload.
+    rt.window_focus(false);
+    rt.set_live_visible(false);
+    rt.frame(DT);
+    rt.set_live_visible(true);
+    rt.window_focus(true);
+    wait_for(&mut rt, |rt| has(rt, TIDE) && !has(rt, "library-loading"));
+    assert!(has(&rt, "library-working"));
+    rt.resolve_file_dialog_handle(Some(FileHandle::from_path(destination.clone())))
+        .unwrap();
+    assert!(session_receipt(&mut rt).contains("fresh.jsonl"));
+    assert_eq!(std::fs::read(destination).unwrap(), expected);
+    assert_field(&rt.accessibility_json(), "session-title", "Unsent title");
+}
+
+#[test]
+fn saved_message_search_refreshes_retained_detail_off_route() {
+    let (_root, mut rt) = off_page_tide();
+    replace(&mut rt, "session-universe", "Unsent coast");
+    rt.update(|s, _| s.navigate(anima_app::Screen::Chat));
+    wait_for(&mut rt, |rt| has(rt, "chat-session-tide"));
+    tokio::runtime::Runtime::new()
+        .unwrap()
+        .block_on(replace_tide_history(&handle(&rt), "Morning walk"));
+    // See the new profile in Chat before returning to the paged library.
+    wait_for(&mut rt, |rt| {
+        node(&rt.accessibility_json(), "chat-session-tide")
+            .is_some_and(|row| row.to_string().contains("Morning walk"))
+    });
+    rt.activate("chat-sessions");
+    wait_for(&mut rt, |rt| {
+        has(rt, "session-detail") && has(rt, "library-load-more") && !has(rt, "library-loading")
+    });
+    let tree = rt.accessibility_json();
+    assert!(node(&tree, "session-tide").is_none());
+    assert_field(&tree, "session-title", "Morning walk");
+    assert_field(&tree, "session-universe", "Unsent coast");
+}
+
+#[test]
+fn saved_message_search_refreshes_off_page_scope_without_overwriting_edits() {
+    let (_root, mut rt) = off_page_tide();
+    replace(&mut rt, "session-universe", "Unsent coast");
+    tokio::runtime::Runtime::new()
+        .unwrap()
+        .block_on(replace_tide_history(&handle(&rt), "Morning walk"));
+    wait_for(&mut rt, |rt| {
+        let tree = rt.accessibility_json();
+        node(&tree, TIDE)
+            .and_then(|hit| hit.get("name"))
+            .and_then(Value::as_str)
+            == Some("Morning walk")
+            && node(&tree, "library-loading").is_none()
+            && node(&tree, "library-working").is_none()
+    });
+    let tree = rt.accessibility_json();
+    assert_field(&tree, "session-title", "Morning walk");
+    assert_field(&tree, "session-universe", "Unsent coast");
+    assert!(!enabled(&tree, TIDE));
+}
+
+#[test]
+fn saved_message_search_held_open_cannot_navigate_to_replaced_history() {
+    let (_root, mut rt) = off_page_tide();
+    let ready = |tree: &Value, snippet: &str| {
+        node(tree, TIDE)
+            .and_then(|row| row.get("description"))
+            .and_then(Value::as_str)
+            .is_some_and(|description| description.contains(snippet))
+            && node(tree, "session-detail").is_some_and(|detail| has_name(detail, "tide"))
+            && node(tree, "library-working").is_none()
+            && node(tree, "library-loading").is_none()
+            && enabled(tree, "session-open")
+    };
+    wait_for(&mut rt, |rt| {
+        ready(&rt.accessibility_json(), "A Lantern by the sea")
+    });
+    assert_field(&rt.accessibility_json(), "session-universe", "");
+    reveal_card_control(&mut rt, "session-open");
+    let (x, y) = rt.find("session-open").unwrap();
+    rt.pointer_move(x, y);
+    rt.pointer_down(x, y);
+    rt.frame(DT);
+    assert!(rt.pressing());
+
+    // A disabled action during refresh would also ignore Up. Wait for the same hit
+    // to show its new snippet and for its detail to be actionable again.
+    tokio::runtime::Runtime::new()
+        .unwrap()
+        .block_on(replace_tide_history(&handle(&rt), "Night walk"));
+    wait_for(&mut rt, |rt| {
+        ready(&rt.accessibility_json(), "A Lantern by the bay")
+    });
+    reveal_card_control(&mut rt, "session-open");
+    assert_eq!(rt.find("session-open"), Some((x, y)));
+    assert!(ready(&rt.accessibility_json(), "A Lantern by the bay"));
+    assert_field(&rt.accessibility_json(), "session-universe", "estuary");
+    rt.pointer_up(x, y);
+    rt.frame(DT);
+    assert_eq!(rt.state.screen, anima_app::Screen::Sessions);
+    assert!(has(&rt, "session-detail") && !has(&rt, "chat-history-tide"));
+
+    rt.click("session-open");
+    wait_for(&mut rt, |rt| {
+        has(rt, "chat-history-tide") && !has(rt, "chat-loading")
+    });
+    let tree = rt.accessibility_json();
+    let history = node(&tree, "chat-history-tide").unwrap().to_string();
+    assert!(history.contains("A Lantern by the bay"));
+    assert!(!history.contains("A Lantern by the sea"));
+}
+
+#[test]
+fn saved_message_search_rejects_held_replacements_and_scope_changes() {
+    let (_root, mut rt, stage) = message_library("sessions");
+    let executor = tokio::runtime::Runtime::new().unwrap();
+    let runtime = handle(&rt);
+    search_lantern(&mut rt);
+    reveal_card_control(&mut rt, TIDE);
+    let (x, y) = rt.find(TIDE).unwrap();
+    rt.pointer_move(x, y);
+    rt.pointer_down(x, y);
+    rt.frame(DT);
+    assert!(rt.pressing());
+
+    // Same conversation, message, title and position, but not the history we pressed.
+    executor.block_on(replace_tide_history(&runtime, "Night walk"));
+    wait_for(&mut rt, |rt| {
+        node(&rt.accessibility_json(), TIDE)
+            .is_some_and(|hit| hit.to_string().contains("A Lantern by the bay"))
+    });
+    reveal_card_control(&mut rt, TIDE);
+    assert_eq!(rt.find(TIDE), Some((x, y)));
+    rt.pointer_up(x, y);
+    rt.frame(DT);
+    assert!(!has(&rt, "library-working") && !has(&rt, "session-detail"));
+    rt.click(TIDE);
+    wait_for(&mut rt, |rt| {
+        node(&rt.accessibility_json(), "session-detail").is_some_and(|d| has_name(d, "tide"))
+            && !has(rt, "library-working")
+    });
+    rt.activate("session-close");
+    wait_for(&mut rt, |rt| has(rt, TIDE) && has(rt, TWIN));
+    rt.click("session-message-query");
+    rt.key(KeyEvent::from(Key::End));
+    rt.frame(DT);
+    rt.ime(rune::Ime::Preedit("かな".into(), Some((6, 6)), Vec::new()));
+    rt.frame(DT);
+    assert_eq!(rt.focused_preedit(), Some(("かな", Some((6, 6)))));
+    rt.ime(rune::Ime::Commit("漢字".into()));
+    rt.frame(DT);
+    assert!(!has(&rt, TIDE) && !has(&rt, TWIN));
+    // Retiring the old hits must leave typing and Enter in the same query editor.
+    rt.key(KeyEvent::from(Key::Text("!".into())));
+    rt.frame(DT);
+    assert_field(
+        &rt.accessibility_json(),
+        "session-message-query",
+        "  lAnTeRn  漢字!",
+    );
+    rt.key(KeyEvent::from(Key::Enter));
+    wait_for(&mut rt, |rt| has(rt, "session-message-empty"));
+    replace(&mut rt, "session-message-query", "lantern");
+    rt.activate("session-message-search");
+    wait_for(&mut rt, |rt| has(rt, TIDE) && has(rt, TWIN));
+
+    // A metadata-only change to an unrelated session invalidates its hit, not the search.
+    executor
+        .block_on(runtime.set_session_character("tide", &stage))
+        .unwrap();
+    wait_for(&mut rt, |rt| !has(rt, TIDE) && has(rt, TWIN));
+    assert!(
+        !rt.accessibility_json()
+            .to_string()
+            .contains("A Lantern by the bay")
+    );
+    executor
+        .block_on(runtime.set_session_character("source", &stage))
+        .unwrap();
+    wait_for(&mut rt, |rt| {
+        node(&rt.accessibility_json(), "session-message-scope")
+            .is_some_and(|scope| scope.to_string().contains("Mira"))
+    });
+    assert!(!has(&rt, TWIN) && !has(&rt, TIDE));
+    assert_field(&rt.accessibility_json(), "session-message-query", "");
+    replace(&mut rt, "session-message-query", "lantern");
+    rt.activate("session-message-search");
+    wait_for(&mut rt, |rt| {
+        has(rt, TIDE) && has(rt, "session-message-result-stage")
+    });
+    assert!(!has(&rt, TWIN) && !has(&rt, "session-message-result-unbound"));
+    executor
+        .block_on(runtime.set_session_character("source", "orphan"))
+        .unwrap();
+    wait_for(&mut rt, |rt| has(rt, "session-message-unavailable"));
+    let tree = rt.accessibility_json();
+    assert!(!enabled(&tree, "session-message-search"));
+    assert!(node(&tree, TIDE).is_none() && node(&tree, "session-message-result-stage").is_none());
+    assert_field(&tree, "session-message-query", "");
+}
+
+#[test]
+fn saved_message_search_protects_unsaved_session_edits() {
+    let (_root, mut rt, _) = message_library("sessions");
+    replace(&mut rt, "library-search", "tide");
+    select_session(&mut rt, "tide");
+    replace(&mut rt, "session-title", "Edited walk");
+    replace(&mut rt, "session-universe", "coast");
+    search_lantern(&mut rt);
+    let tree = rt.accessibility_json();
+    assert!(node(&tree, "session-message-unsaved").is_some());
+    assert!(!enabled(&tree, TIDE) && !enabled(&tree, TWIN));
+    rt.activate("session-message-clear");
+    assert!(!has(&rt, TIDE) && !has(&rt, TWIN));
+    assert_field(&rt.accessibility_json(), "session-message-query", "");
+    rt.activate("session-search-messages");
+    let tree = rt.accessibility_json();
+    assert_field(&tree, "library-search", "tide");
+    assert!(node(&tree, "session-tide").is_some() && node(&tree, "session-twin").is_none());
+    assert_field(&tree, "session-title", "Edited walk");
+    assert_field(&tree, "session-universe", "coast");
+}
+
+#[test]
+fn saved_message_search_requires_a_recipient() {
+    let (_root, _db, mut rt) = session_library(ALPHA_HISTORY);
+    rt.activate("session-search-messages");
+    let tree = rt.accessibility_json();
+    assert!(session_name(&rt, "session-message-unavailable").contains("Choose a character"));
+    assert!(node(&tree, "session-message-search").is_some());
+    assert!(!enabled(&tree, "session-message-search"));
+    assert!(node(&tree, "session-message-empty").is_none());
+    rt.activate("session-search-messages");
+    assert!(has(&rt, "session-alpha"));
+}
+
 #[test]
 fn conversation_dates_show_creation_and_last_activity_or_the_specific_undated_id() {
     let (_root, _db, rt) = session_library(

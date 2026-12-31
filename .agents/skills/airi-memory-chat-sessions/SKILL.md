@@ -1,7 +1,7 @@
 ---
 name: airi-memory-chat-sessions
 description: >-
-  Trace Rune conversation selection, creation, forks, deletion, titles, scope
+  Trace Rune conversation selection, saved-message search, creation, forks, deletion, titles, scope
   changes and manual JSONL transfer through Rust RuntimeHandle. Diagnose
   stale history, cursor misuse, orphaned selection and cross-session data loss.
 ---
@@ -13,6 +13,7 @@ description: >-
 ## Follow a user action
 
 - **List or open.** `sessions_page` orders by descending update time and rowid. `history_page` returns a chronological suffix, breaking timestamp ties by insertion rowid. `PageSize` defaults to 50 and allows 1–200. Cursors belong to the runtime, and history cursors also to one session. Do not turn them into offsets or share them across profiles.
+- **Search saved messages.** Trace `apps/anima/src/library/search.rs` to `crates/anima-runtime/src/sessions/search.rs::search_session_messages`. Keep the title/ID filter separate. Stage fallback can choose a speaker, not assign history: require explicit `characterId` membership. Match literal user text and assistant text without hidden markers. Treat a truncated scan, even with zero hits, as incomplete. Discard stale reads and held presses after query, recipient or history changes.
 - **Make active.** `activate_session(Some(id))` checks existence before updating just `settings/chat.activeSessionId`. `active_session` treats orphan and blank IDs as absent; explicit recovery via `activate_session(None)` prefers a valid saved choice, then the busiest session, then update time and insertion order. An ordinary read must not choose a replacement. Opening a conversation and remembering it are distinct operations. An imported blank ID must not alias New chat. Do not trim or normalize a nonblank ID when addressing it.
 - **New chat.** Start with the current chat recipient, which can differ from the stage character. Without a recipient, open Cards without creating a session or changing the selection or draft. Keep Create conversation available independently.
 - **Create or fork.** `create_session_with_metadata` validates the metadata object and scope keys. `fork_session` copies title, metadata and ordered rows atomically with new identities. `ForkPoint::Prefix(0)` copies no rows; `ThroughMessage(id)` includes the chosen source message, even with tied timestamps or a paged view. The library opens the fork's editor; the chat action opens the new conversation. Never copy a source draft into the fork.
@@ -35,4 +36,6 @@ cargo test --locked -p anima-runtime --test sessions forks_preserve_exact_messag
 cargo test --locked -p anima-runtime --test sessions activation_heals_missing_choices_without_clobbering_settings_or_valid_selection
 cargo test --locked -p anima-runtime --test sessions failed_universe_retag_rolls_back_session_and_all_artifact_changes
 cargo test --locked -p anima-app --features ui-test --test chat chat_forks_open_the_selected_prefix_or_whole_conversation_and_keep_the_source_draft
+cargo test --locked -p anima-app --features ui-test --test library saved_message_search_
+cargo test --locked -p anima-runtime --test sessions session_message_search_
 ```

@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MIT
 //! Profile-local session behavior through the production in-process runtime.
 
-use anima_runtime::sessions::{ForkPoint, PageSize, SessionError, MAX_PAGE_SIZE};
+use anima_runtime::sessions::{
+    ForkPoint, PageSize, SessionError, SessionSearch, SessionSearchCancellation, MAX_PAGE_SIZE,
+};
 use anima_runtime::transfer::TransferError;
 use anima_runtime::{AppEvent, ProfilePaths, Runtime};
 use anima_store::{Database, MessageRepo, SessionRepo, SettingsRepo, StoredMessage, StoredSession};
@@ -412,6 +414,184 @@ async fn message_image_preview_refuses_invalid_oversized_or_external_sources() {
         );
     }
     runtime.shutdown().await.unwrap();
+}
+
+fn search_profile(seed: &str) -> (TempDir, Runtime) {
+    let (directory, paths) = fixture(|db| {
+        db.with_connection(|connection| {
+            connection.execute_batch(seed)?;
+            Ok(())
+        })
+        .unwrap();
+    });
+    (directory, Runtime::open(paths).unwrap())
+}
+
+async fn message_hits(runtime: &Runtime, query: &str, limit: usize) -> SessionSearch {
+    runtime
+        .handle()
+        .search_session_messages(
+            "Hero",
+            query,
+            PageSize::new(limit).unwrap(),
+            Default::default(),
+        )
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn session_message_search_requires_explicit_ownership_beyond_loaded_pages() {
+    let (_directory, runtime) = search_profile(
+        r#"insert into sessions (id, created_at, updated_at, metadata) values
+             (' old ', 1, 2, '{"characterId":"\u3000Hero\t","universeId":"elsewhere"}'),
+             ('old', 1, 3, '{"characterId":"hero"}'),
+             ('  ', 1, 3, '{"characterId":"Hero"}'),
+             ('missing', 1, 3, '{}'),
+             ('blank', 1, 3, '{"characterId":" "}'),
+             ('null', 1, 3, '{"characterId":null}'),
+             ('array', 1, 3, '{"characterId":["Hero"]}'),
+             ('broken', 1, 3, '{"characterId":"Hero"'),
+             ('out-of-range', 1, 3, '{"characterId":"Hero","note":1e9999}'),
+             ('first-only', 1, 3, '{"characterId":"Hero","characterId":"Other"}'),
+             ('last-only', 1, 3, '{"characterId":"Other","characterId":"Hero"}');
+           insert into messages (id, session_id, role, content, created_at)
+             select 'match-' || id, id, 'user', 'needle', 1 from sessions;
+           with recursive newer(n) as (values(1) union all select n+1 from newer where n < 220)
+           insert into sessions (id, created_at, updated_at, metadata)
+             select 'recent-' || n, 4, 4, '{"characterId":"Hero"}' from newer;
+           insert into messages (id, session_id, role, content, created_at)
+             select id, ' old ', 'assistant', 'unrelated', 2 from sessions where updated_at = 4;"#,
+    );
+    let handle = runtime.handle();
+    let page = PageSize::new(MAX_PAGE_SIZE).unwrap();
+    let recent = handle.sessions_page(page, None).await.unwrap();
+    assert!(recent.sessions.iter().all(|row| row.id != " old "));
+    let history = handle.history_page(" old ", page, None).await.unwrap();
+    assert!(history.messages.iter().all(|row| row.content != "needle"));
+
+    let result = message_hits(&runtime, "needle", 1).await;
+    assert!(!result.truncated);
+    assert_eq!(result.hits.len(), 1);
+    assert_eq!(result.hits[0].session_id, " old ");
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn session_message_search_matches_only_visible_literal_text() {
+    let (_directory, runtime) = search_profile(
+        r#"insert into sessions (id, title, created_at, updated_at, metadata) values
+             ('chat', 'sealed', 1, 6, '{"characterId":"Hero","note":"sealed"}');
+           insert into messages (id, session_id, role, content, created_at, metadata) values
+             ('user', 'chat', 'user', '<|ACT:private|>', 1, '{}'),
+             ('reply', 'chat', 'assistant',
+              'İ <|ACT:private|>İZ' || char(65279) || char(10) || '100%_ <|ACTOR:sealed|>夕',
+              2, '{"reasoning":"sealed"}'),
+             ('wildcard', 'chat', 'user', 'İZ 100xyz', 3, '{}'),
+             ('system', 'chat', 'system', 'sealed İZ 100%_', 4, '{}'),
+             ('tool', 'chat', 'tool', 'sealed', 5, '{}');"#,
+    );
+    let result = message_hits(&runtime, "\u{feff} i\u{307}z\t 100%_ ", 1).await;
+    let hit = &result.hits[0];
+    assert!(!hit.from_user);
+    assert_eq!(hit.before, "İ ");
+    assert_eq!(hit.matched, "İZ 100%_");
+    assert_eq!(hit.after, " 夕");
+
+    let literal = message_hits(&runtime, "private", 1).await;
+    let hit = &literal.hits[0];
+    assert!(hit.from_user);
+    assert_eq!(hit.before, "<|ACT:");
+    assert_eq!(hit.after, "|>");
+    for query in ["sealed", " \u{feff}\n"] {
+        let empty = message_hits(&runtime, query, 1).await;
+        assert!(empty.hits.is_empty() && !empty.truncated);
+    }
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn session_message_search_orders_newest_hits_and_bounds_snippets() {
+    let (_directory, runtime) = search_profile(&format!(
+        r#"insert into sessions (id, created_at, updated_at, metadata) values
+             (' chat ', 1, 10, '{{"characterId":"Hero"}}'),
+             ('chat', 1, 10, '{{"characterId":"Hero"}}'),
+             ('older', 1, 9, '{{"characterId":"Hero"}}');
+           insert into messages (id, session_id, role, content, created_at) values
+             ('z', 'chat', 'user', 'hit first', 5),
+             ('a', 'chat', 'assistant', '{}HiT{}hit', 5),
+             ('late', 'chat', 'user', 'hit earlier', 4),
+             ('new', 'chat', 'user', 'unrelated', 6),
+             ('other', ' chat ', 'user', 'HIT', 7),
+             ('last', 'older', 'assistant', 'hit', 8);"#,
+        "水".repeat(17),
+        "雪".repeat(81),
+    ));
+    let all = message_hits(&runtime, "hit", 3).await;
+    assert!(!all.truncated);
+    let [first, second, third] = all.hits.as_slice() else {
+        panic!("expected one hit per conversation: {all:?}");
+    };
+    assert_eq!(first.session_id, "chat");
+    assert!(!first.from_user);
+    assert_eq!(first.before, format!("…{}", "水".repeat(16)));
+    assert_eq!(first.matched, "HiT");
+    assert_eq!(first.after, format!("{}…", "雪".repeat(80)));
+    assert_eq!(second.session_id, " chat ");
+    assert!(second.from_user);
+    assert_eq!(third.session_id, "older");
+    let limited = message_hits(&runtime, "hit", 1).await;
+    assert!(limited.truncated);
+    assert_eq!(limited.hits.len(), 1);
+    assert_eq!(limited.hits[0].session_id, "chat");
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn session_message_search_distinguishes_incomplete_empty_cancelled_and_failed() {
+    let (_directory, runtime) = search_profile(
+        r#"insert into sessions (id, created_at, updated_at, metadata) values
+             ('chat', 1, 2, '{"characterId":"Hero"}');
+           insert into messages (id, session_id, role, content, created_at) values
+             ('older', 'chat', 'assistant', 'visible', 1),
+             ('large', 'chat', 'user', printf('%262139s', '') || 'hidden', 2);"#,
+    );
+    let partial = message_hits(&runtime, "visible", 1).await;
+    assert!(partial.truncated);
+    assert_eq!(partial.hits[0].matched, "visible");
+    let skipped = message_hits(&runtime, "hidden", 1).await;
+    assert!(skipped.hits.is_empty() && skipped.truncated);
+
+    let handle = runtime.handle();
+    let size = PageSize::default();
+    let token = SessionSearchCancellation::default();
+    let worker = token.clone();
+    token.cancel();
+    assert!(matches!(
+        handle
+            .search_session_messages("Hero", "visible", size, worker)
+            .await,
+        Err(SessionError::Cancelled)
+    ));
+    assert!(matches!(
+        handle
+            .search_session_messages(" ", "visible", size, Default::default())
+            .await,
+        Err(SessionError::InvalidScope)
+    ));
+    assert!(matches!(
+        handle
+            .search_session_messages("Hero", &"水".repeat(257), size, Default::default())
+            .await,
+        Err(SessionError::InvalidQuery)
+    ));
+    runtime.shutdown().await.unwrap();
+    assert!(matches!(
+        handle
+            .search_session_messages("Hero", "visible", size, Default::default())
+            .await,
+        Err(SessionError::Runtime(anima_runtime::RuntimeError::Closed))
+    ));
 }
 
 #[tokio::test]

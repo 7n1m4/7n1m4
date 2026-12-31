@@ -21,6 +21,8 @@ use serde_json::{Value, json};
 
 use crate::{Screen, State, data, theme};
 
+pub(crate) mod search;
+
 const PAGE: usize = 200;
 
 /// Profile timestamps are Unix milliseconds. Show the timezone explicitly,
@@ -105,6 +107,7 @@ fn totals(health: ProfileHealth) -> String {
 pub(crate) struct Library {
     route: Option<Screen>,
     search: TextEdit,
+    pub(crate) messages: search::Messages,
     card: Option<CardEditor>,
     session: Option<SessionEditor>,
     // Keep only presentation data for the loaded prefix, not the metadata of
@@ -468,6 +471,7 @@ impl CardEditor {
 #[derive(Default)]
 struct SessionEditor {
     saved: Option<StoredSession>,
+    search_owner: Option<String>,
     title: TextEdit,
     universe: TextEdit,
     character: TextEdit,
@@ -560,6 +564,7 @@ fn begin_picker(s: &mut State) -> Option<u64> {
 /// Navigation retires unconfirmed documents, not drafts or accepted writes.
 /// Temporary blur from a system chooser is not Back.
 pub(crate) fn leave(s: &mut State) {
+    s.library.messages.close();
     s.library.invalidate_list();
     s.library.rows.clear();
     s.library.next = None;
@@ -611,6 +616,7 @@ fn begin_session_write(s: &mut State, activate: bool) -> Option<u64> {
         return None;
     }
     let request = begin_write(s)?;
+    s.library.messages.invalidate();
     s.library.writing_session = true;
     if activate {
         s.library.activating = true;
@@ -621,6 +627,7 @@ fn begin_session_write(s: &mut State, activate: bool) -> Option<u64> {
 
 fn finish_session_write(s: &mut State, request: u64) -> bool {
     s.library.writing_session = false;
+    search::resume(s);
     if std::mem::take(&mut s.library.activating) {
         s.dispatch_activation();
     }
@@ -765,7 +772,7 @@ fn request_page(s: &mut State, requested: usize, append: bool) {
         .library
         .session
         .as_ref()
-        .filter(|_| s.screen == Screen::Sessions)
+        .filter(|editor| s.screen == Screen::Sessions && editor.search_owner.is_none())
         .and_then(|editor| editor.saved.as_ref())
         .map(|session| session.id.clone());
     s.task(
@@ -827,6 +834,7 @@ fn finish_page(s: &mut State, revision: u64, result: Result<LibraryPage, String>
         && !list.busy
         && list.deleting.is_none()
         && let Some(editor) = &mut list.session
+        && editor.search_owner.is_none()
         && let Some(saved) = &editor.saved
     {
         if let Some(row) = page.selected.filter(|row| row.id == saved.id) {
@@ -893,22 +901,34 @@ pub(crate) fn edit_card(s: &mut State, id: String) {
     );
 }
 
-fn edit_session(s: &mut State, id: String) {
-    if !s.ready() {
+fn edit_session(s: &mut State, id: String, search: Option<u64>) {
+    if !s.ready() || search.is_some_and(|epoch| !search::can_select(s, epoch)) {
         return;
     }
-    reset_editor(s);
+    if search.is_none() {
+        reset_editor(s);
+    }
     let Some(request) = begin(s) else {
         return;
     };
     s.task(
         move |runtime| async move { runtime.session(&id).await },
         move |s, result| {
-            if !finish(s, request) {
+            if !finish(s, request) || search.is_some_and(|epoch| !search::can_select(s, epoch)) {
                 return;
             }
             match result {
-                Ok(Some(session)) => s.library.session = Some(SessionEditor::open(session)),
+                Ok(Some(session)) => {
+                    let mut editor = SessionEditor::open(session);
+                    if search.is_some() {
+                        editor.search_owner = s.library.messages.speaker.clone();
+                        if !search::can_open(s, &editor) {
+                            s.library.error = Some("This conversation is no longer assigned to the selected character.".into());
+                            return;
+                        }
+                    }
+                    s.library.session = Some(editor);
+                }
                 Ok(None) => {
                     s.library.error = Some(
                         "This conversation is no longer available. Refresh to choose another."
@@ -1487,6 +1507,7 @@ fn confirm_import(s: &mut State, request: u64) {
     // Keep this request busy across the handoff. Only confirmation owns a
     // shutdown gate; a picker or blocked provider read must not hold Quit.
     s.library.session_import = Some(SessionImport::Applying);
+    s.library.messages.invalidate();
     s.library.writing_session = true;
     s.task(
         move |runtime| async move { data::apply_import(&runtime, pending).await },
@@ -1699,6 +1720,7 @@ fn pick_export(s: &mut State, tx: &mut Tx, cards: bool) {
         s.library
             .session
             .as_ref()
+            .filter(|editor| search::can_open(s, editor))
             .and_then(|editor| editor.saved.as_ref())
             .map(|session| &session.id)
     };
@@ -2073,7 +2095,16 @@ fn card_form(s: &State, editor: &CardEditor, compact: bool) -> El {
 }
 
 fn session_form(s: &State, editor: &SessionEditor, compact: bool) -> El {
-    let busy = s.library.busy || s.library.writing_session;
+    let busy = s.library.busy || s.library.writing_session || !search::can_open(s, editor);
+    // A profile refresh can replace the history under a selected ID. Retire
+    // held actions, but never remount the title or scope editors mid-edit.
+    let action = |group: &str, control: El| {
+        if editor.search_owner.is_some() {
+            s.library.messages.detail_action(group, control)
+        } else {
+            control
+        }
+    };
     let saved = editor.saved.as_ref();
     let title = saved.map_or("New conversation", |session| session.title.as_str());
     let mut form = col()
@@ -2101,7 +2132,8 @@ fn session_form(s: &State, editor: &SessionEditor, compact: bool) -> El {
         .child(field(s, "session-title", "Title", &editor.title, |s| {
             &mut s.library.session.as_mut().unwrap().title
         }))
-        .child(
+        .child(action(
+            "title",
             theme::primary(
                 &s.theme,
                 "session-rename",
@@ -2113,17 +2145,24 @@ fn session_form(s: &State, editor: &SessionEditor, compact: bool) -> El {
                 |s| save_session(s, SessionAction::Rename),
             )
             .disabled(busy),
-        );
+        ));
     if let Some(session) = saved {
         let id = session.id.clone();
         let delete_id = session.id.clone();
         let delete_name = session.title.clone();
         form = form
             .child(theme::hint(&s.theme, &session.id))
-            .child(
+            .child(action(
+                "open",
                 actions(compact)
                     .child(
                         theme::primary(&s.theme, "session-open", "Open chat", move |s| {
+                            if !s.library.session.as_ref().is_some_and(|editor| {
+                                editor.saved.as_ref().is_some_and(|row| row.id == id)
+                                    && search::can_open(s, editor)
+                            }) {
+                                return;
+                            }
                             if s.sessions.iter().any(|row| row.id == id) {
                                 s.open_session(id.clone());
                             } else if let Some(row) = s
@@ -2144,8 +2183,9 @@ fn session_form(s: &State, editor: &SessionEditor, compact: bool) -> El {
                         })
                         .disabled(busy || s.activating_session()),
                     ),
-            )
-            .child(
+            ))
+            .child(action(
+                "history",
                 actions(compact)
                     .child(
                         theme::button(&s.theme, "session-fork", "Fork conversation", |s| {
@@ -2162,7 +2202,7 @@ fn session_form(s: &State, editor: &SessionEditor, compact: bool) -> El {
                         )
                         .disabled(busy),
                     ),
-            )
+            ))
             .child(field(
                 s,
                 "session-universe",
@@ -2174,12 +2214,13 @@ fn session_form(s: &State, editor: &SessionEditor, compact: bool) -> El {
                 &s.theme,
                 "Changing universe also retags memory associated with the previous universe.",
             ))
-            .child(
+            .child(action(
+                "universe",
                 theme::button(&s.theme, "session-set-universe", "Save universe", |s| {
                     save_session(s, SessionAction::Universe)
                 })
                 .disabled(busy),
-            )
+            ))
             .child(field(
                 s,
                 "session-character",
@@ -2187,17 +2228,22 @@ fn session_form(s: &State, editor: &SessionEditor, compact: bool) -> El {
                 &editor.character,
                 |s| &mut s.library.session.as_mut().unwrap().character,
             ))
-            .child(
+            .child(action(
+                "character",
                 theme::button(&s.theme, "session-set-character", "Save character", |s| {
                     save_session(s, SessionAction::Character)
                 })
                 .disabled(busy),
-            )
-            .child(
+            ))
+            .child(action(
+                "transfer",
                 actions(compact)
-                    .child(file_button(s, "session-export", "Export JSONL", |s, tx| {
-                        pick_export(s, tx, false)
-                    }))
+                    .child(
+                        theme::tx_button(&s.theme, "session-export", "Export JSONL", |s, tx| {
+                            pick_export(s, tx, false)
+                        })
+                        .disabled(busy || !s.ready()),
+                    )
                     .child(
                         theme::button(
                             &s.theme,
@@ -2215,7 +2261,7 @@ fn session_form(s: &State, editor: &SessionEditor, compact: bool) -> El {
                         )
                         .disabled(busy),
                     ),
-            );
+            ));
     }
     // A fork or reselection can replace the target without changing a single
     // visible label. Retire held presses on the old editor, not just its text.
@@ -2424,60 +2470,31 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
                         .shrink(),
                 ),
         );
-    if !compact || detail.is_none() {
-        content = content.child(theme::field(
+    let messages = !cards && s.library.messages.active;
+    if !messages && (!compact || detail.is_none()) {
+        let field = theme::field(
             t,
             "library-search",
             "Search by name or identifier",
             &s.library.search,
             |s| &mut s.library.search,
-        ));
+        );
+        content = content.child(if cards {
+            field
+        } else {
+            row()
+                .w_full()
+                .center_y()
+                .gap(8.)
+                .child(field.grow(1.).shrink().min_w(0.))
+                .child(search::toggle(s))
+        });
     }
-    let mut controls = actions(compact)
-        .child(
-            // A background reconciliation must not move keyboard focus to
-            // Import file. An explicit refresh supersedes the old list revision.
-            theme::button(t, "library-refresh", "Refresh", refresh)
-                .disabled(!s.ready() || (!cards && s.library.writing_session)),
-        )
-        .child(file_button(
-            s,
-            "library-import-file",
-            "Import file",
-            if cards {
-                pick_card_import
-            } else {
-                pick_session_import
-            },
-        ));
-    controls = if cards {
-        controls.child(
-            theme::primary(t, "card-new", "Create character", |s| {
-                reset_editor(s);
-                s.library.card = Some(CardEditor::new());
-            })
-            .disabled(!s.ready()),
-        )
-    } else {
-        controls
-            .child(
-                theme::primary(t, "session-new", "Create conversation", |s| {
-                    reset_editor(s);
-                    s.library.session = Some(SessionEditor::default());
-                })
-                .disabled(!s.ready()),
-            )
-            .child(
-                theme::button(t, "session-new-chat", "New chat", new_chat).disabled(
-                    !s.ready()
-                        || s.library.busy
-                        || s.library.writing_session
-                        || s.activating_session(),
-                ),
-            )
-    };
-    content = content.child(controls);
+    if !messages {
+        content = content.child(library_controls(s, cards, compact));
+    }
     if !cards
+        && !messages
         && (!compact || detail.is_none())
         && let Some(summary) = &s.library.totals
     {
@@ -2503,7 +2520,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .min_w(0.0),
         );
     }
-    if s.library.loading {
+    if s.library.loading && !messages {
         content = content.child(
             theme::hint(t, "Refreshing your library…")
                 .key("library-loading")
@@ -2511,37 +2528,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
         );
     }
     if s.library.busy {
-        let message = match s.library.session_import {
-            Some(SessionImport::Reading(_)) => "Choosing or reading a document…",
-            Some(SessionImport::Applying) => "Finishing your confirmed transfer…",
-            _ => "Working…",
-        };
-        let working = theme::hint(t, message)
-            .key("library-working")
-            .role("status")
-            .focusable(matches!(
-                s.library.session_import,
-                Some(SessionImport::Applying)
-            ));
-        content = if let Some(SessionImport::Reading(_)) = s.library.session_import {
-            let request = s.library.request;
-            content.child(
-                row()
-                    .key(format!("session-import-reading-{request}"))
-                    .w_full()
-                    .gap(8.0)
-                    .center_y()
-                    .child(working.grow(1.0).min_w(0.0))
-                    .child(theme::button(
-                        t,
-                        "session-import-cancel-read",
-                        "Cancel",
-                        move |s| cancel_import(s, request),
-                    )),
-            )
-        } else {
-            content.child(working)
-        };
+        content = content.child(library_working(s));
     }
     if compact && let Some(detail) = detail {
         return content.child(
@@ -2555,6 +2542,132 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .child(detail),
         );
     }
+    let list = if messages {
+        search::results(s)
+    } else {
+        library_list(s, cards)
+    };
+    let list = col()
+        .min_h(0.0)
+        .scroll(ScrollSpec {
+            stick_bottom: false,
+        })
+        .child(list);
+    if compact {
+        content.child(list.w_full().grow(1.0))
+    } else {
+        content.child(
+            row()
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .gap(16.0)
+                .child(list.w(if messages { 336.0 } else { 280.0 }))
+                .child(
+                    col()
+                        .grow(1.0)
+                        .shrink()
+                        .min_h(0.0)
+                        .scroll(ScrollSpec {
+                            stick_bottom: false,
+                        })
+                        .child(detail.unwrap_or_else(|| {
+                            theme::hint(
+                                t,
+                                if cards {
+                                    "Choose a character to view or edit its card."
+                                } else {
+                                    "Choose a conversation to open or manage it."
+                                },
+                            )
+                        })),
+                ),
+        )
+    }
+}
+
+fn library_controls(s: &State, cards: bool, compact: bool) -> El {
+    let t = &s.theme;
+    let controls = actions(compact)
+        .child(
+            // A background reconciliation must not move keyboard focus to
+            // Import file. An explicit refresh supersedes the old list revision.
+            theme::button(t, "library-refresh", "Refresh", refresh)
+                .disabled(!s.ready() || (!cards && s.library.writing_session)),
+        )
+        .child(file_button(
+            s,
+            "library-import-file",
+            "Import file",
+            if cards {
+                pick_card_import
+            } else {
+                pick_session_import
+            },
+        ));
+    if cards {
+        controls.child(
+            theme::primary(t, "card-new", "Create character", |s| {
+                reset_editor(s);
+                s.library.card = Some(CardEditor::new());
+            })
+            .disabled(!s.ready()),
+        )
+    } else {
+        controls
+            .child(
+                theme::primary(t, "session-new", "Create conversation", |s| {
+                    reset_editor(s);
+                    s.library.session = Some(SessionEditor::default());
+                })
+                .disabled(!s.ready()),
+            )
+            .child(
+                theme::button(t, "session-new-chat", "New chat", new_chat).disabled(
+                    !s.ready()
+                        || s.library.busy
+                        || s.library.writing_session
+                        || s.activating_session(),
+                ),
+            )
+    }
+}
+
+fn library_working(s: &State) -> El {
+    let t = &s.theme;
+    let message = match s.library.session_import {
+        Some(SessionImport::Reading(_)) => "Choosing or reading a document…",
+        Some(SessionImport::Applying) => "Finishing your confirmed transfer…",
+        _ => "Working…",
+    };
+    let working = theme::hint(t, message)
+        .key("library-working")
+        .role("status")
+        .focusable(matches!(
+            s.library.session_import,
+            Some(SessionImport::Applying)
+        ));
+    if let Some(SessionImport::Reading(_)) = s.library.session_import {
+        let request = s.library.request;
+        row()
+            .key(format!("session-import-reading-{request}"))
+            .w_full()
+            .gap(8.0)
+            .center_y()
+            .child(working.grow(1.0).min_w(0.0))
+            .child(theme::button(
+                t,
+                "session-import-cancel-read",
+                "Cancel",
+                move |s| cancel_import(s, request),
+            ))
+    } else {
+        working
+    }
+}
+
+fn library_list(s: &State, cards: bool) -> El {
+    let t = &s.theme;
     let query = s.library.search.text.trim().to_lowercase();
     let mut list = col()
         .w_full()
@@ -2596,7 +2709,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 if cards {
                     edit_card(s, target.clone());
                 } else {
-                    edit_session(s, target.clone());
+                    edit_session(s, target.clone(), None);
                 }
             },
         )
@@ -2705,43 +2818,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
             .disabled(s.library.loading || s.library.more || (!cards && s.library.writing_session)),
         );
     }
-    let list = col()
-        .min_h(0.0)
-        .scroll(ScrollSpec {
-            stick_bottom: false,
-        })
-        .child(list);
-    if compact {
-        content.child(list.w_full().grow(1.0))
-    } else {
-        content.child(
-            row()
-                .w_full()
-                .grow(1.0)
-                .min_h(0.0)
-                .gap(16.0)
-                .child(list.w(280.0))
-                .child(
-                    col()
-                        .grow(1.0)
-                        .shrink()
-                        .min_h(0.0)
-                        .scroll(ScrollSpec {
-                            stick_bottom: false,
-                        })
-                        .child(detail.unwrap_or_else(|| {
-                            theme::hint(
-                                t,
-                                if cards {
-                                    "Choose a character to view or edit its card."
-                                } else {
-                                    "Choose a conversation to open or manage it."
-                                },
-                            )
-                        })),
-                ),
-        )
-    }
+    list
 }
 
 #[cfg(all(test, feature = "ui-test"))]
@@ -2781,7 +2858,7 @@ mod tests {
         }
     }
 
-    fn library(sql: &str) -> (tempfile::TempDir, Connection, Runtime<State>) {
+    pub(super) fn library(sql: &str) -> (tempfile::TempDir, Connection, Runtime<State>) {
         let root = tempfile::tempdir().unwrap();
         let paths = ProfilePaths::preview(root.path()).unwrap();
         let profile = Profile::open(paths.clone()).unwrap();
@@ -2799,7 +2876,7 @@ mod tests {
         (root, db, ui)
     }
 
-    fn activate(ui: &mut Runtime<State>, key: &'static str) -> String {
+    pub(super) fn activate(ui: &mut Runtime<State>, key: &'static str) -> String {
         ui.update(|_, tx| {
             tx.instant();
             tx.scroll_into_view(key);

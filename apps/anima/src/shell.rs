@@ -1106,6 +1106,7 @@ impl State {
             }
             match event {
                 AppEvent::CoreResyncRequired => {
+                    library::search::retire_unanswered(self);
                     requested = Reload::ALL;
                     transcript = true;
                     actor = true;
@@ -1170,8 +1171,11 @@ impl State {
                     actor |= render_editor
                         || matches!(key.as_str(), CardsSettings::KEY | StageModelSettings::KEY);
                 }
-                AppEvent::Core(CoreEvent::MessageAppended { session_id, .. })
-                | AppEvent::DraftChanged { session_id } => {
+                AppEvent::Core(CoreEvent::MessageAppended { session_id, .. }) => {
+                    requested.profile |= self.library.messages.submitted();
+                    transcript |= session_id == self.session_id;
+                }
+                AppEvent::DraftChanged { session_id } => {
                     transcript |= session_id == self.session_id
                 }
                 AppEvent::Turn {
@@ -1197,6 +1201,9 @@ impl State {
                     }
                 }
                 AppEvent::Core(CoreEvent::SessionCreated { .. }) | AppEvent::SessionsChanged => {
+                    if matches!(event, AppEvent::SessionsChanged) {
+                        library::search::retire_unanswered(self);
+                    }
                     requested.profile = true;
                     transcript = true;
                     memory_changed = true;
@@ -1233,6 +1240,8 @@ impl State {
                     message_id,
                     outcome,
                 } => {
+                    // Only settled text is searchable, never streaming deltas.
+                    requested.profile |= self.library.messages.submitted();
                     if session_id != self.session_id {
                         continue;
                     }
@@ -1431,6 +1440,9 @@ impl State {
         if !self.interactive() {
             return;
         }
+        if requested.profile {
+            self.library.messages.profile_pending();
+        }
         self.refresh_again.include(requested);
         self.dispatch_reload();
     }
@@ -1517,6 +1529,7 @@ impl State {
         onboarding::interrupt_screen(self);
         chat::invalidate_filler(self);
         self.screen_profile = ScreenProfile::Failed;
+        self.library.messages.profile_failed();
         if self.first_run == FirstRun::Refreshing {
             self.first_run = FirstRun::RetryRead;
         } else {
@@ -1641,6 +1654,7 @@ impl State {
         } else {
             self.bind_speaker(previous_card != self.card_id);
         }
+        library::search::profile_received(self);
         if refresh_stage || (!initial && self.card_id != previous_card) {
             stage::refresh(self);
         }
@@ -2318,6 +2332,7 @@ impl State {
                 .is_some_and(|w| !w.is_closed() && w.failure().is_none())
         {
             library::cancel_picker(self);
+            self.library.messages.close();
             self.data.cancel();
             self.primary_closed = true;
             if self.screen == Screen::Onboarding {
@@ -2355,6 +2370,7 @@ impl State {
         // A failed activation can veto Quit without navigating away. Retire
         // unconfirmed conversation bytes even when leave() won't run.
         self.library.cancel_session_import();
+        self.library.messages.close();
         if self.interactive() && self.recover_failed_editor() {
             return false;
         }

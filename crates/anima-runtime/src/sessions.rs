@@ -15,6 +15,9 @@ use serde_json::{json, Value};
 use crate::{AppEvent, RuntimeError, RuntimeHandle};
 
 mod images;
+mod search;
+
+pub use search::{SessionSearch, SessionSearchCancellation, SessionSearchHit};
 
 const CHAT_SETTINGS: &str = "settings/chat";
 
@@ -121,6 +124,12 @@ pub enum SessionError {
     /// A scope identifier was empty or exceeded 128 Unicode characters.
     #[error("scope identifier must contain between 1 and 128 characters")]
     InvalidScope,
+    /// The raw message query exceeds the supported length.
+    #[error("Search for up to 256 characters at a time.")]
+    InvalidQuery,
+    /// The caller retired the message search before it completed.
+    #[error("Conversation search cancelled.")]
+    Cancelled,
     /// Metadata being edited is not an object.
     #[error("session metadata is not an object")]
     InvalidMetadata,

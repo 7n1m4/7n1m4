@@ -160,14 +160,8 @@ class StageSceneStore {
 
   /// The backdrop for [cardId]: its own scene when set, otherwise the library
   /// default. One card's choice never overwrites another's.
-  StageBackground activeBackgroundFor(String? cardId) {
-    final id = (cardId == null ? null : _activeByCard[cardId]) ?? _activeId;
-    if (id == null) return StageBackground.none;
-    for (final entry in _entries) {
-      if (entry.id == id) return entry.background;
-    }
-    return StageBackground.none;
-  }
+  StageBackground activeBackgroundFor(String? cardId) =>
+      entryFor(activeFor(cardId))?.background ?? StageBackground.none;
 
   /// Seed the per-card selection from a card document without persisting.
   /// An absent or unrecognized id leaves any local selection intact: Vue ids
@@ -186,21 +180,11 @@ class StageSceneStore {
   /// Change the card's backdrop and persist the selection locally. `none`
   /// clears the per-card choice; an unknown id fails loudly.
   Future<void> activateForCard(String cardId, String? backgroundId) async {
-    final entry = backgroundId == null || backgroundId == 'none'
-        ? null
-        : entryFor(backgroundId);
-    if (backgroundId != null && backgroundId != 'none' && entry == null) {
-      throw const StageSceneException(
-        'unknown-scene',
-        'That scene is no longer in the library.',
-      );
+    if (backgroundId == null || backgroundId == 'none') {
+      await deactivate(cardId: cardId);
+      return;
     }
-    if (entry == null) {
-      _activeByCard.remove(cardId);
-    } else {
-      _activeByCard[cardId] = entry.id;
-    }
-    await _persist();
+    await activate(backgroundId, cardId: cardId);
   }
 
   Future<void> load() async {
