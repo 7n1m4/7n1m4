@@ -67,6 +67,15 @@ impl From<anyhow::Error> for CardError {
     }
 }
 
+/// One explicit change to an existing character's local library flags.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CardFlag {
+    /// Set the liked state without changing the bookmark.
+    Liked(bool),
+    /// Set the bookmark without changing the liked state.
+    Bookmarked(bool),
+}
+
 /// A keyset boundary in newest-first card order, not an offset.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CardCursor {
@@ -418,6 +427,40 @@ impl RuntimeHandle {
             .await
     }
 
+    /// Set one flag on an existing card and return both committed flags.
+    /// A stale view cannot overwrite the other flag or recreate metadata after
+    /// deletion. An already satisfied request returns the latest pair unchanged.
+    pub async fn set_card_flag(&self, id: &str, flag: CardFlag) -> Result<CardMetadata, CardError> {
+        let id = identifier(id)?;
+        self.write(move |s| {
+            // The same writer gate serializes deletion and both flag writers.
+            // Check existence without loading a potentially large card document.
+            let exists: bool = s.core.db.with_connection(|conn| {
+                Ok(conn.query_row(
+                    "select exists(select 1 from cards where id = ?1)",
+                    [&id],
+                    |row| row.get(0),
+                )?)
+            })?;
+            if !exists {
+                return Err(CardError::NotFound);
+            }
+            let repo = CardMetadataRepo::new(s.core.db.clone());
+            let current = repo.get(&id)?;
+            let mut next = current;
+            match flag {
+                CardFlag::Liked(value) => next.liked = value,
+                CardFlag::Bookmarked(value) => next.bookmarked = value,
+            }
+            if next != current {
+                repo.set(&id, next.liked, next.bookmarked)?;
+                s.publish(AppEvent::CardFlagsChanged);
+            }
+            Ok(next)
+        })
+        .await
+    }
+
     /// Save both explicit flags without toggling, changing the document, or
     /// writing another selected card's metadata. Return only after commit.
     pub async fn set_card_metadata(
@@ -432,7 +475,7 @@ impl RuntimeHandle {
                 metadata.liked,
                 metadata.bookmarked,
             )?;
-            s.publish(AppEvent::CardsChanged);
+            s.publish(AppEvent::CardFlagsChanged);
             Ok(metadata)
         })
         .await

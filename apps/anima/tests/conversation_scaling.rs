@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MIT
 #![cfg(feature = "ui-test")]
 
+#[path = "support/capture.rs"]
+mod capture;
+
 use anima_app::{State, test_app};
 use rune::{ElementInfo, Env, Key, Runtime};
 use std::time::{Duration, Instant};
@@ -57,32 +60,17 @@ fn label_size(elements: &[ElementInfo], parent: &str, label: &str) -> f32 {
 }
 
 fn capture(ui: &mut Runtime<State>, scene: &str, scale: f32) {
-    let Some(directory) = std::env::var_os("ANIMA_CE11_CAPTURE_DIR") else {
-        return;
-    };
-    let directory = std::path::Path::new(&directory);
-    std::fs::create_dir_all(directory).unwrap();
-    let name = format!("{scene}-{scale}");
     let root = if scene == "desktop" {
         "chat"
     } else {
         "mobile-root"
     };
-    let tree = rune::tooling::tree_json_core(ui.core(), 0.);
-    let pixels = ui.capture_subtree_pixels(root).unwrap();
-    pixels
-        .with_rgba(|width, height, bytes| {
-            image::save_buffer(
-                directory.join(format!("{name}.png")),
-                bytes,
-                width,
-                height,
-                image::ColorType::Rgba8,
-            )
-            .unwrap();
-        })
-        .expect("conversation capture must be CPU readable");
-    std::fs::write(directory.join(format!("{name}.json")), tree.to_string()).unwrap();
+    capture::save(
+        ui,
+        "ANIMA_CE11_CAPTURE_DIR",
+        root,
+        &format!("{scene}-{scale}"),
+    );
 }
 
 #[test]

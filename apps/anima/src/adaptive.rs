@@ -378,6 +378,9 @@ fn contacts(s: &State) -> El {
             },
         ));
     }
+    if let Some(flags) = chat::character_flags::group(s) {
+        sessions = sessions.child(flags);
+    }
     let rows = chat::session_row::Rows::new(s);
     let mut any = resume;
     for session in s.chat_sessions() {

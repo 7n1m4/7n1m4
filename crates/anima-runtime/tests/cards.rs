@@ -3,8 +3,8 @@
 
 use anima_core::cards::{AiriJournalingThreshold, CardSpec, CARD_IMPORT_MAX_BYTES};
 use anima_core::settings::CardsSettings;
-use anima_runtime::cards::{parse_document, CardError, CardImport, CardImportOutcome};
-use anima_runtime::{ProfilePaths, Runtime, RuntimeError};
+use anima_runtime::cards::{parse_document, CardError, CardFlag, CardImport, CardImportOutcome};
+use anima_runtime::{AppEvent, ProfilePaths, Runtime, RuntimeError};
 use anima_store::{CardMetadata, CardRepo, Database};
 use base64::Engine;
 use serde_json::{json, Value};
@@ -428,6 +428,113 @@ async fn metadata_uses_the_exact_normalized_id_and_survives_restart() {
 }
 
 #[tokio::test]
+async fn card_flag_writes_merge_concurrent_choices_and_stale_repeats_after_reopen() {
+    use tokio::sync::broadcast::error::TryRecvError;
+
+    let dir = tempfile::tempdir().unwrap();
+    let paths = paths(&dir);
+    let runtime = Runtime::open(paths.clone()).unwrap();
+    let chat = runtime.handle();
+    let library = runtime.handle();
+    let card = chat.create_card("Lain", lain()).await.unwrap();
+    let mut events = chat.subscribe();
+    let (like, bookmark) = tokio::join!(
+        chat.set_card_flag(&card.id, CardFlag::Liked(true)),
+        library.set_card_flag(&card.id, CardFlag::Bookmarked(true)),
+    );
+    let like = like.unwrap();
+    let bookmark = bookmark.unwrap();
+    let both = CardMetadata {
+        liked: true,
+        bookmarked: true,
+    };
+    // Either writer can win admission; the second must see the first commit.
+    assert!(like.liked && bookmark.bookmarked);
+    assert_ne!(like == both, bookmark == both);
+    assert_eq!(chat.card_metadata(&card.id).await.unwrap(), both);
+    for _ in 0..2 {
+        assert!(matches!(events.try_recv(), Ok(AppEvent::CardFlagsChanged)));
+    }
+    assert!(matches!(events.try_recv(), Err(TryRecvError::Empty)));
+    // A stale Like action is explicit, not a second toggle.
+    assert_eq!(
+        chat.set_card_flag(&format!(" {}\t", card.id), CardFlag::Liked(true))
+            .await
+            .unwrap(),
+        both
+    );
+    assert!(matches!(events.try_recv(), Err(TryRecvError::Empty)));
+    let only_like = CardMetadata {
+        liked: true,
+        bookmarked: false,
+    };
+    assert_eq!(
+        library
+            .set_card_flag(&card.id, CardFlag::Bookmarked(false))
+            .await
+            .unwrap(),
+        only_like
+    );
+    runtime.shutdown().await.unwrap();
+    let reopened = Runtime::open(paths).unwrap();
+    let handle = reopened.handle();
+    assert_eq!(handle.card_metadata(&card.id).await.unwrap(), only_like);
+    assert_eq!(handle.card(&card.id).await.unwrap(), Some(card));
+    reopened.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn card_flag_full_state_write_invalidates_only_flags_until_document_deletion() {
+    use tokio::sync::broadcast::error::TryRecvError;
+
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = Runtime::open(paths(&dir)).unwrap();
+    let handle = runtime.handle();
+    let card = handle.create_card("Lain", lain()).await.unwrap();
+    let mut events = handle.subscribe();
+    let flags = CardMetadata {
+        liked: true,
+        bookmarked: true,
+    };
+    handle.set_card_metadata(&card.id, flags).await.unwrap();
+    assert!(matches!(events.try_recv(), Ok(AppEvent::CardFlagsChanged)));
+    assert!(matches!(events.try_recv(), Err(TryRecvError::Empty)));
+
+    // Deletion removes both the document and its flags, requiring a full refresh.
+    assert!(handle.delete_card(&card.id).await.unwrap());
+    assert!(matches!(events.try_recv(), Ok(AppEvent::CardsChanged)));
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn card_flag_rejects_deleted_cards_without_recreating_metadata_or_notifying() {
+    use tokio::sync::broadcast::error::TryRecvError;
+
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = Runtime::open(paths(&dir)).unwrap();
+    let handle = runtime.handle();
+    let card = handle.create_card("Lain", lain()).await.unwrap();
+    handle
+        .set_card_flag(&card.id, CardFlag::Liked(true))
+        .await
+        .unwrap();
+    assert!(handle.delete_card(&card.id).await.unwrap());
+    let mut events = handle.subscribe();
+    for flag in [CardFlag::Liked(false), CardFlag::Bookmarked(true)] {
+        assert!(matches!(
+            handle.set_card_flag(&card.id, flag).await,
+            Err(CardError::NotFound)
+        ));
+    }
+    assert_eq!(
+        handle.card_metadata(&card.id).await.unwrap(),
+        CardMetadata::default()
+    );
+    assert!(matches!(events.try_recv(), Err(TryRecvError::Empty)));
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn keyset_pages_preserve_tied_rows_during_interleaved_creation() {
     let dir = tempfile::tempdir().unwrap();
     let paths = paths(&dir);
@@ -590,6 +697,17 @@ async fn failed_writes_do_not_claim_success_or_replace_persisted_state() {
             .await
             .unwrap_err(),
     );
+    let mut events = handle.subscribe();
+    assert_store_failure(
+        handle
+            .set_card_flag(&original.id, CardFlag::Liked(true))
+            .await
+            .unwrap_err(),
+    );
+    assert!(matches!(
+        events.try_recv(),
+        Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+    ));
     activate(&runtime, &original.id).await;
     let dream = handle.dream_preferences().await.unwrap().unwrap();
     // A no-op must not reach the rejecting trigger or materialize fallback values.

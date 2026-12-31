@@ -5,7 +5,9 @@ use std::collections::HashSet;
 
 use anima_core::cards::{AiriCompactionStrategy, CARD_IMPORT_MAX_BYTES, WrappedCard};
 use anima_core::settings::CardsSettings;
-use anima_runtime::cards::{CardCursor, CardImport, CardImportOutcome, select_outfit_document};
+use anima_runtime::cards::{
+    CardCursor, CardFlag, CardImport, CardImportOutcome, select_outfit_document,
+};
 use anima_runtime::profile::ProfileHealth;
 use anima_runtime::sessions::{ForkPoint, PageSize, SessionCursor};
 use anima_store::{CardMetadata, StoredCard, StoredSession};
@@ -114,9 +116,13 @@ pub(crate) struct Library {
     requested: usize,
     snapshot_during_read: bool,
     list_revision: u64,
+    flags_revision: u64,
+    flags_epoch: u64,
+    writing_flags: bool,
     request: u64,
     pending_picker: Option<u64>,
     pending_transfers: usize,
+    pending_flag_writes: usize,
     loading: bool,
     more: bool,
     busy: bool,
@@ -197,6 +203,20 @@ impl PageRequest {
 }
 
 impl Library {
+    fn invalidate_flags(&mut self) -> u64 {
+        self.flags_revision = self.flags_revision.wrapping_add(1);
+        self.flags_revision
+    }
+
+    fn confirm_flags(&mut self, metadata: CardMetadata) {
+        if let Some(editor) = &mut self.card
+            && editor.metadata != metadata
+        {
+            editor.metadata = metadata;
+            self.flags_epoch = self.flags_epoch.wrapping_add(1);
+        }
+    }
+
     fn invalidate_list(&mut self) {
         self.list_revision = self.list_revision.wrapping_add(1);
         self.snapshot_during_read = false;
@@ -237,7 +257,7 @@ impl Library {
     /// Confirmed writes can still be waiting for runtime admission, or flushing
     /// to disk, even if another route or editor has since opened.
     pub(crate) fn committing(&self) -> bool {
-        self.pending_transfers != 0 || self.writing_session
+        self.pending_transfers != 0 || self.pending_flag_writes != 0 || self.writing_session
     }
 
     #[cfg(feature = "ui-test")]
@@ -662,6 +682,9 @@ fn finish(s: &mut State, request: u64) -> bool {
 }
 
 fn reset_actions(s: &mut State) {
+    s.library.invalidate_flags();
+    s.library.flags_epoch = s.library.flags_epoch.wrapping_add(1);
+    s.library.writing_flags = false;
     s.library.request = s.library.request.wrapping_add(1);
     s.library.busy = false;
     s.library.pending_picker = None;
@@ -693,7 +716,49 @@ pub(crate) fn refresh(s: &mut State) {
         s.library.route = Some(s.screen);
     }
     s.library.error = None;
+    refresh_card_flags(s);
     request_page(s, PAGE, false);
+}
+
+/// Chat can change the selected character's flags while a draft is open.
+/// Never replace the editor or disturb the list, focus or pending action.
+pub(crate) fn refresh_card_flags(s: &mut State) {
+    if s.screen != Screen::Cards || !s.ready() {
+        return;
+    }
+    // Count invalidations even during detail open or a flag write. Their
+    // receipts will request a fresh pair rather than racing a passive read.
+    let revision = s.library.invalidate_flags();
+    if s.library.writing_flags {
+        return;
+    }
+    let Some(card) = s
+        .library
+        .card
+        .as_ref()
+        .and_then(|editor| editor.saved.as_ref())
+    else {
+        return;
+    };
+    let id = card.id.clone();
+    s.task(
+        move |runtime| async move {
+            let flags = runtime.card_metadata(&id).await;
+            (id, flags)
+        },
+        move |s, (id, result)| {
+            if s.library.flags_revision == revision
+                && s.library
+                    .card
+                    .as_ref()
+                    .and_then(|editor| editor.saved.as_ref())
+                    .is_some_and(|card| card.id == id)
+                && let Ok(flags) = result
+            {
+                s.library.confirm_flags(flags);
+            }
+        },
+    );
 }
 
 /// Reconcile changes from other views without resetting the loaded prefix or
@@ -840,6 +905,7 @@ pub(crate) fn edit_card(s: &mut State, id: String) {
     let Some(request) = begin(s) else {
         return;
     };
+    let revision = s.library.flags_revision;
     s.task(
         move |runtime| async move {
             let card = runtime.card(&id).await?;
@@ -856,7 +922,10 @@ pub(crate) fn edit_card(s: &mut State, id: String) {
             }
             match result {
                 Ok((Some(card), metadata)) => {
-                    s.library.card = Some(CardEditor::open(card, metadata))
+                    s.library.card = Some(CardEditor::open(card, metadata));
+                    if revision != s.library.flags_revision {
+                        refresh_card_flags(s);
+                    }
                 }
                 Ok((None, _)) => {
                     s.library.error = Some(
@@ -943,7 +1012,6 @@ fn save_card(s: &mut State) {
         }
     };
     let original = editor.saved.clone();
-    let metadata = editor.metadata;
     let Some(request) = begin_write(s) else {
         return;
     };
@@ -965,6 +1033,7 @@ fn save_card(s: &mut State) {
                     return;
                 }
                 s.library.status = Some(format!("Saved \"{}\".", card.name));
+                let metadata = s.library.card.as_ref().unwrap().metadata;
                 s.library.card = Some(CardEditor::open(card, metadata));
                 refresh(s);
             }
@@ -985,30 +1054,34 @@ fn set_metadata(s: &mut State, liked: bool) {
         return;
     };
     let id = card.id.clone();
-    let mut flags = editor.metadata;
-    if liked {
-        flags.liked = !flags.liked;
+    let flag = if liked {
+        CardFlag::Liked(!editor.metadata.liked)
     } else {
-        flags.bookmarked = !flags.bookmarked;
-    }
+        CardFlag::Bookmarked(!editor.metadata.bookmarked)
+    };
     let Some(request) = begin(s) else {
         return;
     };
+    let revision = s.library.invalidate_flags();
+    s.library.writing_flags = true;
+    s.library.pending_flag_writes += 1;
     s.task(
-        move |runtime| async move { runtime.set_card_metadata(&id, flags).await },
+        move |runtime| async move { runtime.set_card_flag(&id, flag).await },
         move |s, result| {
+            // A replaced editor retires its feedback, not the admitted write.
+            s.library.pending_flag_writes -= 1;
             if !finish(s, request) {
                 return;
             }
+            s.library.writing_flags = false;
             match result {
-                Ok(flags) => {
-                    if let Some(editor) = &mut s.library.card {
-                        editor.metadata = flags;
-                    }
-                }
+                Ok(flags) => s.library.confirm_flags(flags),
                 Err(error) => {
                     s.library.error = Some(format!("Your library flags were not changed. {error}"))
                 }
+            }
+            if revision != s.library.flags_revision {
+                refresh_card_flags(s);
             }
         },
     );
@@ -1455,7 +1528,10 @@ fn pick_import(s: &mut State, tx: &mut Tx) {
                                 .import_card(source)
                                 .await
                                 .map_err(|error| error.to_string())?;
-                            Ok::<_, String>(Imported::Card(outcome))
+                            Ok::<_, String>(Imported::Card {
+                                outcome,
+                                from_editor: false,
+                            })
                         } else {
                             let outcome = runtime
                                 .import_session(bytes)
@@ -1500,20 +1576,26 @@ fn read_document(file: FileHandle, limit: usize) -> Result<Vec<u8>, String> {
 }
 
 enum Imported {
-    Card(CardImportOutcome),
+    Card {
+        outcome: CardImportOutcome,
+        from_editor: bool,
+    },
     Session(anima_core::sessions::ImportOutcome),
 }
 
 fn apply_import(s: &mut State, request: u64, result: Result<Imported, String>) {
     s.library.pending_transfers -= 1;
     match result {
-        Ok(Imported::Card(outcome)) => {
+        Ok(Imported::Card {
+            outcome,
+            from_editor,
+        }) => {
             let (card, renamed) = match outcome {
                 CardImportOutcome::Imported(card) => (card, false),
                 CardImportOutcome::Renamed(card) => (card, true),
             };
-            put_card(s, card.clone());
             if !finish(s, request) {
+                put_card(s, card);
                 return;
             }
             s.library.status = Some(if renamed {
@@ -1524,7 +1606,12 @@ fn apply_import(s: &mut State, request: u64, result: Result<Imported, String>) {
             } else {
                 format!("Imported \"{}\".", card.name)
             });
-            s.library.card = Some(CardEditor::open(card, CardMetadata::default()));
+            // File import adds a library row; only importing the editor's own JSON
+            // submits that form. Keep any other open editor, even a new character.
+            if from_editor || s.library.card.is_none() {
+                s.library.card = Some(CardEditor::open(card.clone(), CardMetadata::default()));
+            }
+            put_card(s, card);
             refresh(s);
         }
         Ok(Imported::Session(outcome)) => {
@@ -1570,7 +1657,10 @@ fn import_json(s: &mut State) {
                     CardImport::from_json_input(document).map_err(|error| error.to_string())?,
                 )
                 .await
-                .map(Imported::Card)
+                .map(|outcome| Imported::Card {
+                    outcome,
+                    from_editor: true,
+                })
                 .map_err(|error| error.to_string())
         },
         move |s, result| apply_import(s, request, result),
@@ -1889,6 +1979,7 @@ fn card_form(s: &State, editor: &CardEditor, compact: bool) -> El {
             .child(theme::button(&s.theme, "card-activate", "Use on stage", activate_card).disabled(s.library.busy)))
             .child(theme::hint(&s.theme, "Chat selection affects only the conversation. Use on stage saves your companion selection."))
             .child(actions(compact)
+                .key(format!("card-flags-{}-{}", s.library.flags_epoch, card.id))
                 .child(theme::button(&s.theme, "card-liked", if editor.metadata.liked { "Liked" } else { "Like" }, |s| set_metadata(s, true)).role("checkbox").label("Liked").checked(editor.metadata.liked).disabled(s.library.busy))
                 .child(theme::button(&s.theme, "card-bookmarked", if editor.metadata.bookmarked { "Bookmarked" } else { "Bookmark" }, |s| set_metadata(s, false)).role("checkbox").label("Bookmarked").checked(editor.metadata.bookmarked).disabled(s.library.busy)))
             .child(actions(compact)

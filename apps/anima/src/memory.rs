@@ -96,12 +96,19 @@ impl Cancellation {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LoadKind {
+    Scope,
+    Journal,
+    JournalRetry,
+}
+
 struct Request {
     version: u64,
     source: Source,
     query: String,
     previous_scope: Option<MemoryScope>,
-    journal_only: bool,
+    kind: LoadKind,
     cancellation: Cancellation,
 }
 
@@ -111,6 +118,8 @@ enum Loaded {
         query: String,
         journal: JournalSearch,
     },
+    // The owner was revalidated, but its journal could not be read.
+    JournalUnavailable,
 }
 
 struct Snapshot {
@@ -259,6 +268,8 @@ pub struct Memory {
     snapshot: Option<Snapshot>,
     // Retain the draft owner, not writable rows, across a full revalidation.
     pending_owner: Option<MemoryScope>,
+    // Keep the same query editor mounted across retries, never the old rows.
+    journal_retry: bool,
     confirmation_generation: u64,
     loading: bool,
     writing: Option<u64>,
@@ -287,6 +298,7 @@ impl Default for Memory {
             cancellation: None,
             snapshot: None,
             pending_owner: None,
+            journal_retry: false,
             confirmation_generation: 0,
             loading: false,
             writing: None,
@@ -341,6 +353,7 @@ impl Memory {
         self.source = None;
         self.snapshot = None;
         self.pending_owner = None;
+        self.journal_retry = false;
         self.loading = false;
         self.error = None;
         self.reset_drafts();
@@ -368,6 +381,7 @@ impl Memory {
     }
 
     fn begin(&mut self, source: Source) -> Request {
+        self.journal_retry = false;
         self.invalidate_snapshot();
         self.begin_search(source)
     }
@@ -395,8 +409,14 @@ impl Memory {
                 .map(|snapshot| &snapshot.scope)
                 .or(self.pending_owner.as_ref())
                 .cloned(),
-            // A search superseding a full refresh must also reload summaries and chips.
-            journal_only: self.snapshot.is_some(),
+            // A retry must rebuild the invalidated summaries and chips too.
+            kind: if self.snapshot.is_some() {
+                LoadKind::Journal
+            } else if self.journal_retry {
+                LoadKind::JournalRetry
+            } else {
+                LoadKind::Scope
+            },
             cancellation,
         }
     }
@@ -407,6 +427,7 @@ impl Memory {
         }
         self.loading = false;
         self.cancellation = None;
+        self.journal_retry = matches!(result, Ok(Loaded::JournalUnavailable));
         match result {
             Ok(Loaded::Scope(snapshot)) => {
                 if request
@@ -430,11 +451,13 @@ impl Memory {
                 }
                 self.error = None;
             }
-            Err(_) => {
+            Ok(Loaded::JournalUnavailable) | Err(_) => {
                 self.invalidate_snapshot();
-                self.error = Some(MemoryAlert::Operation(
-                    "Memory couldn’t be loaded. Refresh this scope to try again.",
-                ));
+                self.error = Some(MemoryAlert::Operation(if self.journal_retry {
+                    "Journal search failed. Try Search again or refresh this scope."
+                } else {
+                    "Memory couldn’t be loaded. Refresh this scope to try again."
+                }));
             }
         }
         true
@@ -495,15 +518,22 @@ async fn load(handle: &RuntimeHandle, request: &Request) -> Result<Loaded, Memor
         .as_ref()
         .is_some_and(|owner| owner != &scope);
     let query = if changed { "" } else { request.query.as_str() };
-    let journal = handle
+    let journal = match handle
         .search_journal(
             scope.clone(),
             query,
             Some(50),
             request.cancellation.runtime.clone(),
         )
-        .await?;
-    if request.journal_only && !changed {
+        .await
+    {
+        Ok(journal) => journal,
+        Err(MemoryError::Runtime(_)) if request.kind != LoadKind::Scope && !changed => {
+            return Ok(Loaded::JournalUnavailable);
+        }
+        Err(error) => return Err(error),
+    };
+    if request.kind == LoadKind::Journal && !changed {
         return Ok(Loaded::Journal {
             query: query.to_owned(),
             journal,
@@ -1165,7 +1195,6 @@ fn memory_row(
 
 fn journal_view(s: &State, snapshot: Option<&Snapshot>) -> El {
     let t = &s.theme;
-    let locked = snapshot.is_none() || s.memory.writing.is_some();
     let mut body = col()
         .w_full()
         .gap(16.0)
@@ -1184,10 +1213,13 @@ fn journal_view(s: &State, snapshot: Option<&Snapshot>) -> El {
         ))
         .child(theme::button(t, "memory-search-submit", "Search", |s| {
             request(s, false, true)
-        }))
-        .child(kind_choices(s, true));
+        }));
+    let Some(snapshot) = snapshot else {
+        return body;
+    };
+    body = body.child(kind_choices(s, true));
     let mut any = false;
-    for entry in s.memory.visible_journal(snapshot) {
+    for entry in s.memory.visible_journal(Some(snapshot)) {
         any = true;
         // Runtime-returned owners are validated, not reconstructed from the active selection.
         if let Ok(scope) =
@@ -1204,14 +1236,14 @@ fn journal_view(s: &State, snapshot: Option<&Snapshot>) -> El {
         }
     }
     if !any
-        && snapshot.is_some_and(|snapshot| snapshot.query == s.memory.query.text.trim())
+        && snapshot.query == s.memory.query.text.trim()
         && !s.memory.loading
         && s.memory.error.is_none()
     {
         body = body
             .child(theme::hint(t, "No journal entries in this scope.").key("memory-journal-empty"));
     }
-    if snapshot.is_some_and(|snapshot| snapshot.journal.truncated) {
+    if snapshot.journal.truncated {
         body = body.child(theme::hint(
             t,
             "This search reached its scan limit. Try a more specific phrase.",
@@ -1220,7 +1252,7 @@ fn journal_view(s: &State, snapshot: Option<&Snapshot>) -> El {
     body.child(section_title(t, "New journal entry"))
         .child(theme::area(t, "memory-journal-content", "New journal entry", &s.memory.journal_content, |s| &mut s.memory.journal_content))
         .child(kind_choices(s, false))
-        .child(theme::primary(t, "memory-journal-save", "Append journal entry", append_journal).disabled(locked))
+        .child(theme::primary(t, "memory-journal-save", "Append journal entry", append_journal).disabled(s.memory.writing.is_some()))
         .child(theme::hint(t, "Journal entries are append-only. Corrections are new entries; deletion always asks first."))
 }
 
@@ -1665,7 +1697,8 @@ pub(crate) fn view(s: &State, _cx: &mut Cx<State>) -> El {
     if coherent {
         if let Some(MemoryAlert::Validation(error) | MemoryAlert::Operation(error)) = s.memory.error
         {
-            body = body.child(alert(t, "memory-error", error));
+            // Restoring the scope label moves Refresh into the outgoing alert's bounds.
+            body = body.child(alert(t, "memory-error", error).transition(rune::Transition::none()));
         }
         if let Some(status) = s.memory.status.as_deref().filter(|_| snapshot.is_some()) {
             body = body.child(theme::hint(t, status).key("memory-status").role("status"));
@@ -1688,13 +1721,22 @@ pub(crate) fn view(s: &State, _cx: &mut Cx<State>) -> El {
             t,
             "The selected character has changed. Refresh to load their memories.",
         ));
-    } else if let Some(loaded) = snapshot {
-        body = body.child(match s.memory.section {
-            Section::Journal => journal_view(s, snapshot).key("memory-journal-body"),
-            Section::Summaries => summaries_view(s, loaded).key("memory-summaries-body"),
-            Section::Chips => chips_view(s, snapshot).key("memory-chips-body"),
-            Section::Recall => recall_view(s, snapshot).key("memory-recall-body"),
-        });
+    } else {
+        body = match (s.memory.section, snapshot) {
+            (Section::Journal, _) if snapshot.is_some() || s.memory.journal_retry => {
+                body.child(journal_view(s, snapshot).key("memory-journal-body"))
+            }
+            (Section::Summaries, Some(loaded)) => {
+                body.child(summaries_view(s, loaded).key("memory-summaries-body"))
+            }
+            (Section::Chips, Some(_)) => {
+                body.child(chips_view(s, snapshot).key("memory-chips-body"))
+            }
+            (Section::Recall, Some(_)) => {
+                body.child(recall_view(s, snapshot).key("memory-recall-body"))
+            }
+            _ => body,
+        };
     }
     let mut root = el().key("memory-page").w_full().h_full().fill(t.bg).child(
         col()

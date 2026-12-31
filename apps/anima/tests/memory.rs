@@ -1,8 +1,12 @@
 // SPDX-License-Identifier: MIT
 #![cfg(feature = "ui-test")]
 
+#[path = "support/capture.rs"]
+mod capture;
+
 use anima_core::memory::JournalKind;
-use anima_core::settings::CardsSettings;
+use anima_core::settings::{CardsSettings, ThemeSettings};
+use anima_runtime::cards::CardFlag;
 use anima_runtime::memory::{MemoryCancellation, MemoryScope};
 use anima_runtime::{ProfilePaths, Runtime as MemoryRuntime, RuntimeHandle};
 use anima_store::{Database, StoredEchoChip, StoredSummary};
@@ -341,15 +345,9 @@ fn explicit_journal_search_filters_and_bounds_real_scoped_results() {
     assert!(!named(&tree, "milestone for another character"));
 }
 
-#[test]
-fn failed_journal_search_preserves_query_hides_details_and_refresh_recovers() {
-    let mut fixture = Fixture::new();
-    let id = fixture.note(&fixture.scope, "A searchable local note", JournalKind::Note);
-    fixture.note(
-        &fixture.other_character,
-        "A searchable foreign note",
-        JournalKind::Note,
-    );
+const SEARCH_FAILURE: &str = "Journal search failed. Try Search again or refresh this scope.";
+
+fn break_journal_read(fixture: &Fixture, id: &str) -> (Database, i64) {
     let created_at = fixture
         .entries(&fixture.scope)
         .into_iter()
@@ -357,27 +355,19 @@ fn failed_journal_search_preserves_query_hides_details_and_refresh_recovers() {
         .unwrap()
         .created_at;
     let database = Database::open(&fixture.paths.data.join("airi.sqlite")).unwrap();
-    let mut ui = fixture.app();
-    wait_for(&mut ui, |tree| named(tree, "A searchable local note"));
-    fill(&mut ui, "memory-search", "", "searchable");
     database
         .with_connection(|connection| {
             connection.execute(
-            "update journal_entries set created_at = 'SECRET journal read detail' where id = ?1",
-            [&id],
-        )?;
+                "update journal_entries set created_at = 'SECRET journal read detail' where id = ?1",
+                [id],
+            )?;
             Ok(())
         })
         .unwrap();
-    ui.click("memory-search-submit");
-    let tree = wait_for(&mut ui, |tree| node(tree, "memory-error").is_some());
-    assert!(named(
-        &tree,
-        "Memory couldn’t be loaded. Refresh this scope to try again."
-    ));
-    assert!(node(&tree, "memory-loading").is_none());
-    assert!(node(&tree, "memory-journal-empty").is_none());
-    assert!(!format!("{tree:?}").contains("SECRET journal read detail"));
+    (database, created_at)
+}
+
+fn restore_journal_read(database: &Database, id: &str, created_at: i64) {
     database
         .with_connection(|connection| {
             connection.execute(
@@ -387,6 +377,200 @@ fn failed_journal_search_preserves_query_hides_details_and_refresh_recovers() {
             Ok(())
         })
         .unwrap();
+}
+
+fn assert_failed_search(tree: &Value, query: &str) {
+    assert_eq!(input(tree, "memory-search"), Some(query));
+    assert!(named(tree, SEARCH_FAILURE));
+    assert!(node(tree, "memory-search-submit").is_some());
+    assert!(!has_state(tree, "memory-search-submit", "disabled"));
+    assert!(node(tree, "memory-loading").is_none());
+    assert!(node(tree, "memory-journal-empty").is_none());
+    assert!(node(tree, "memory-journal-save").is_none());
+    assert!(!tree.to_string().contains("SECRET journal read detail"));
+}
+
+fn failed_search(ui: &mut Runtime<anima_app::State>, query: &str) -> Value {
+    let tree = wait_for(ui, |tree| node(tree, "memory-error").is_some());
+    assert_failed_search(&tree, query);
+    tree
+}
+
+fn like_card_and_await_repaint(fixture: &Fixture, ui: &mut Runtime<anima_app::State>) {
+    let card = fixture.scope.character_id().unwrap();
+    let flags = fixture
+        .executor
+        .block_on(fixture.handle.set_card_flag(card, CardFlag::Liked(true)))
+        .unwrap();
+    assert!(flags.liked);
+
+    // The shell processes events in order and serializes snapshot reloads. A later
+    // theme repaint proves the flag invalidation has reached this window too.
+    let theme = fixture
+        .executor
+        .block_on(fixture.handle.update::<ThemeSettings>(|t| t.dark = !t.dark))
+        .unwrap();
+    let expected = anima_app::theme::Theme::at_millis(&theme, ui.reduced_motion(), 0).bg;
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        ui.frame(DT);
+        if ui.elements().iter().any(|el| {
+            !el.exiting
+                && el.key.as_deref() == Some("memory-page")
+                && el.effective_fill == Some(expected)
+        }) {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "Memory did not repaint after Like"
+        );
+        std::thread::yield_now();
+    }
+}
+
+#[test]
+fn failed_debounced_journal_search_keeps_query_and_retries_from_search() {
+    let mut fixture = Fixture::new();
+    let id = fixture.note(&fixture.scope, "xy at the observatory", JournalKind::Note);
+    fixture.note(&fixture.scope, "x alone", JournalKind::Note);
+    fixture.note(
+        &fixture.other_universe,
+        "xy at the market",
+        JournalKind::Note,
+    );
+    fixture.note(&fixture.other_character, "xy elsewhere", JournalKind::Note);
+    let mut ui = fixture.app_at((900., 1100.));
+    wait_for(&mut ui, |tree| named(tree, "xy at the observatory"));
+    let (database, created_at) = break_journal_read(&fixture, &id);
+
+    fill(&mut ui, "memory-search", "", "x");
+    let tree = failed_search(&mut ui, "x");
+    assert!(has_state(
+        node(&tree, "memory-search").unwrap(),
+        "input",
+        "focused"
+    ));
+    assert!(!named(&tree, "xy at the observatory"));
+    assert!(!named(&tree, "x alone"));
+
+    // Keep typing without refocusing. The second read must fail independently.
+    ui.key(KeyEvent::from(Key::Text("y".into())));
+    ui.frame(DT);
+    let pending = ui.accessibility_json();
+    assert_eq!(input(&pending, "memory-search"), Some("xy"));
+    assert!(node(&pending, "memory-error").is_none());
+    let tree = failed_search(&mut ui, "xy");
+    assert!(has_state(
+        node(&tree, "memory-search").unwrap(),
+        "input",
+        "focused"
+    ));
+    assert!(!named(&tree, "xy at the observatory"));
+
+    like_card_and_await_repaint(&fixture, &mut ui);
+    let tree = ui.accessibility_json();
+    assert_failed_search(&tree, "xy");
+    assert!(has_state(
+        node(&tree, "memory-search").unwrap(),
+        "input",
+        "focused"
+    ));
+    assert!(!named(&tree, "xy at the observatory"));
+    assert!(!named(&tree, "x alone"));
+    ui.settle_all();
+    ui.frame(0.0);
+    assert!(ui.elements().iter().any(|el| {
+        el.key.as_deref() == Some("memory-error") && !el.exiting && el.opacity > 0.0
+    }));
+    capture::save(
+        &mut ui,
+        "ANIMA_CF_CAPTURE_DIR",
+        "memory-page",
+        "cf3-memory-repeated-failure",
+    );
+
+    restore_journal_read(&database, &id, created_at);
+    ui.click("memory-search-submit");
+    let tree = wait_for(&mut ui, |tree| named(tree, "xy at the observatory"));
+    // The accessibility tree omits exiting paint. Check the first recovered frame, before settling.
+    assert!(
+        !ui.elements()
+            .iter()
+            .any(|el| el.key.as_deref() == Some("memory-error") && el.opacity > 0.0),
+        "the previous error must not paint over Refresh when the scope returns"
+    );
+    assert_eq!(input(&tree, "memory-search"), Some("xy"));
+    assert!(node(&tree, "memory-error").is_none());
+    assert!(node(&tree, "memory-loading").is_none());
+    assert!(node(&tree, &format!("memory-journal-row-{id}")).is_some());
+    assert!(!named(&tree, "x alone"));
+    assert!(!named(&tree, "xy at the market"));
+    assert!(!named(&tree, "xy elsewhere"));
+    ui.settle_all();
+    ui.frame(0.0);
+    assert!(
+        !ui.elements()
+            .iter()
+            .any(|el| el.key.as_deref() == Some("memory-error"))
+    );
+    capture::save(
+        &mut ui,
+        "ANIMA_CF_CAPTURE_DIR",
+        "memory-page",
+        "cf3-memory-search-recovered",
+    );
+}
+
+#[test]
+fn failed_journal_search_retry_does_not_carry_the_query_across_scope_changes() {
+    let mut fixture = Fixture::new();
+    let id = fixture.note(
+        &fixture.scope,
+        "Private observatory text",
+        JournalKind::Note,
+    );
+    fixture.note(&MemoryScope::default(), "Legacy note", JournalKind::Note);
+    let mut ui = fixture.app();
+    wait_for(&mut ui, |tree| named(tree, "Private observatory text"));
+    let (database, created_at) = break_journal_read(&fixture, &id);
+    fill(&mut ui, "memory-search", "", "Private");
+    failed_search(&mut ui, "Private");
+    ui.click("memory-scope-legacy");
+    let tree = wait_for(&mut ui, |tree| named(tree, "Legacy note"));
+    assert!(node(&tree, "memory-error").is_none());
+    assert!(!tree.to_string().contains("Private"));
+    assert!(node(&tree, "memory-search").is_some());
+    assert!(input(&tree, "memory-search").unwrap_or_default().is_empty());
+    restore_journal_read(&database, &id, created_at);
+    ui.click("memory-scope-conversation");
+    let tree = wait_for(&mut ui, |tree| named(tree, "Private observatory text"));
+    assert!(node(&tree, "memory-search").is_some());
+    assert!(input(&tree, "memory-search").unwrap_or_default().is_empty());
+    assert!(!named(&tree, "Legacy note"));
+    assert!(node(&tree, "memory-error").is_none());
+}
+
+#[test]
+fn failed_journal_search_preserves_query_hides_details_and_refresh_recovers() {
+    let mut fixture = Fixture::new();
+    let id = fixture.note(&fixture.scope, "A searchable local note", JournalKind::Note);
+    fixture.note(
+        &fixture.other_character,
+        "A searchable foreign note",
+        JournalKind::Note,
+    );
+    let mut ui = fixture.app();
+    wait_for(&mut ui, |tree| named(tree, "A searchable local note"));
+    let (database, created_at) = break_journal_read(&fixture, &id);
+    fill(&mut ui, "memory-search", "", "searchable");
+    ui.click("memory-search-submit");
+    let tree = wait_for(&mut ui, |tree| node(tree, "memory-error").is_some());
+    assert!(named(&tree, SEARCH_FAILURE));
+    assert!(node(&tree, "memory-loading").is_none());
+    assert!(node(&tree, "memory-journal-empty").is_none());
+    assert!(!format!("{tree:?}").contains("SECRET journal read detail"));
+    restore_journal_read(&database, &id, created_at);
     ui.click("memory-refresh");
     let tree = wait_for(&mut ui, |tree| {
         node(tree, "memory-loading").is_none() && named(tree, "A searchable local note")

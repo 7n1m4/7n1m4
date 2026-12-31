@@ -24,10 +24,19 @@ store or a client transport. Follow [AGENTS.md](../../../AGENTS.md).
   for one stable ID. `reset_editor`, `begin` and `finish` use `request` to
   fence old detail, picker and mutation callbacks. A completed import can add a
   row without taking over the next editor. List refresh must not discard edits.
-- **Flags changed the document:** `set_metadata` submits both flags via
-  `set_card_metadata`; only apply committed values to the matching editor.
-  Flags are not card JSON. `card-chat` starts a conversation; `card-activate`
-  separately saves `CardsSettings.active_card_id` after checking the record.
+- **Like or Bookmark changed the other flag:** `set_metadata` calls
+  `set_card_flag` with only the requested choice. Apply both returned values
+  to the matching editor. Neither flag writes the card document. `card-chat`
+  starts a conversation; `card-activate` separately saves
+  `CardsSettings.active_card_id` after checking the record.
+- **Detached Chat changed a flag but the editor looks unchanged:** check
+  `AppEvent::CardFlagsChanged` from either flag setter. The event carries no
+  values. Coalesce it with `CardsChanged` for a metadata read; also refresh
+  on resync and re-entry. Refresh the flags,
+  not the draft. An invalidation during open or write still needs a fresh read;
+  a late read, held press or document Save must not restore an older value.
+  Change Bookmark in the detached conversation with an unsaved description
+  open in Cards. The checkbox should update without navigating or reloading.
 - **Deletion:** require `library-delete-confirm` for the captured ID. Runtime
   `delete_card` removes the record and flags together; `false` means already
   gone. Clearing the matching stage selection is a separate settings write;
@@ -42,7 +51,14 @@ bytes to `CardImport::Png`; UTF-8 JSON files and `card-import-json` use
 flat card may itself have a vendor `card` object;
 keep the root in that case. Do not add an internal base64 envelope. `import_card`
 creates a new ID; show `CardImportOutcome::Renamed` if a collision changed the
-name. `pick_export` prepares the selected card’s saved JSON **before** the
+name.
+
+A file import adds the new row and opens it only if no editor is open. Keep
+an open editor even when clean or blank: Save still belongs to that editor.
+Explicit `card-import-json` in the editor instead opens the newly imported card.
+Neither completion may take over a newer selection.
+
+`pick_export` prepares the selected card’s saved JSON **before** the
 save picker opens. On failure, keep the unsaved draft and skip the picker.
 Use `CardExport::save` for a path or `CardExport::into_bytes` for a handle.
 The snapshot never includes unsaved edits or library flags.
@@ -58,6 +74,10 @@ See [editor](../airi-card-editor-wizard/SKILL.md),
 cargo test --locked -p anima-app --features ui-test --test library
 cargo test --locked -p anima-runtime --test cards
 ```
+
+In `library`, use `library_flag_updates_preserve_a_newer_sibling_and_reconcile_both_controls`,
+`successful_file_import_preserves_the_open_character_draft` and
+`file_import_keeps_clean_and_blank_editors_until_explicit_json_import`.
 
 Include a late file read after changing selection and a tied-timestamp page
 boundary with an intervening insert. Verify actual record IDs and persisted

@@ -110,7 +110,7 @@ fn request(s: &mut State) {
     let v = &mut s.voice;
     if s.screen != crate::Screen::Voice
         || v.panel != Panel::Playground
-        || v.mic_test.busy()
+        || v.playground_input_busy()
         || v.pending_mic.is_some()
         || v.capture.is_some()
     {
@@ -261,7 +261,8 @@ pub(super) fn view(s: &State) -> El {
                 request,
             )
             .disabled(
-                v.pending_mic.is_some()
+                v.playground_input_busy()
+                    || v.pending_mic.is_some()
                     || v.capture.is_some()
                     || v.loading.is_some()
                     || v.saving[1]
@@ -342,6 +343,41 @@ mod tests {
         allow(s, &id);
         s.voice.mic_test.status(&id, MicStatus::Listening);
         id
+    }
+
+    #[test]
+    fn recording_and_finishing_keep_wav_closed_until_the_sample_completes() {
+        let (mut ui, _parked, _) = fixture();
+        ui.click("voice-test-mic");
+        ui.click("voice-test-allow");
+        let id = ticket(&ui.state);
+        ui.update(|s, _| s.voice.mic_test.status(&id, MicStatus::Listening));
+        ui.frame(0.);
+        for phase in ["voice-test-status", "voice-test-transcribing"] {
+            assert!(ui.find(phase).is_some());
+            assert!(ui.elements().iter().any(|e| {
+                !e.exiting && e.key.as_deref() == Some("voice-pick-wav") && e.disabled
+            }));
+            // A queued action must also be rejected independent of the button.
+            ui.update(super::super::pick_wav);
+            ui.frame(0.);
+            assert!(ui.file_dialog().is_none());
+            if phase == "voice-test-status" {
+                ui.click("voice-test-finish");
+            }
+        }
+        ui.update(|s, _| s.voice.mic_test.complete(&id, Ok("Sample words".into())));
+        ui.frame(0.);
+        ui.click("voice-pick-wav");
+        assert!(ui.file_dialog().is_some());
+        ui.update(|s, _| request(s));
+        ui.frame(0.);
+        assert!(ui.find("voice-test-allow").is_none());
+        assert!(ui.find("voice-test-transcript").is_some());
+        ui.resolve_file_dialog_handle(None).unwrap();
+        ui.frame(0.);
+        ui.click("voice-test-mic");
+        assert!(ui.find("voice-test-allow").is_some());
     }
 
     #[test]

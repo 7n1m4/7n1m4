@@ -236,11 +236,7 @@ class _SpeechPlaygroundScreenState extends State<SpeechPlaygroundScreen> {
     });
     try {
       final pick = await _ports.pickWav();
-      if (!mounted) return;
-      if (pick == null) {
-        setState(() => _transcribeBusy = false);
-        return;
-      }
+      if (!mounted || pick == null) return;
       setState(() => _pickedName = pick.name);
       final text = await _ports.transcribe(pick.bytes);
       if (!mounted) return;

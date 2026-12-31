@@ -667,6 +667,15 @@ impl State {
         self.hidden || self.primary_closed
     }
 
+    pub(crate) fn desktop_chat_presented(&self) -> bool {
+        !self.mobile
+            && ((self.screen == Screen::Chat && !self.window_hidden())
+                || self
+                    .detached
+                    .as_ref()
+                    .is_some_and(|window| !window.is_closed()))
+    }
+
     /// Only the primary Appearance page sees a draft. A detached conversation
     /// shares this state but always paints the persisted palette.
     pub(crate) fn page_theme(&self) -> &theme::Theme {
@@ -1030,6 +1039,8 @@ impl State {
         let mut stickers = false;
         let mut integrations = false;
         let mut providers = false;
+        let mut cards_changed = false;
+        let mut card_flags_changed = false;
         let mut story_cards = false;
         let mut memory_changed = false;
         let mut meter = None;
@@ -1058,7 +1069,7 @@ impl State {
                     audio = true;
                     integrations = true;
                     providers = true;
-                    story_cards = true;
+                    cards_changed = true;
                     memory_changed = true;
                     stickers = true;
                     stage::interrupt(self);
@@ -1145,8 +1156,9 @@ impl State {
                 AppEvent::CardsChanged => {
                     requested.profile = true;
                     actor = true;
-                    story_cards = true;
+                    cards_changed = true;
                 }
+                AppEvent::CardFlagsChanged => card_flags_changed = true,
                 AppEvent::ScenesChanged => actor = true,
                 AppEvent::StickersChanged => stickers = true,
                 AppEvent::Cue {
@@ -1263,7 +1275,11 @@ impl State {
         if (setup_tools || resync) && self.screen == Screen::Onboarding {
             onboarding::tools_changed(self);
         }
-        if story_cards && self.screen == Screen::Story {
+        if cards_changed || card_flags_changed {
+            chat::character_flags::refresh(self);
+            library::refresh_card_flags(self);
+        }
+        if (story_cards || cards_changed) && self.screen == Screen::Story {
             story::cards_changed(self);
         }
         if integrations && self.screen == Screen::Integrations {
@@ -1312,6 +1328,8 @@ impl State {
         }
         settings::refresh_editor(self);
         chat::provider_hint::invalidate(self);
+        chat::character_flags::refresh(self);
+        library::refresh_card_flags(self);
         chat::refresh(self);
         self.reload_setup(Reload::ALL);
     }
@@ -1600,6 +1618,7 @@ impl State {
             self.chat_card_id = card.to_owned();
         }
         self.chat_name = self.name(&self.chat_card_id);
+        chat::character_flags::bind(self);
         if scope_changed || changed {
             stage::interrupt(self);
             stage::stickers::scope_changed(self);
@@ -2147,6 +2166,12 @@ impl State {
                     );
                     return;
                 }
+                if saved.mode != s.window.mode
+                    || saved.legacy_sessions_collapsed != s.window.legacy_sessions_collapsed
+                    || saved.placement != s.window.placement
+                {
+                    chat::character_flags::retire_surface(s);
+                }
                 s.window = saved;
                 if let Some(opened) = change.opening {
                     s.detached = Some(opened);
@@ -2176,6 +2201,8 @@ impl State {
                 ..Reload::ALL
             });
             chat::provider_hint::invalidate(self);
+            chat::character_flags::refresh(self);
+            library::refresh_card_flags(self);
             chat::refresh(self);
             stage::stickers::invalidate(self);
             match self.screen {
@@ -2284,6 +2311,7 @@ impl State {
         // Confirmed writes may still be acquiring a runtime permit or flushing
         // an external document after their originating editor has closed.
         if chat::pending_saves(self)
+            || chat::character_flags::committing(self)
             || self.activating_session()
             || onboarding::committing(self)
             || self.data.committing()

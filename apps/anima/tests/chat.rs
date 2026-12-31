@@ -1,10 +1,14 @@
 // SPDX-License-Identifier: MIT
 #![cfg(feature = "ui-test")]
 
+#[path = "support/capture.rs"]
+mod capture;
+
 use anima_app::{Screen, State, test_app_with_runtime};
 use anima_core::settings::{CardsSettings, ChatSendMode, ChatSettings, ChatSuggestMode};
 use anima_llm::{ChatChunk, ChatProvider, ChatRequest, ChatStream, LlmError, ModelInfo};
-use anima_runtime::{ProfilePaths, Runtime as Companion};
+use anima_runtime::{ProfilePaths, Runtime as Companion, cards::CardFlag};
+use anima_store::CardMetadata;
 use rune::rune_json::Value;
 use rune::{Env, FileHandle, Key, KeyEvent, Mods, PaintCommand, Runtime};
 use std::time::{Duration, Instant};
@@ -1584,6 +1588,344 @@ fn opened(tree: &Value, id: &str, title: &str) -> bool {
     node(tree, &format!("chat-history-{id}")).is_some()
         && node(tree, "chat-title").is_some_and(|heading| text_in(heading, title))
         && composer_ready(tree)
+}
+
+fn flags_ready(tree: &Value, liked: bool, bookmarked: bool) -> bool {
+    [("chat-like", liked), ("chat-bookmark", bookmarked)]
+        .into_iter()
+        .all(|(key, checked)| {
+            node(tree, key)
+                .and_then(|n| n.get("role"))
+                .and_then(Value::as_str)
+                == Some("switch")
+                && !is_disabled(tree, key)
+                && has_state(tree, key, "checked") == checked
+        })
+}
+
+fn assert_selected_feedback(rt: &mut Runtime<State>, key: &'static str) {
+    reveal_phone_action(rt, key);
+    let (x, y) = rt
+        .find(key)
+        .unwrap_or_else(|| panic!("missing centre for {key}"));
+    let paint = |rt: &mut Runtime<State>, pressed: bool| {
+        // Global capture alone doesn't tell us which control is painted as pressed.
+        for frame in 1..=60 {
+            rt.frame(DT);
+            let elements = rt.elements();
+            let button = phone_element(&elements, key);
+            let ready = if pressed {
+                button.press > 0.99
+            } else {
+                button.hover > 0.99 && button.press < 0.01
+            };
+            if ready {
+                break;
+            }
+            assert!(
+                frame < 60,
+                "{key} pressed={pressed} at ({x}, {y}): hover={} press={} visible={:?} hit={:?}",
+                button.hover,
+                button.press,
+                button.visible,
+                rt.element_at(x, y),
+            );
+        }
+        assert_eq!(rt.pressing(), pressed);
+        assert!(has_state(&rt.accessibility_json(), key, "checked"));
+        rt.capture_subtree_pixels(key)
+            .unwrap()
+            .with_rgba(|w, h, pixels| {
+                let luminance = |p: &[u8]| rune::Color::srgb_u8(p[0], p[1], p[2]).luminance();
+                // Sample the side padding, not the rounded corners. Only glyphs
+                // paint inside the inset; ignore antialiased edges of the text.
+                let stride = w as usize * 4;
+                let offset = h as usize / 2 * stride + 8 * 4;
+                let pad = &pixels[offset..offset + 4];
+                assert_eq!(pad[3], 255, "{key} pressed={pressed}: {pad:?}");
+                let bg = luminance(pad);
+                let ink = pixels[8 * stride..pixels.len() - 8 * stride]
+                    .chunks_exact(stride)
+                    .flat_map(|row| row[16 * 4..stride - 16 * 4].as_chunks::<4>().0.iter())
+                    .filter(|&p| {
+                        let fg = luminance(p);
+                        p[3] == 255 && (bg.max(fg) + 0.05) / (bg.min(fg) + 0.05) >= 4.5
+                    })
+                    .take(16)
+                    .count();
+                assert_eq!(ink, 16, "{key} pressed={pressed}: unreadable over {pad:?}");
+                bg
+            })
+            .unwrap()
+    };
+    rt.pointer_move(x, y);
+    let hovered = paint(rt, false);
+    rt.pointer_down(x, y);
+    let pressed = paint(rt, true);
+    assert_ne!(hovered, pressed, "{key}: no visible press feedback");
+    // Release outside without toggling; retain the hovered state for evidence.
+    rt.pointer_up(0., 0.);
+    rt.pointer_move(x, y);
+    rt.frame(DT);
+    rt.settle_all();
+    rt.frame(0.);
+    assert!(has_state(&rt.accessibility_json(), key, "checked"));
+}
+
+fn hold_like(rt: &mut Runtime<State>) -> (f32, f32) {
+    rt.settle_all();
+    rt.frame(0.);
+    let (x, y) = rt.find("chat-like").unwrap();
+    rt.pointer_down(x, y);
+    rt.frame(DT);
+    assert!(rt.pressing());
+    (x, y)
+}
+
+fn release_like(rt: &mut Runtime<State>, (x, y): (f32, f32)) {
+    rt.settle_all();
+    rt.frame(0.);
+    assert_eq!(rt.find("chat-like"), Some((x, y)));
+    assert!(!is_disabled(&rt.accessibility_json(), "chat-like"));
+    rt.pointer_up(x, y);
+    rt.frame(DT);
+    assert!(flags_ready(&rt.accessibility_json(), false, false));
+}
+
+#[test]
+fn held_like_cannot_follow_a_replaced_chat_speaker_and_flags_do_not_follow_the_draft() {
+    let (_dir, executor, mut rt, handle, first, _) =
+        fixture_scene("legacy", ChatSendMode::Enter, None);
+    let mira = executor
+        .block_on(handle.cards())
+        .unwrap()
+        .into_iter()
+        .find(|c| c.name == "Mira")
+        .unwrap();
+    let june = executor
+        .block_on(handle.create_card("June", r#"{"name":"June"}"#.into()))
+        .unwrap();
+    let picker = format!("chat-character-{}", june.id);
+    wait_for(&mut rt, |tree| {
+        node(tree, &picker).is_some() && flags_ready(tree, false, false)
+    });
+    rt.click("composer");
+    type_text(&mut rt, "Only for Mira");
+    rt.click(&picker);
+    wait_for(&mut rt, |tree| {
+        flags_ready(tree, false, false)
+            && node(tree, "chat-session-column").is_some_and(|column| text_in(column, "June"))
+            && executor
+                .block_on(handle.active_session())
+                .unwrap()
+                .is_some_and(|row| row.metadata["characterId"] == june.id)
+    });
+    let other = executor.block_on(handle.active_session()).unwrap().unwrap();
+    rt.update(|s, _| s.open_session(first.clone()));
+    wait_for(&mut rt, |tree| {
+        opened(tree, &first, "First conversation") && flags_ready(tree, false, false)
+    });
+    let held = hold_like(&mut rt);
+    rt.update(|s, _| s.open_session(other.id.clone()));
+    wait_for(&mut rt, |tree| {
+        opened(tree, &other.id, &other.title) && flags_ready(tree, false, false)
+    });
+    release_like(&mut rt, held);
+    assert_eq!(
+        executor.block_on(handle.card_metadata(&mira.id)).unwrap(),
+        CardMetadata::default()
+    );
+    assert_eq!(
+        executor.block_on(handle.card_metadata(&june.id)).unwrap(),
+        CardMetadata::default()
+    );
+
+    // An external edit changes the action under the pointer, without a session
+    // change. Even an edit back to the original pair must retire the press.
+    let held = hold_like(&mut rt);
+    for liked in [true, false] {
+        executor
+            .block_on(handle.set_card_flag(&june.id, CardFlag::Liked(liked)))
+            .unwrap();
+        wait_for(&mut rt, |tree| flags_ready(tree, liked, false));
+    }
+    release_like(&mut rt, held);
+    executor
+        .block_on(handle.set_card_flag(&june.id, CardFlag::Bookmarked(true)))
+        .unwrap();
+    wait_for(&mut rt, |tree| flags_ready(tree, false, true));
+    rt.click("chat-like");
+    wait_for(&mut rt, |tree| flags_ready(tree, true, true));
+    assert_eq!(
+        executor.block_on(handle.card_metadata(&june.id)).unwrap(),
+        CardMetadata {
+            liked: true,
+            bookmarked: true,
+        }
+    );
+    assert_selected_feedback(&mut rt, "chat-like");
+    capture::save(
+        &mut rt,
+        "ANIMA_CF_CAPTURE_DIR",
+        "chat-session-column",
+        "cf1-chat-conversations",
+    );
+    rt.update(|s, _| s.open_session(first.clone()));
+    wait_for(&mut rt, |tree| {
+        opened(tree, &first, "First conversation")
+            && flags_ready(tree, false, false)
+            && field_value(tree, "composer") == "Only for Mira"
+    });
+    assert!(executor.block_on(handle.delete_card(&mira.id)).unwrap());
+    wait_for(&mut rt, |tree| {
+        node(tree, &format!("chat-character-{}", mira.id)).is_none()
+            && node(tree, "chat-like").is_none()
+            && node(tree, "chat-bookmark").is_none()
+    });
+    assert_eq!(editor(&rt), "Only for Mira");
+}
+
+#[test]
+fn chat_flags_recover_from_read_and_write_failures_without_showing_an_uncommitted_like() {
+    let (dir, executor, mut rt, handle, _, _) = fixture(ChatSendMode::Enter);
+    let db = chat_db(&dir);
+    let mira = executor
+        .block_on(handle.cards())
+        .unwrap()
+        .into_iter()
+        .find(|c| c.name == "Mira")
+        .unwrap();
+    rt.click("chat-style");
+    wait_for(&mut rt, |tree| flags_ready(tree, false, false));
+    db.execute_batch("ALTER TABLE card_metadata RENAME TO unavailable_flags;")
+        .unwrap();
+    rt.update(|s, _| s.refresh());
+    wait_for(&mut rt, |tree| node(tree, "chat-flags-retry").is_some());
+    assert!(is_disabled(&rt.accessibility_json(), "chat-like"));
+    db.execute_batch(
+        "ALTER TABLE unavailable_flags RENAME TO card_metadata;
+        CREATE TRIGGER deny_like BEFORE INSERT ON card_metadata WHEN NEW.liked = 1
+        BEGIN SELECT RAISE(ABORT, 'private store failure'); END;",
+    )
+    .unwrap();
+    reveal_phone_action(&mut rt, "chat-flags-retry");
+    rt.click("chat-flags-retry");
+    wait_for(&mut rt, |tree| flags_ready(tree, false, false));
+    reveal_phone_action(&mut rt, "chat-like");
+    rt.click("chat-like");
+    wait_for(&mut rt, |tree| {
+        node(tree, "chat-flags-save-error").is_some() && flags_ready(tree, false, false)
+    });
+    assert!(!text_in(&rt.accessibility_json(), "private store failure"));
+    assert_eq!(
+        executor.block_on(handle.card_metadata(&mira.id)).unwrap(),
+        CardMetadata::default()
+    );
+    db.execute_batch("DROP TRIGGER deny_like;").unwrap();
+    rt.click("chat-like");
+    wait_for(&mut rt, |tree| {
+        flags_ready(tree, true, false) && node(tree, "chat-flags-save-error").is_none()
+    });
+    assert!(
+        executor
+            .block_on(handle.card_metadata(&mira.id))
+            .unwrap()
+            .liked
+    );
+}
+
+#[test]
+fn held_like_does_not_cross_a_reopened_view_or_double_scale_contacts() {
+    for (scene, open, close) in [
+        ("floating", "chat-style", "chat-style-close"),
+        ("phone", "mobile-contacts-open", "mobile-overlay-close"),
+    ] {
+        let (_dir, executor, mut rt, handle, _, _) =
+            fixture_scene(scene, ChatSendMode::Enter, None);
+        let mira = executor
+            .block_on(handle.cards())
+            .unwrap()
+            .into_iter()
+            .find(|c| c.name == "Mira")
+            .unwrap();
+        if scene == "phone" {
+            rt.set_viewport((320., 844.), 1.);
+            rt.set_safe_area([0., 16., 0., 16.]);
+            rt.set_system_text_scale(2.);
+            rt.frame(DT);
+        }
+        rt.click("composer");
+        type_text(&mut rt, "Unsent thought");
+        rt.click(open);
+        wait_for(&mut rt, |tree| flags_ready(tree, false, false));
+        let held = hold_like(&mut rt);
+        for key in [close, open] {
+            rt.update(|_, tx| tx.focus(key, true));
+            rt.frame(DT);
+            rt.key(Key::Enter.into());
+            rt.frame(DT);
+            if key == close {
+                assert!(node(&rt.accessibility_json(), "chat-like").is_none());
+            }
+        }
+        wait_for(&mut rt, |tree| flags_ready(tree, false, false));
+        release_like(&mut rt, held);
+        reveal_phone_action(&mut rt, "chat-bookmark");
+        rt.click("chat-bookmark");
+        wait_for(&mut rt, |tree| flags_ready(tree, false, true));
+        assert_eq!(
+            executor.block_on(handle.card_metadata(&mira.id)).unwrap(),
+            CardMetadata {
+                liked: false,
+                bookmarked: true,
+            }
+        );
+        for key in ["chat-like", "chat-bookmark"] {
+            reveal_phone_action(&mut rt, key);
+            let elements = rt.elements();
+            let button = phone_element(&elements, key);
+            let label = elements
+                .iter()
+                .find(|el| {
+                    !el.exiting
+                        && !el.flying
+                        && el.path.starts_with(&button.path)
+                        && el.text.is_some()
+                })
+                .unwrap();
+            let [width, height] = label.text_size.unwrap();
+            assert!(
+                !label.text_cut
+                    && width <= label.visible[2] + 1.
+                    && height <= label.visible[3] + 1.,
+                "{scene} {key}: {width} × {height} text in {:?}",
+                label.visible,
+            );
+            if scene == "phone" {
+                assert!((label.text_style.as_ref().unwrap().size - 28.).abs() < 0.5);
+            }
+        }
+        assert_selected_feedback(&mut rt, "chat-bookmark");
+        if scene == "phone" {
+            capture::save(
+                &mut rt,
+                "ANIMA_CF_CAPTURE_DIR",
+                "mobile-contacts",
+                "cf1-chat-contacts-2x",
+            );
+        } else {
+            capture::save(
+                &mut rt,
+                "ANIMA_CF_CAPTURE_DIR",
+                "chat-style-menu",
+                "cf1-chat-view",
+            );
+        }
+        rt.click(close);
+        wait_for(&mut rt, |tree| {
+            field_value(tree, "composer") == "Unsent thought"
+        });
+    }
 }
 
 #[test]

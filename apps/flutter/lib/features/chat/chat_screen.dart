@@ -244,6 +244,11 @@ class ChatScreenState extends State<ChatScreen> {
     final effectiveGuidance = guidance ?? _composer.input.text;
     final generation = ++_producerGeneration;
     final sessionAtStart = _composer.sessionId;
+    bool isStale() =>
+        !mounted ||
+        generation != _producerGeneration ||
+        _composer.sessionId != sessionAtStart;
+
     setState(() {
       _producerLoading = true;
       _producerError = null;
@@ -261,14 +266,9 @@ class ChatScreenState extends State<ChatScreen> {
         ),
         guidance: effectiveGuidance,
       );
-      if (!mounted ||
-          generation != _producerGeneration ||
-          _composer.sessionId != sessionAtStart) {
-        return;
-      }
+      if (isStale()) return;
       setState(() {
         _producerLoading = false;
-        _producerError = null;
         _producerChoices = choices;
       });
       // Clear the draft only when it still holds the exact guidance that
@@ -280,11 +280,7 @@ class ChatScreenState extends State<ChatScreen> {
         _composer.input.clear();
       }
     } on Object {
-      if (!mounted ||
-          generation != _producerGeneration ||
-          _composer.sessionId != sessionAtStart) {
-        return;
-      }
+      if (isStale()) return;
       setState(() {
         _producerLoading = false;
         _producerError = producerErrorMessage;

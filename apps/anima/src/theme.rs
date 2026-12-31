@@ -318,8 +318,8 @@ pub(crate) fn wrapping_button(
         .center()
         .radius(8.)
         .fill(if primary { t.accent } else { t.subtle })
-        .hover_fill(ink.alpha(0.05))
-        .press_fill(ink.alpha(0.08))
+        .hover(ink.alpha(0.05))
+        .press(ink.alpha(0.08))
         .press_scale(if t.reduced_motion { 1.0 } else { 0.95 })
         .child(
             text(label)

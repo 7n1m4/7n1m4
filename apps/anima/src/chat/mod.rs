@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 pub(crate) mod add;
+pub(crate) mod character_flags;
 mod drafts;
 pub(crate) mod provider_hint;
 mod send_key;
@@ -204,6 +205,8 @@ pub(crate) struct Chat {
     follows: bool,
     details: bool,
     style_menu: bool,
+    style_visit: u64,
+    flags: character_flags::Flags,
     reply: Option<(String, String)>,
     suggestion_generation: u64,
     suggesting: bool,
@@ -253,6 +256,8 @@ impl Default for Chat {
             follows: true,
             details: false,
             style_menu: false,
+            style_visit: 0,
+            flags: character_flags::Flags::default(),
             reply: None,
             suggestion_generation: 0,
             suggesting: false,
@@ -440,6 +445,7 @@ pub(crate) fn recover_after_close(s: &mut State) {
     // allowed to start even when its predecessor never cleared its busy flag.
     let revision = s.chat.history_revision;
     s.chat.reset_history(revision);
+    character_flags::recover(s);
     s.chat.muted_busy = false;
     for draft in std::iter::once(&mut s.chat.draft).chain(s.chat.drafts.values_mut()) {
         if draft.reading != 0 {
@@ -1103,6 +1109,7 @@ fn bind_created(s: &mut State, session: &str, navigation: u64) {
     session.clone_into(&mut s.session_id);
     let revision = history_revision(s).unwrap_or_default();
     s.chat.reset_history(revision);
+    character_flags::bind(s);
     stage::stickers::scope_changed(s);
     if s.chat_navigation() == navigation {
         s.remember_session();
@@ -2531,6 +2538,9 @@ fn session_column(s: &State) -> El {
             theme::button(t, "chat-new", "New chat", |s| create_conversation(s, None))
                 .disabled(s.selecting_chat() || s.chat.creating),
         );
+    if let Some(flags) = character_flags::group(s) {
+        column = column.child(flags);
+    }
     let rows = session_row::Rows::new(s);
     for session in s.chat_sessions() {
         let character = session
@@ -2551,13 +2561,10 @@ fn session_column(s: &State) -> El {
 
 fn style_menu(s: &State) -> El {
     let t = s.conversation_theme();
-    let mut menu = col()
-        .key("chat-style-menu")
-        .role("group")
-        .label("Chat view")
-        .padding(12.0)
+    let mut menu = row()
+        .w_full()
+        .flex_wrap()
         .gap(8.0)
-        .fill(t.surface)
         .child(theme::button(t, "chat-style-floating", "Floating", |s| {
             let mut window = s.window.clone();
             window.mode = ChatWindowMode::Floating;
@@ -2600,36 +2607,56 @@ fn style_menu(s: &State) -> El {
             },
         ));
     }
-    menu.child(theme::button(
-        t,
-        "chat-feed",
-        if s.window.danmaku {
-            "Hide message feed"
-        } else {
-            "Show message feed"
-        },
-        |s| {
-            let mut window = s.window.clone();
-            window.danmaku = !window.danmaku;
-            s.change_window(window);
-        },
-    ))
-    .child(theme::button(
-        t,
-        "chat-metadata",
-        if s.chat.details {
-            "Hide timestamps"
-        } else {
-            "Show timestamps"
-        },
-        |s| s.chat.details = !s.chat.details,
-    ))
-    .child(theme::button(
-        t,
-        "chat-style-close",
-        "Close view options",
-        |s| s.chat.style_menu = false,
-    ))
+    let options = menu
+        .child(theme::button(
+            t,
+            "chat-feed",
+            if s.window.danmaku {
+                "Hide message feed"
+            } else {
+                "Show message feed"
+            },
+            |s| {
+                let mut window = s.window.clone();
+                window.danmaku = !window.danmaku;
+                s.change_window(window);
+            },
+        ))
+        .child(theme::button(
+            t,
+            "chat-metadata",
+            if s.chat.details {
+                "Hide timestamps"
+            } else {
+                "Show timestamps"
+            },
+            |s| s.chat.details = !s.chat.details,
+        ))
+        .child(theme::button(
+            t,
+            "chat-style-close",
+            "Close view options",
+            |s| s.chat.style_menu = false,
+        ));
+    let mut panel = col()
+        .key("chat-style-menu")
+        .role("group")
+        .label("Chat view")
+        .w_full()
+        .max_h(400.)
+        .min_h(80.)
+        .shrink()
+        .padding(12.)
+        .gap(8.)
+        .fill(t.surface)
+        .scroll(ScrollSpec::default())
+        .child(options);
+    if !character_flags::in_column(s)
+        && let Some(flags) = character_flags::group(s)
+    {
+        panel = panel.child(flags);
+    }
+    panel
 }
 
 pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
@@ -2683,7 +2710,10 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
             .disabled(s.chat.muted_busy),
         )
         .child(theme::button(t, "chat-style", "View", |s| {
-            s.chat.style_menu = !s.chat.style_menu
+            if !character_flags::in_column(s) {
+                character_flags::retire_surface(s);
+            }
+            s.chat.style_menu = !s.chat.style_menu;
         }))
         .child(theme::button(t, "chat-providers", "Provider", |s| {
             s.navigate(Screen::Providers)
@@ -2710,10 +2740,10 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
         .gap(6.0)
         .fill(t.bg)
         .child(rail(s));
+    if character_flags::in_column(s) {
+        layout = layout.child(session_column(s));
+    }
     if s.window.mode == ChatWindowMode::Legacy {
-        if !s.window.legacy_sessions_collapsed {
-            layout = layout.child(session_column(s));
-        }
         chat = chat.child(theme::button(
             t,
             "chat-toggle-sessions",
@@ -3673,6 +3703,62 @@ mod tests {
         release(write);
         until_chat(ui, |ui| !ui.state.ready());
         assert!(ui.state.chat.history.is_empty());
+    }
+
+    #[cfg(feature = "ui-test")]
+    #[test]
+    fn first_send_rebinds_character_flags_to_the_created_conversation() {
+        let mut fixture = conversations(None);
+        let ui = &mut fixture.ui;
+        let speaker = ui.state.chat_card_id.clone();
+        let enabled = |ui: &rune::Runtime<State>, key: &str, label: &str| {
+            ui.elements().iter().any(|el| {
+                !el.exiting
+                    && !el.disabled
+                    && el.key.as_deref() == Some(key)
+                    && el.accessible_name.as_deref() == Some(label)
+            })
+        };
+        ui.update(|s, _| s.open_session(String::new()));
+        until_chat(ui, |ui| {
+            settled(&ui.state)
+                && ui.state.chat.session.is_empty()
+                && enabled(ui, "chat-like", "Like")
+        });
+        ui.click("chat-like");
+        until_chat(ui, |ui| enabled(ui, "chat-like", "Liked"));
+        replace_draft(ui, "First message");
+        ui.click("send");
+        until_chat(ui, |ui| {
+            settled(&ui.state)
+                && ui.find("chat-provider-setup").is_some()
+                && enabled(ui, "chat-like", "Liked")
+                && enabled(ui, "chat-bookmark", "Bookmark")
+        });
+        let fresh = &ui.state.chat.session;
+        assert!(!fresh.is_empty() && fresh != &fixture.first && fresh != &fixture.second);
+        let h = ui.state.runtime_handle().unwrap();
+        let row = ui
+            .state
+            .executor
+            .block_on(h.session(fresh))
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.metadata["characterId"], speaker);
+        ui.click("chat-bookmark");
+        until_chat(ui, |ui| enabled(ui, "chat-bookmark", "Bookmarked"));
+        let metadata = |id: &str| ui.state.executor.block_on(h.card_metadata(id)).unwrap();
+        assert_eq!(
+            metadata(&speaker),
+            anima_store::CardMetadata {
+                liked: true,
+                bookmarked: true,
+            }
+        );
+        assert_eq!(
+            metadata(&fixture.other_card),
+            anima_store::CardMetadata::default()
+        );
     }
 
     #[cfg(feature = "ui-test")]

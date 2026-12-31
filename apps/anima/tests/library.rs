@@ -10,6 +10,9 @@ use rune::rune_json::Value;
 use rune::{Env, FileHandle, FileHandleProvider, Key, KeyEvent, Mods, Runtime};
 use serde_json::json;
 
+#[path = "support/capture.rs"]
+mod capture;
+
 const SIZE: (f32, f32) = (1100.0, 900.0);
 const DT: f64 = 1.0 / 60.0;
 
@@ -23,7 +26,7 @@ fn node<'a>(tree: &'a Value, key: &str) -> Option<&'a Value> {
         .find_map(|child| node(child, key))
 }
 
-fn wait_for(rt: &mut Runtime<State>, predicate: impl Fn(&Runtime<State>) -> bool) {
+fn wait_for(rt: &mut Runtime<State>, predicate: impl Fn(&mut Runtime<State>) -> bool) {
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         rt.frame(DT);
@@ -371,6 +374,254 @@ fn invalid_card_document_and_blank_name_never_change_storage() {
             .unwrap(),
         saved
     );
+}
+
+fn checked(tree: &Value, key: &str) -> bool {
+    node(tree, key)
+        .unwrap()
+        .get("states")
+        .and_then(Value::as_array)
+        .is_some_and(|states| states.iter().any(|state| state.as_str() == Some("checked")))
+}
+
+#[test]
+fn chat_like_reconciles_the_retained_character_draft_on_return() {
+    let mut rt = start("cards");
+    let id = create_card(&mut rt, "Alpha");
+    replace(&mut rt, "card-description", "Unsubmitted description");
+    rt.activate("card-chat");
+    wait_for(&mut rt, |rt| has(rt, "chat-style"));
+    rt.activate("chat-style");
+    wait_for(&mut rt, |rt| enabled(&rt.accessibility_json(), "chat-like"));
+    rt.activate("chat-like");
+    wait_for(&mut rt, |rt| {
+        let tree = rt.accessibility_json();
+        enabled(&tree, "chat-like") && checked(&tree, "chat-like")
+    });
+    rt.update(|s, _| s.navigate(anima_app::Screen::Cards));
+    wait_for(&mut rt, |rt| {
+        let tree = rt.accessibility_json();
+        enabled(&tree, "card-liked") && checked(&tree, "card-liked")
+    });
+    let tree = rt.accessibility_json();
+    assert!(!checked(&tree, "card-bookmarked"));
+    assert!(
+        node(&tree, "card-description")
+            .unwrap()
+            .to_string()
+            .contains("Unsubmitted description")
+    );
+    rt.activate("card-save");
+    wait_for(&mut rt, |rt| {
+        has(rt, "library-status") && !has(rt, "library-working")
+    });
+    let executor = tokio::runtime::Runtime::new().unwrap();
+    let runtime = handle(&rt);
+    assert!(executor.block_on(runtime.card_metadata(&id)).unwrap().liked);
+    assert!(checked(&rt.accessibility_json(), "card-liked"));
+    let saved = executor.block_on(runtime.card(&id)).unwrap().unwrap();
+    assert!(saved.document.contains("Unsubmitted description"));
+}
+
+#[test]
+fn detached_chat_bookmark_refreshes_the_dirty_editor_and_survives_library_like() {
+    use anima_runtime::settings::{ChatWindowMode, ChatWindowPlacement, ChatWindowSettings};
+
+    // Start with Free placement: interactive Detach awaits a native first frame
+    // that Rune headless does not emit. Opening Chat still creates the real window.
+    let root = tempfile::tempdir().unwrap();
+    let profile = Profile::open(ProfilePaths::preview(root.path()).unwrap()).unwrap();
+    let executor = tokio::runtime::Runtime::new().unwrap();
+    let runtime = profile.handle();
+    executor.block_on(runtime.skip_onboarding()).unwrap();
+    executor
+        .block_on(runtime.update::<ChatWindowSettings>(|window| {
+            window.mode = ChatWindowMode::Floating;
+            window.placement = ChatWindowPlacement::Free;
+        }))
+        .unwrap();
+    let mut rt = anima_app::test_app_with_runtime("cards", SIZE, profile)
+        .headless_runtime_with_on_ready(SIZE, Env::new(true, 1.0));
+    wait_for(&mut rt, |rt| has(rt, "card-new"));
+    let id = create_card(&mut rt, "Alpha");
+    let original = executor.block_on(runtime.card(&id)).unwrap().unwrap();
+    replace(&mut rt, "card-description", "Unsubmitted description");
+    rt.activate("card-chat");
+    wait_for(&mut rt, |rt| {
+        rt.shared_window_keys().contains(&"conversation")
+    });
+    rt.update(|s, _| s.navigate(anima_app::Screen::Cards));
+    wait_for(&mut rt, |rt| {
+        !has(rt, "library-loading") && enabled(&rt.accessibility_json(), "card-bookmarked")
+    });
+    rt.with_window("conversation", |chat| {
+        chat.frame(DT);
+        chat.activate("chat-style");
+    })
+    .unwrap();
+    wait_for(&mut rt, |rt| {
+        rt.with_window("conversation", |chat| {
+            chat.frame(DT);
+            enabled(&chat.accessibility_json(), "chat-bookmark")
+        })
+        .unwrap()
+    });
+    let tree = rt.accessibility_json();
+    assert!(!checked(&tree, "card-liked") && !checked(&tree, "card-bookmarked"));
+
+    // No re-entry or manual refresh after the detached action. The editor must
+    // display its new sibling value before any local write can reconcile it.
+    rt.with_window("conversation", |chat| chat.activate("chat-bookmark"))
+        .unwrap();
+    wait_for(&mut rt, |rt| {
+        checked(&rt.accessibility_json(), "card-bookmarked")
+    });
+    let tree = rt.accessibility_json();
+    assert!(!checked(&tree, "card-liked"));
+    assert!(
+        node(&tree, "card-description")
+            .unwrap()
+            .to_string()
+            .contains("Unsubmitted description")
+    );
+    rt.activate("card-liked");
+    wait_for(&mut rt, |rt| !has(rt, "library-working"));
+    let tree = rt.accessibility_json();
+    assert!(checked(&tree, "card-liked") && checked(&tree, "card-bookmarked"));
+    let pair = executor.block_on(runtime.card_metadata(&id)).unwrap();
+    assert!(pair.liked && pair.bookmarked);
+    assert_eq!(
+        executor.block_on(runtime.card(&id)).unwrap().unwrap(),
+        original
+    );
+}
+
+#[test]
+fn held_like_cannot_toggle_a_replaced_flag_while_editing() {
+    let mut rt = start("cards");
+    let id = create_card(&mut rt, "Alpha");
+    replace(&mut rt, "card-description", "Unsubmitted description");
+    rt.update(|_, tx| {
+        tx.instant();
+        tx.scroll_into_view("card-liked");
+    });
+    rt.frame(DT);
+    let (x, y) = rt.find("card-liked").unwrap();
+    rt.pointer_move(x, y);
+    rt.pointer_down(x, y);
+    rt.frame(DT);
+    assert!(rt.pressing());
+
+    // A detached Chat changes the same flag twice before pointer-up. The
+    // label and position are identical again, but the press is obsolete.
+    let executor = tokio::runtime::Runtime::new().unwrap();
+    let runtime = handle(&rt);
+    for liked in [true, false] {
+        executor
+            .block_on(runtime.set_card_flag(&id, anima_runtime::cards::CardFlag::Liked(liked)))
+            .unwrap();
+        wait_for(&mut rt, |rt| {
+            checked(&rt.accessibility_json(), "card-liked") == liked
+        });
+    }
+    assert_eq!(rt.find("card-liked"), Some((x, y)));
+    rt.pointer_up(x, y);
+    rt.frame(DT);
+    assert!(!has(&rt, "library-working"));
+    assert!(!checked(&rt.accessibility_json(), "card-liked"));
+    assert!(!executor.block_on(runtime.card_metadata(&id)).unwrap().liked);
+    rt.click("card-liked");
+    wait_for(&mut rt, |rt| {
+        !has(rt, "library-working") && checked(&rt.accessibility_json(), "card-liked")
+    });
+    assert!(executor.block_on(runtime.card_metadata(&id)).unwrap().liked);
+    assert!(
+        node(&rt.accessibility_json(), "card-description")
+            .unwrap()
+            .to_string()
+            .contains("Unsubmitted description")
+    );
+}
+
+#[test]
+fn library_flag_updates_preserve_a_newer_sibling_and_reconcile_both_controls() {
+    let mut rt = start("cards");
+    let id = create_card(&mut rt, "Alpha");
+    let executor = tokio::runtime::Runtime::new().unwrap();
+    let runtime = handle(&rt);
+    let original = executor.block_on(runtime.card(&id)).unwrap().unwrap();
+    replace(&mut rt, "card-description", "Unsubmitted description");
+
+    // Another view bookmarks Alpha while both local checkboxes are clear. After
+    // Like reconciles them, the other view unlikes Alpha while both are checked.
+    for (action, expected) in [("card-liked", true), ("card-bookmarked", false)] {
+        rt.update(move |_, tx| {
+            tx.scroll_into_view(action);
+            tx.focus(action, true);
+        });
+        rt.frame(DT);
+        executor
+            .block_on(runtime.set_card_metadata(
+                &id,
+                anima_store::CardMetadata {
+                    liked: false,
+                    bookmarked: true,
+                },
+            ))
+            .unwrap();
+        // Submit against the still-rendered pair before the next frame
+        // can apply the other view's invalidation and replace this control.
+        rt.key(KeyEvent::from(Key::Enter));
+        wait_for(&mut rt, |rt| !has(rt, "library-working"));
+        let tree = rt.accessibility_json();
+        assert!(node(&tree, "library-error").is_none());
+        let flags = executor.block_on(runtime.card_metadata(&id)).unwrap();
+        assert_eq!((flags.liked, flags.bookmarked), (expected, expected));
+        for key in ["card-liked", "card-bookmarked"] {
+            assert_eq!(checked(&tree, key), expected, "{key} after {action}");
+        }
+        assert!(
+            node(&tree, "card-description")
+                .unwrap()
+                .to_string()
+                .contains("Unsubmitted description")
+        );
+        assert_eq!(
+            executor.block_on(runtime.card(&id)).unwrap().unwrap(),
+            original
+        );
+    }
+}
+
+#[test]
+fn quit_drains_a_character_flag_write_after_the_editor_is_replaced() {
+    let (root, db, mut rt) = card_library(SIZE, CARD_ONE);
+    let paths = ProfilePaths::preview(root.path()).unwrap();
+    rt.activate("card-card-1");
+    wait_for(&mut rt, |rt| {
+        enabled(&rt.accessibility_json(), "card-liked")
+    });
+    let ownership = ownership_probe(&paths);
+    db.execute_batch("BEGIN IMMEDIATE").unwrap();
+    rt.activate("card-liked");
+    assert!(has(&rt, "library-working"));
+    // Entering Sessions replaces the Cards editor and its request identity.
+    rt.update(|s, _| s.navigate(anima_app::Screen::Sessions));
+    rt.frame(DT);
+    assert_eq!(rt.state.screen, anima_app::Screen::Sessions);
+    assert!(!has(&rt, "card-detail"));
+    rt.request_quit(rune::QuitReason::User);
+    rt.frame(DT);
+    assert!(rt.state.runtime_handle().is_some(), "Quit abandoned Like");
+    db.execute_batch("COMMIT").unwrap();
+    drop(db);
+    let reopened = reopen_after_quit(&mut rt, &paths, ownership);
+    let executor = tokio::runtime::Runtime::new().unwrap();
+    let pair = executor
+        .block_on(reopened.handle().card_metadata("card-1"))
+        .unwrap();
+    assert!(pair.liked && !pair.bookmarked);
+    executor.block_on(reopened.shutdown()).unwrap();
 }
 
 #[test]
@@ -1119,6 +1370,127 @@ fn cancelling_saved_card_export_leaves_the_editor_and_saved_document_untouched()
     assert!(rt.file_dialog().is_none());
 }
 
+fn pick_character_json(rt: &mut Runtime<State>, document: &str) {
+    rt.activate("library-import-file");
+    rt.resolve_file_dialog_handle(Some(FileHandle::from_bytes(
+        "character.json",
+        document.as_bytes().to_vec(),
+    )))
+    .unwrap();
+    wait_for(rt, |rt| {
+        has(rt, "library-status") && !has(rt, "library-working") && !has(rt, "library-loading")
+    });
+}
+
+#[test]
+fn successful_file_import_preserves_the_open_character_draft() {
+    let mut rt = start("cards");
+    let id = create_card(&mut rt, "Alpha");
+    let executor = tokio::runtime::Runtime::new().unwrap();
+    let runtime = handle(&rt);
+    let original = executor.block_on(runtime.card(&id)).unwrap().unwrap();
+    let draft = r#"{"name":"Alpha","vendor":{"note":"unfinished map"}}"#;
+    replace(&mut rt, "card-document", draft);
+    replace(&mut rt, "card-description", "A cartographer in training");
+    let imported = r#"{"name":"Beta","description":"A lighthouse keeper"}"#;
+    pick_character_json(&mut rt, imported);
+    let cards = executor.block_on(runtime.cards()).unwrap();
+    assert_eq!(cards.len(), 2);
+    let beta = cards.iter().find(|card| card.id != id).unwrap();
+    assert_eq!(beta.document, imported);
+    assert_eq!(
+        executor.block_on(runtime.card(&id)).unwrap().unwrap(),
+        original
+    );
+    let tree = rt.accessibility_json();
+    assert!(has_name(
+        node(&tree, "library-status").unwrap(),
+        "Imported \"Beta\"."
+    ));
+    assert!(node(&tree, &format!("card-{}", beta.id)).is_some());
+    assert_eq!(
+        node(&tree, "card-detail").unwrap()["name"].as_str(),
+        Some("Alpha")
+    );
+    assert!(
+        node(&tree, "card-document")
+            .unwrap()
+            .to_string()
+            .contains("unfinished map")
+    );
+    assert!(
+        node(&tree, "card-description")
+            .unwrap()
+            .to_string()
+            .contains("A cartographer in training")
+    );
+    rt.update(|_, tx| {
+        tx.instant();
+        tx.scroll_into_view("card-description");
+    });
+    rt.frame(DT);
+    capture::save(
+        &mut rt,
+        "ANIMA_CF_CAPTURE_DIR",
+        "card-description",
+        "cf2-import-draft",
+    );
+
+    rt.activate("card-save");
+    wait_for(&mut rt, |rt| {
+        has_name(&rt.accessibility_json(), "Saved \"Alpha\".") && !has(rt, "library-working")
+    });
+    let saved = executor.block_on(runtime.card(&id)).unwrap().unwrap();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&saved.document).unwrap(),
+        json!({"name":"Alpha", "description":"A cartographer in training", "vendor":{"note":"unfinished map"}})
+    );
+    assert_eq!(
+        &executor.block_on(runtime.card(&beta.id)).unwrap().unwrap(),
+        beta
+    );
+}
+
+#[test]
+fn file_import_keeps_clean_and_blank_editors_until_explicit_json_import() {
+    let mut rt = start("cards");
+    let alpha = create_card(&mut rt, "Alpha");
+    pick_character_json(&mut rt, r#"{"name":"Beta"}"#);
+    let tree = rt.accessibility_json();
+    assert_eq!(
+        node(&tree, "card-detail").unwrap()["name"].as_str(),
+        Some("Alpha")
+    );
+    assert!(has_name(&tree, "Beta"));
+
+    rt.activate("card-new");
+    pick_character_json(&mut rt, r#"{"name":"Gamma"}"#);
+    let tree = rt.accessibility_json();
+    assert!(node(&tree, "card-editor").is_some());
+    assert!(node(&tree, "card-detail").is_none());
+    assert!(has_name(&tree, "Gamma"));
+    let pasted = r#"{"name":"Delta","vendor":"pasted"}"#;
+    replace(&mut rt, "card-document", pasted);
+    rt.activate("card-import-json");
+    wait_for(&mut rt, |rt| {
+        has(rt, "card-detail") && !has(rt, "library-working")
+    });
+    let tree = rt.accessibility_json();
+    assert_eq!(
+        node(&tree, "card-detail").unwrap()["name"].as_str(),
+        Some("Delta")
+    );
+    let executor = tokio::runtime::Runtime::new().unwrap();
+    let cards = executor.block_on(handle(&rt).cards()).unwrap();
+    assert_eq!(cards.len(), 4);
+    assert!(
+        cards
+            .iter()
+            .any(|card| card.id == alpha && card.name == "Alpha")
+    );
+    assert!(cards.iter().any(|card| card.document == pasted));
+}
+
 #[test]
 fn picked_json_import_retains_extensions_and_exports_saved_not_draft_json() {
     let mut rt = start("cards");
@@ -1398,6 +1770,7 @@ fn pathless_export_reports_failed_flush_and_quit_drains_the_confirmed_retry() {
     let executor = tokio::runtime::Runtime::new().unwrap();
     let expected = executor.block_on(handle(&rt).export_card(&id)).unwrap();
     let destination = FileHandle::from_bytes("saved.json", Vec::new());
+    let ownership = ownership_probe(&paths);
     for retry in [false, true] {
         let (entered, flushing) = std::sync::mpsc::channel();
         let (release, gate) = std::sync::mpsc::channel();
@@ -1447,7 +1820,7 @@ fn pathless_export_reports_failed_flush_and_quit_drains_the_confirmed_retry() {
     }
     wait_for(&mut rt, |rt| rt.state.runtime_handle().is_none());
     assert_eq!(destination.read_bytes().unwrap(), expected.as_bytes());
-    let reopened = reopen_after_quit(&mut rt, &paths);
+    let reopened = reopen_after_quit(&mut rt, &paths, ownership);
     assert_eq!(
         executor
             .block_on(reopened.handle().export_card(&id))
@@ -1457,19 +1830,33 @@ fn pathless_export_reports_failed_flush_and_quit_drains_the_confirmed_retry() {
     executor.block_on(reopened.shutdown()).unwrap();
 }
 
-fn reopen_after_quit(rt: &mut Runtime<State>, paths: &ProfilePaths) -> Profile {
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        rt.frame(DT);
-        if let Ok(profile) = Profile::open(paths.clone()) {
-            return profile;
+fn ownership_probe(paths: &ProfilePaths) -> std::fs::File {
+    std::fs::File::options()
+        .read(true)
+        .write(true)
+        .open(paths.data.join("anima.lock"))
+        .unwrap()
+}
+
+fn reopen_after_quit(
+    rt: &mut Runtime<State>,
+    paths: &ProfilePaths,
+    ownership: std::fs::File,
+) -> Profile {
+    // Closing hides the runtime handle before shutdown releases the profile.
+    wait_for(rt, |rt| {
+        assert!(!has(rt, "retry-close"), "profile shutdown failed");
+        if rt.state.runtime_handle().is_some() {
+            return false;
         }
-        assert!(
-            Instant::now() < deadline,
-            "quit did not release the profile"
-        );
-        std::thread::yield_now();
-    }
+        match ownership.try_lock() {
+            Ok(()) => true,
+            Err(std::fs::TryLockError::WouldBlock) => false,
+            Err(std::fs::TryLockError::Error(error)) => panic!("profile lock failed: {error}"),
+        }
+    });
+    drop(ownership);
+    Profile::open(paths.clone()).expect("could not reopen the saved library profile")
 }
 
 struct PickerAccess(std::sync::mpsc::Sender<&'static str>);
@@ -1839,6 +2226,7 @@ fn quit_waits_for_a_confirmed_png_read_before_runtime_admission() {
     .unwrap();
     rt.frame(DT);
     reading.recv_timeout(Duration::from_secs(5)).unwrap();
+    let ownership = ownership_probe(&paths);
     rt.update(|s, _| s.navigate(anima_app::Screen::About));
     rt.request_quit(rune::QuitReason::User);
     rt.frame(DT);
@@ -1847,7 +2235,7 @@ fn quit_waits_for_a_confirmed_png_read_before_runtime_admission() {
         "quit abandoned an accepted file read"
     );
     release.send(()).unwrap();
-    let reopened = reopen_after_quit(&mut rt, &paths);
+    let reopened = reopen_after_quit(&mut rt, &paths, ownership);
     let executor = tokio::runtime::Runtime::new().unwrap();
     let cards = executor.block_on(reopened.handle().cards()).unwrap();
     let [saved] = cards.as_slice() else {

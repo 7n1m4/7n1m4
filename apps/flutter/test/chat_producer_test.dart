@@ -670,16 +670,20 @@ void main() {
     final input = await _pump(tester, client, initialSessionId: 's1');
     input.text = 'keep me';
 
-    final gate = Completer<RpcReply>();
-    client.llmGate = gate;
-    await tester.tap(find.byKey(const Key('chat-producer-button')));
-    await tester.pump();
-    expect(find.byKey(const Key('chat-producer-loading')), findsOneWidget);
+    Future<Completer<RpcReply>> dismissPending() async {
+      final gate = Completer<RpcReply>();
+      client.llmGate = gate;
+      await tester.tap(find.byKey(const Key('chat-producer-button')));
+      await tester.pump();
+      expect(find.byKey(const Key('chat-producer-loading')), findsOneWidget);
 
-    await tester.tap(find.byKey(const Key('chat-producer-dismiss')));
-    await tester.pump();
-    expect(find.byKey(const Key('chat-producer-panel')), findsNothing);
+      await tester.tap(find.byKey(const Key('chat-producer-dismiss')));
+      await tester.pump();
+      expect(find.byKey(const Key('chat-producer-panel')), findsNothing);
+      return gate;
+    }
 
+    final gate = await dismissPending();
     gate.complete(
       const RpcReply(
         action: 'llm.complete',
@@ -699,6 +703,16 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('chat-producer-panel')), findsNothing);
     expect(input.text, 'keep me');
+
+    final failed = await dismissPending();
+    expect(client.llmCalls, 2);
+    input.text = 'edited after dismissal';
+    failed.complete(const RpcReply(action: 'llm.complete', ok: false));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('chat-producer-panel')), findsNothing);
+    expect(find.byKey(const Key('chat-producer-error')), findsNothing);
+    expect(input.text, 'edited after dismissal');
+    expect(client.sends, isEmpty);
   });
 
   testWidgets('malformed response shows the fixed safe error, draft intact', (

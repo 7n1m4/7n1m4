@@ -456,6 +456,10 @@ impl VoiceView {
             .map(|request| request.target)
     }
 
+    fn playground_input_busy(&self) -> bool {
+        self.picking.is_some() || self.mic_test.busy()
+    }
+
     fn authorized_input(&mut self) -> Option<VoiceRoute> {
         if self.loading.is_some() || self.saving[1] || self.saving[2] {
             self.error = Some("Wait for your listening and device settings before trying again.");
@@ -1456,7 +1460,7 @@ async fn picked_audio(
 }
 
 fn pick_wav(s: &mut State, tx: &mut Tx) {
-    if !s.ready() || s.voice.picking.is_some() {
+    if !s.ready() || s.voice.playground_input_busy() {
         return;
     }
     let Some(route) = s.voice.authorized_input() else {
@@ -1908,7 +1912,7 @@ fn playground(s: &State) -> El {
     let v = &s.voice;
     let mut body = audition::view(s).child(theme::title(t, "Transcribe a recording"))
         .child(theme::hint(t, "Choose a WAV file, up to 8 MiB and 30 seconds. It uses your saved transcription provider; the transcript stays here."))
-        .child(theme::tx_button(t, "voice-pick-wav", if v.picking.is_some() { "Reading or transcribing…" } else { "Choose WAV and transcribe" }, pick_wav).disabled(v.picking.is_some()));
+        .child(theme::tx_button(t, "voice-pick-wav", if v.picking.is_some() { "Reading or transcribing…" } else { "Choose WAV and transcribe" }, pick_wav).disabled(v.playground_input_busy()));
     if let Some(name) = &v.picked_name {
         body = body.child(theme::hint(t, name).key("voice-picked-name"));
     }

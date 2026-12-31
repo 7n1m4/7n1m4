@@ -50,8 +50,18 @@ those widgets into the native page.
 - `Memory::begin` increments the request version and cancels any prior token.
   `Memory::complete` accepts only a matching version and `Source`. A stale
   success or error is ignored.
-- A journal-only search changes only `Snapshot::journal`; summaries, chips, and
-  recall remain the last coherent values for the same source.
+- A successful journal-only search changes only `Snapshot::journal`; summaries,
+  chips and recall remain coherent for that source. A failed search invalidates
+  the snapshot. For the same owner, keep the keyed query editable and Search
+  available across repeated failures. Hide stale data, empty-success text and
+  mutation controls until a retry revalidates ownership and reloads the snapshot.
+  `Source` alone cannot prove the universe still matches. Full refresh, rejected
+  ownership or a scope change invalidates this retry state.
+  If a detached Like or Bookmark clears the query, follow `CardFlagsChanged`
+  in `shell.rs`. Only Chat and Library need flag reads. Do not treat a flag
+  write as a document change (`CardsChanged`) or a full resync.
+  On recovery, check the first frame as well as the settled view. An exiting
+  `memory-error` can still paint over Refresh after the data returns.
 - `mutation` captures both `write_version` and `scope_revision`. It refuses to
   apply a completion after the page closes, scope changes, or another write
   supersedes it. Success refreshes the complete snapshot; failure keeps the
@@ -95,6 +105,12 @@ Do not run checks in this lane. Use
 `cargo test --locked -p anima-app --features ui-test --test memory` for Rune
 behavior and `cargo test --locked -p anima-runtime --test memory` for the typed
 operations behind the page.
+For typing through repeated failures and explicit Search recovery, use
+`failed_debounced_journal_search_keeps_query_and_retries_from_search`.
+For scope isolation, use
+`failed_journal_search_retry_does_not_carry_the_query_across_scope_changes`.
+`failed_journal_search_preserves_query_hides_details_and_refresh_recovers`
+checks the separate Refresh path.
 
 ## Related native guides
 

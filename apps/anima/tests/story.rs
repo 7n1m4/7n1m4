@@ -8,12 +8,12 @@ use std::time::{Duration, Instant};
 use anima_app::{Screen, State, test_app, test_app_with_runtime};
 use anima_core::event_log::{AiriSystemEvent, EventCategory};
 use anima_core::memory::JournalKind;
-use anima_core::settings::{CardsSettings, DatingSimSettings};
+use anima_core::settings::{CardsSettings, DatingSimSettings, ThemeSettings};
 use anima_llm::{ChatChunk, ChatProvider, ChatRequest, ChatStream, LlmError, ModelInfo};
 use anima_runtime::memory::MemoryScope;
 use anima_runtime::story::StoryState;
 use anima_runtime::{ProfilePaths, Runtime as Companion, RuntimeHandle};
-use anima_store::{Database, DatingSimStateRepo, StoredSummary};
+use anima_store::{CardMetadata, Database, DatingSimStateRepo, StoredSummary};
 use rune::rune_json::Value;
 use rune::{Env, Key, KeyEvent, Runtime};
 use serde_json::json;
@@ -911,6 +911,48 @@ fn failed_choice_is_visible_but_uncommitted_until_explicit_retry() {
     for invented in ["Next scene", "Stay", "Leave"] {
         assert!(!named(&failed, invented));
     }
+    assert_eq!(fixture.stored(&fixture.first), before);
+    assert_eq!(provider.requests.lock().unwrap().len(), 1);
+
+    // A later theme repaint fences the other window's flag change on the same
+    // event subscription, without asking Story to reload the saved scene.
+    let dark_page = |ui: &Runtime<State>| {
+        ui.elements()
+            .into_iter()
+            .find(|el| !el.exiting && el.key.as_deref() == Some("story-page"))
+            .and_then(|el| el.effective_fill)
+            .expect("painted Story page")
+            .luminance()
+            < 0.5
+    };
+    let dark = !dark_page(&ui);
+    fixture.executor.block_on(async {
+        fixture
+            .handle
+            .set_card_metadata(
+                &fixture.first,
+                CardMetadata {
+                    liked: true,
+                    bookmarked: true,
+                },
+            )
+            .await
+            .unwrap();
+        fixture
+            .handle
+            .update::<ThemeSettings>(move |theme| theme.dark = dark)
+            .await
+            .unwrap();
+    });
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while dark_page(&ui) != dark {
+        assert!(Instant::now() < deadline, "Story theme did not change");
+        ui.frame(DT);
+    }
+    let retained = ui.accessibility_json();
+    assert!(named(&retained, "Not saved"));
+    assert_eq!(count_named(&retained, "Approach"), 1);
+    assert!(node(&retained, "story-retry").is_some());
     assert_eq!(fixture.stored(&fixture.first), before);
     assert_eq!(provider.requests.lock().unwrap().len(), 1);
 

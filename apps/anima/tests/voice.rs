@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MIT
 #![cfg(feature = "ui-test")]
 
+#[path = "support/capture.rs"]
+mod capture;
+
 use std::time::{Duration, Instant};
 
 use anima_app::{Screen, State, test_app, test_app_with_runtime};
@@ -1312,6 +1315,52 @@ fn recording_held_across_an_external_hearing_change_is_cancelled_before_dispatch
 }
 
 #[test]
+fn wav_picker_and_microphone_consent_require_separate_fresh_starts() {
+    let mut page = Devices::open(|db| {
+        set_row(db, AudioDeviceSettings::KEY, audio("Studio mic", "", true));
+        set_row(
+            db,
+            HearingSettings::KEY,
+            json!({"activeProvider":"whisper-local"}),
+        );
+    });
+    let ui = &mut page.ui;
+    press(ui, "voice-tab-playground");
+    press(ui, "voice-pick-wav");
+    assert!(ui.file_dialog().is_some());
+    assert!(
+        ui.elements()
+            .iter()
+            .any(|e| { !e.exiting && e.key.as_deref() == Some("voice-test-mic") && e.disabled })
+    );
+    press(ui, "voice-test-mic");
+    assert!(ui.find("voice-test-allow").is_none());
+    ui.resolve_file_dialog_handle(None).unwrap();
+    ui.frame(DT);
+    assert!(ui.find("voice-test-allow").is_none());
+
+    press(ui, "voice-test-mic");
+    assert!(ui.find("voice-test-allow").is_some());
+    assert!(
+        ui.elements()
+            .iter()
+            .any(|e| { !e.exiting && e.key.as_deref() == Some("voice-pick-wav") && e.disabled })
+    );
+    press(ui, "voice-pick-wav");
+    assert!(ui.file_dialog().is_none());
+    assert!(ui.find("voice-test-allow").is_some());
+    capture::save(ui, "ANIMA_CF5_CAPTURE_DIR", "voice-scroll", "mic-consent");
+    press(ui, "voice-test-cancel");
+    assert!(ui.find("voice-test-status").is_none());
+    assert!(ui.file_dialog().is_none());
+    press(ui, "voice-pick-wav");
+    assert!(ui.file_dialog().is_some());
+    ui.resolve_file_dialog_handle(None).unwrap();
+    ui.frame(DT);
+    assert!(ui.find("voice-test-allow").is_none());
+}
+
+#[test]
 fn stop_all_revokes_a_held_recording_and_a_fresh_choice_survives() {
     let mut rt = app();
     let handle = rt.state.runtime_handle().unwrap();
@@ -1329,7 +1378,18 @@ fn stop_all_revokes_a_held_recording_and_a_fresh_choice_survives() {
     .unwrap();
     rt.frame(DT);
     reading.recv_timeout(Duration::from_secs(3)).unwrap();
+    assert!(rt.file_dialog().is_none());
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|e| { !e.exiting && e.key.as_deref() == Some("voice-test-mic") && e.disabled })
+    );
     rt.click("voice-stop");
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|e| { !e.exiting && e.key.as_deref() == Some("voice-test-mic") && !e.disabled })
+    );
     assert!(matches!(
         run(before.transcribe(vec![42])),
         Err(anima_runtime::voice::VoiceError::Cancelled)

@@ -80,8 +80,10 @@ pub enum AppEvent {
     },
     /// A playback meter or terminal from the shared audio output.
     Voice(voice::VoiceEvent),
-    /// Character-card data changed.
+    /// Character-card documents changed.
     CardsChanged,
+    /// Local likes or bookmarks changed independently of card documents.
+    CardFlagsChanged,
     /// Scene library or selection changed.
     ScenesChanged,
     /// The profile's sticker library changed; reread metadata before using cached images.
