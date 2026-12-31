@@ -2725,6 +2725,7 @@ pub(crate) fn poll(s: &mut State, _now: f64, tx: &mut Tx) -> bool {
         tx.focus(key, tx.by_keys());
     }
     let mut changed = chat::poll(s)
+        | memory::poll(s, tx)
         | settings::poll(s, tx)
         | stage::poll(s, tx)
         | s.stage.stickers.expire(tx)

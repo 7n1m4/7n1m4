@@ -5,7 +5,7 @@ use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use anima_core::memory::JournalKind;
 use anima_runtime::RuntimeHandle;
@@ -13,9 +13,12 @@ use anima_runtime::memory::{
     JournalSearch, MemoryCancellation, MemoryError, MemoryScope, RetrievalResult, valid_summary_day,
 };
 use anima_store::{StoredEchoChip, StoredJournalEntry, StoredSummary};
-use rune::{Cx, El, ScrollSpec, TextEdit, Tx, col, el, row, text};
+use rune::{Cx, El, ScrollSpec, TextEdit, Tx, WakeKey, col, el, row, text};
+use rune_kit::{Field, TextInput};
 
 use crate::{Screen, State, theme};
+
+const JOURNAL_WAKE: WakeKey = WakeKey::new(u64::from_be_bytes(*b"journal1"));
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum ScopeMode {
@@ -265,6 +268,7 @@ pub struct Memory {
     version: u64,
     scope_revision: u64,
     cancellation: Option<Cancellation>,
+    scheduled: Option<(f64, Request)>,
     snapshot: Option<Snapshot>,
     // Retain the draft owner, not writable rows, across a full revalidation.
     pending_owner: Option<MemoryScope>,
@@ -296,6 +300,7 @@ impl Default for Memory {
             version: 0,
             scope_revision: 0,
             cancellation: None,
+            scheduled: None,
             snapshot: None,
             pending_owner: None,
             journal_retry: false,
@@ -345,16 +350,25 @@ impl Memory {
         self.section = section;
     }
 
-    fn clear_scope(&mut self) {
+    fn retire_read(&mut self) {
+        self.scheduled = None;
         if let Some(cancellation) = self.cancellation.take() {
             cancellation.cancel();
         }
         self.version = self.version.wrapping_add(1);
+        self.loading = false;
+    }
+
+    fn searching(&self) -> bool {
+        self.loading && self.scheduled.is_none()
+    }
+
+    fn clear_scope(&mut self) {
+        self.retire_read();
         self.source = None;
         self.snapshot = None;
         self.pending_owner = None;
         self.journal_retry = false;
-        self.loading = false;
         self.error = None;
         self.reset_drafts();
     }
@@ -390,11 +404,9 @@ impl Memory {
         if self.source.as_ref() != Some(&source) {
             self.clear_scope();
             self.source = Some(source.clone());
+        } else {
+            self.retire_read();
         }
-        if let Some(cancellation) = self.cancellation.take() {
-            cancellation.cancel();
-        }
-        self.version = self.version.wrapping_add(1);
         self.loading = true;
         self.error = None;
         let cancellation = Cancellation::default();
@@ -567,21 +579,6 @@ async fn load(handle: &RuntimeHandle, request: &Request) -> Result<Loaded, Memor
 
 /// Reload the selected character/session scope when entering Memory.
 pub(crate) fn refresh(s: &mut State) {
-    request(s, false, false);
-}
-
-/// Retire pending searches when the page closes without losing same-scope drafts.
-pub(crate) fn leave(s: &mut State) {
-    if let Some(cancellation) = s.memory.cancellation.take() {
-        cancellation.cancel();
-    }
-    s.memory.version = s.memory.version.wrapping_add(1);
-    s.memory.loading = false;
-    s.memory.confirmation = None;
-    s.memory.summary_edit.return_to = None;
-}
-
-fn request(s: &mut State, debounce: bool, journal_only: bool) {
     if !s.ready() {
         return;
     }
@@ -589,16 +586,78 @@ fn request(s: &mut State, debounce: bool, journal_only: bool) {
         s.memory.clear_scope();
         return;
     };
-    let request = if journal_only {
-        s.memory.begin_search(source)
-    } else {
-        s.memory.begin(source)
+    let request = s.memory.begin(source);
+    launch(s, request);
+}
+
+/// Retire pending searches when the page closes without losing same-scope drafts.
+pub(crate) fn leave(s: &mut State) {
+    s.memory.retire_read();
+    s.memory.confirmation = None;
+    s.memory.summary_edit.return_to = None;
+}
+
+fn journal_source(s: &State) -> Option<Source> {
+    if !s.ready()
+        || s.screen != Screen::Memory
+        || s.memory.section != Section::Journal
+        || (s.memory.snapshot.is_none() && !s.memory.journal_retry)
+    {
+        return None;
+    }
+    Source::current(s).filter(|source| s.memory.source.as_ref() == Some(source))
+}
+
+fn query_changed(s: &mut State, tx: &mut Tx) {
+    let Some(source) = journal_source(s) else {
+        return;
     };
+    // Retire the previous result immediately, but admit no task until the
+    // trailing deadline or an explicit press consumes this same request.
+    let request = s.memory.begin_search(source);
+    let due = tx.clock() + 0.300;
+    s.memory.scheduled = Some((due, request));
+    tx.wake_at_key(JOURNAL_WAKE, due);
+}
+
+fn submit_search(s: &mut State, tx: &mut Tx) {
+    if s.memory.searching() {
+        return;
+    }
+    let Some(source) = journal_source(s) else {
+        return;
+    };
+    let request = if let Some((_, request)) = s.memory.scheduled.take() {
+        tx.cancel_wake(JOURNAL_WAKE);
+        request
+    } else {
+        s.memory.begin_search(source)
+    };
+    launch(s, request);
+}
+
+pub(crate) fn poll(s: &mut State, tx: &mut Tx) -> bool {
+    if s.memory
+        .scheduled
+        .as_ref()
+        .is_none_or(|(due, _)| tx.clock() < *due)
+    {
+        return false;
+    }
+    let (_, request) = s.memory.scheduled.take().unwrap();
+    // The journal can finish behind another Memory tab, but never for an
+    // outgoing owner. Leave, refresh and scope changes also retire the timer.
+    if s.screen == Screen::Memory && Source::current(s).as_ref() == Some(&request.source) {
+        launch(s, request);
+    } else {
+        s.memory.retire_read();
+    }
+    true
+}
+
+fn launch(s: &mut State, request: Request) {
     s.task_with_tx(
         move |handle| async move {
-            if debounce {
-                tokio::time::sleep(Duration::from_millis(300)).await;
-            }
             let result = load(&handle, &request).await;
             (request, result)
         },
@@ -1195,6 +1254,36 @@ fn memory_row(
 
 fn journal_view(s: &State, snapshot: Option<&Snapshot>) -> El {
     let t = &s.theme;
+    let active = s.memory.searching();
+    let input = TextInput::new(&s.memory.query)
+        .label("Search journal")
+        .width(None)
+        .on_edit(|s: &mut State| &mut s.memory.query)
+        .on_change(query_changed)
+        .build(&t.kit)
+        .key("memory-search")
+        .min_h(48.0);
+    // A held press must not follow a newer query or outlive admission. Keep
+    // the editor outside that keyed lifetime so typing and IME focus survive.
+    let phase = if active {
+        "active"
+    } else if s.memory.scheduled.is_some() {
+        "scheduled"
+    } else {
+        "idle"
+    };
+    let submit = el()
+        .key(format!("journal-submit-{}-{phase}", s.memory.version))
+        .child(
+            theme::tx_button(
+                t,
+                "memory-search-submit",
+                if active { "Searching…" } else { "Search" },
+                submit_search,
+            )
+            .preserve_focus_on_press(true)
+            .disabled(active),
+        );
     let mut body = col()
         .w_full()
         .gap(16.0)
@@ -1203,17 +1292,15 @@ fn journal_view(s: &State, snapshot: Option<&Snapshot>) -> El {
             t,
             "Find a note, dream, milestone or summary in this scope.",
         ))
-        .child(theme::field_changed(
-            t,
-            "memory-search",
-            "Search journal",
-            &s.memory.query,
-            |s| &mut s.memory.query,
-            |s, _| request(s, true, true),
-        ))
-        .child(theme::button(t, "memory-search-submit", "Search", |s| {
-            request(s, false, true)
-        }));
+        .child(
+            Field::new()
+                .label("Search journal")
+                .control(input)
+                .build(&t.kit)
+                .key("memory-search-field")
+                .gap(16.0),
+        )
+        .child(submit);
     let Some(snapshot) = snapshot else {
         return body;
     };
@@ -1599,7 +1686,7 @@ fn confirmation(s: &State, target: &Deletion) -> El {
         )
 }
 
-pub(crate) fn view(s: &State, _cx: &mut Cx<State>) -> El {
+pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let t = &s.theme;
     // A selection changed elsewhere must never paint the outgoing snapshot, even
     // before the shell has delivered that selection's refresh notification.
@@ -1766,7 +1853,19 @@ pub(crate) fn view(s: &State, _cx: &mut Cx<State>) -> El {
     {
         root = root.child(confirmation(s, target));
     }
-    root
+    if !s.mobile {
+        return root;
+    }
+    let [top, right, bottom, left] = cx.safe_area();
+    el().w_full().h_full().fill(t.bg).child(
+        el().pin(
+            Some(left),
+            Some(top),
+            Some(right),
+            Some(bottom.max(cx.keyboard_inset())),
+        )
+        .child(root),
+    )
 }
 
 #[cfg(all(test, feature = "ui-test"))]
@@ -1774,6 +1873,7 @@ mod tests {
     use super::*;
     use anima_runtime::{ProfilePaths, Runtime};
     use serde_json::json;
+    use std::time::Duration;
 
     async fn source(handle: &RuntimeHandle, character: &str, universe: &str) -> Source {
         let session = handle
@@ -1801,6 +1901,439 @@ mod tests {
             );
             std::thread::yield_now();
             ui.frame(1.0 / 60.0);
+        }
+    }
+
+    mod journal_admission {
+        use super::*;
+        use anima_core::settings::CardsSettings;
+        use rune::rune_json::Value;
+        use rune::{Key, KeyEvent};
+
+        mod capture {
+            use crate as anima_app;
+            include!("../tests/support/capture.rs");
+        }
+
+        type Ui = rune::Runtime<State>;
+        const FIELD: &str = "memory-search";
+        const SEARCH: &str = "memory-search-submit";
+
+        const HIKE: &str = "milestone hike";
+        const TEA: &str = "milk tea";
+
+        struct Rows {
+            hike: String,
+            tea: String,
+        }
+
+        fn page(phone: bool) -> (tempfile::TempDir, Ui, Rows) {
+            let directory = tempfile::tempdir().unwrap();
+            let profile = Runtime::open(ProfilePaths::preview(directory.path()).unwrap()).unwrap();
+            let handle = profile.handle();
+            // Seed before subscribing: no setup invalidation can race the held read.
+            let rows = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(async {
+                    let card = handle
+                        .create_card("Aria", r#"{"name":"Aria"}"#.into())
+                        .await
+                        .unwrap();
+                    let scope = MemoryScope::new(Some(&card.id), None).unwrap();
+                    handle
+                        .update::<CardsSettings>(move |c| c.active_card_id = card.id)
+                        .await
+                        .unwrap();
+                    let append = |note: &str| {
+                        handle.append_journal(scope.clone(), JournalKind::Note, note.into(), None)
+                    };
+                    Rows {
+                        hike: format!("memory-journal-row-{}", append(HIKE).await.unwrap()),
+                        tea: format!("memory-journal-row-{}", append(TEA).await.unwrap()),
+                    }
+                });
+            let size = if phone { (320., 844.) } else { (960., 1150.) };
+            let mut ui = crate::test_app_with_runtime("memory", size, profile)
+                .headless_runtime_with_on_ready(size, rune::Env::new(true, 1.));
+            if phone {
+                ui.update(|s, _| s.mobile = true);
+                ui.set_safe_area([24., 0., 12., 0.]);
+                ui.set_keyboard_inset(240.);
+            }
+            ui.frame(0.);
+            settle(&mut ui);
+            assert_row(&ui, &rows.hike, HIKE);
+            assert_row(&ui, &rows.tea, TEA);
+            (directory, ui, rows)
+        }
+
+        fn type_query(ui: &mut Ui, text: &str) {
+            ui.update(|_, tx| {
+                tx.scroll_into_view(FIELD);
+                tx.focus_in(FIELD, "input", true);
+            });
+            ui.frame(0.);
+            ui.key(KeyEvent::from(Key::End));
+            ui.key(KeyEvent::from(Key::Text(text.into())));
+            ui.frame(0.);
+        }
+
+        // Hold only the tasks admitted during the interaction. No fake search,
+        // sleep or shared database lock: driving the executor runs the real read.
+        fn hold(ui: &mut Ui, interact: impl FnOnce(&mut Ui)) -> tokio::runtime::Runtime {
+            let gate = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            let owner = ui.state.executor.clone();
+            ui.update(|s, _| s.executor = gate.handle().clone());
+            interact(ui);
+            ui.update(|s, _| s.executor = owner);
+            gate
+        }
+
+        fn finish(ui: &mut Ui, gate: tokio::runtime::Runtime) {
+            gate.block_on(async {
+                tokio::time::timeout(Duration::from_secs(3), async {
+                    while gate.metrics().num_alive_tasks() != 0 {
+                        tokio::task::yield_now().await;
+                    }
+                })
+                .await
+                .unwrap();
+            });
+            ui.frame(0.);
+        }
+
+        fn node<'a>(tree: &'a Value, key: &str) -> Option<&'a Value> {
+            if tree.get("key").and_then(Value::as_str) == Some(key) {
+                return Some(tree);
+            }
+            tree.get("children")?
+                .as_array()?
+                .iter()
+                .find_map(|child| node(child, key))
+        }
+
+        fn named(tree: &Value, text: &str) -> bool {
+            tree.get("name").and_then(Value::as_str) == Some(text)
+                || tree
+                    .get("children")
+                    .and_then(Value::as_array)
+                    .is_some_and(|children| children.iter().any(|child| named(child, text)))
+        }
+
+        fn assert_row(ui: &Ui, key: &str, note: &str) {
+            assert_article(ui, key, note, false);
+        }
+
+        fn assert_article(ui: &Ui, key: &str, note: &str, visible: bool) {
+            let tree = ui.accessibility_json();
+            let row = node(&tree, key).unwrap_or_else(|| panic!("missing {key}"));
+            assert!(named(row, note), "missing {note} in {key}");
+            let elements = ui.elements();
+            let article = elements
+                .iter()
+                .find(|e| !e.exiting && !e.flying && e.key.as_deref() == Some(key))
+                .unwrap();
+            let text = elements
+                .iter()
+                .find(|e| {
+                    !e.exiting
+                        && !e.flying
+                        && e.path.starts_with(&article.path)
+                        && e.text.as_deref() == Some(note)
+                })
+                .unwrap_or_else(|| panic!("missing rendered {note} inside {key}"));
+            if visible {
+                let [_, top, _, height] = elements
+                    .iter()
+                    .find(|e| !e.exiting && !e.flying && e.key.as_deref() == Some("memory-scroll"))
+                    .unwrap()
+                    .rect;
+                let [_, y, w, h] = text.rect;
+                assert!(
+                    text.opacity > 0.
+                        && !text.text_cut
+                        && w > 0.
+                        && h > 0.
+                        && text.visible[2] >= w - 0.5
+                        && text.visible[3] >= h - 0.5
+                        && y >= top - 0.5
+                        && y + h <= top + height + 0.5
+                        && (!ui.state.mobile || y + h <= 844. - 240.),
+                    "clipped {note} in {key}"
+                );
+            }
+        }
+
+        fn reveal_row(ui: &mut Ui, key: &str, note: &str) {
+            ui.update(|_, tx| tx.scroll_into_view(key.to_owned()));
+            ui.frame(0.);
+            ui.settle_all();
+            ui.frame(0.);
+            assert_article(ui, key, note, true);
+        }
+
+        fn assert_absent(ui: &Ui, key: &str, note: &str) {
+            let tree = ui.accessibility_json();
+            assert!(node(&tree, key).is_none() && !named(&tree, note));
+            assert!(
+                !ui.elements().iter().any(|e| {
+                    !e.exiting
+                        && !e.flying
+                        && (e.key.as_deref() == Some(key) || e.text.as_deref() == Some(note))
+                }),
+                "stale row {key}"
+            );
+        }
+
+        fn state(node: &Value, name: &str) -> bool {
+            node.get("states")
+                .and_then(Value::as_array)
+                .is_some_and(|states| states.iter().any(|s| s.as_str() == Some(name)))
+        }
+
+        fn assert_query(ui: &Ui, query: &str, active: bool) {
+            let tree = ui.accessibility_json();
+            let submit = node(&tree, SEARCH).unwrap();
+            assert_eq!(
+                state(submit, "disabled"),
+                active,
+                "Search must be disabled only during the active read"
+            );
+            let input = node(node(&tree, FIELD).unwrap(), "input").unwrap();
+            assert!(state(input, "focused") && !state(input, "disabled"));
+            assert_eq!(input.get("value").and_then(Value::as_str), Some(query));
+            if active {
+                assert!(node(&tree, "memory-loading").is_some());
+            }
+            assert!(node(&tree, "memory-error").is_none());
+        }
+
+        #[test]
+        fn debounced_search_stays_editable_and_rejects_stale_completions() {
+            for phone in [false, true] {
+                let (_directory, mut ui, rows) = page(phone);
+                reveal_row(&mut ui, &rows.hike, HIKE);
+                reveal_row(&mut ui, &rows.tea, TEA);
+                let old = hold(&mut ui, |ui| {
+                    type_query(ui, "mil");
+                    ui.frame(0.299);
+                    assert_query(ui, "mil", false);
+                    ui.frame(0.002);
+                    assert_query(ui, "mil", true);
+                });
+                assert_eq!(old.metrics().num_alive_tasks(), 1);
+                ui.update(|_, tx| tx.scroll_into_view(SEARCH));
+                ui.settle_all();
+                ui.frame(0.);
+                assert_query(&ui, "mil", true);
+                let elements = ui.elements();
+                assert_eq!(
+                    elements
+                        .iter()
+                        .filter(|e| !e.exiting
+                            && !e.flying
+                            && e.key.as_deref() == Some("memory-loading"))
+                        .count(),
+                    1
+                );
+                let live = |key: &str| {
+                    elements
+                        .iter()
+                        .find(|e| !e.exiting && !e.flying && e.key.as_deref() == Some(key))
+                        .unwrap()
+                };
+                let [left, top, width, height] = live("memory-scroll").rect;
+                if phone {
+                    assert!(top >= 24. && top + height <= 844. - 240.);
+                }
+                for key in [FIELD, SEARCH] {
+                    let control = live(key);
+                    let [x, y, w, h] = control.rect;
+                    assert!(
+                        x >= left
+                            && x + w <= left + width
+                            && y >= top
+                            && y + h <= top + height
+                            && control.visible[2] >= w - 0.5
+                            && control.visible[3] >= h - 0.5
+                            && w >= 48.
+                            && h >= 48.,
+                        "{key} clipped: {:?}",
+                        control.visible
+                    );
+                }
+                capture::save(
+                    &mut ui,
+                    "ANIMA_CJ_CAPTURE_DIR",
+                    "memory-page",
+                    if phone {
+                        "cj1-memory-busy-phone"
+                    } else {
+                        "cj1-memory-busy-desktop"
+                    },
+                );
+
+                let cancelled = ui.state.memory.cancellation.clone().unwrap();
+                let current = hold(&mut ui, |ui| {
+                    // Continue typing without refocusing the field.
+                    ui.key(KeyEvent::from(Key::Text("k".into())));
+                    ui.frame(0.);
+                    assert_query(ui, "milk", false);
+                    assert!(matches!(cancelled.check(), Err(MemoryError::Cancelled)));
+                    ui.frame(0.301);
+                    assert_query(ui, "milk", true);
+                });
+                finish(&mut ui, old);
+                assert_query(&ui, "milk", true);
+                assert_row(&ui, &rows.tea, TEA);
+                assert_absent(&ui, &rows.hike, HIKE);
+                finish(&mut ui, current);
+                assert_query(&ui, "milk", false);
+                let tree = ui.accessibility_json();
+                assert!(node(&tree, "memory-loading").is_none());
+                assert_row(&ui, &rows.tea, TEA);
+                assert_absent(&ui, &rows.hike, HIKE);
+                reveal_row(&mut ui, &rows.tea, TEA);
+                assert!(
+                    !ui.elements().iter().any(|e| {
+                        e.opacity > 0.
+                            && (e.key.as_deref() == Some(rows.hike.as_str())
+                                || e.text.as_deref() == Some(HIKE))
+                    }),
+                    "stale journal paint after settling"
+                );
+                let snapshot = ui.state.memory.snapshot.as_ref().unwrap();
+                assert_eq!(snapshot.query, "milk");
+                assert_eq!(snapshot.journal.entries.len(), 1);
+                assert_eq!(snapshot.journal.entries[0].content, "milk tea");
+            }
+        }
+
+        #[test]
+        fn explicit_search_consumes_the_debounce_and_a_held_press_cannot_repeat_it() {
+            let (directory, mut ui, rows) = page(false);
+            let first = hold(&mut ui, |ui| {
+                type_query(ui, "mil");
+                let start = ui.clock();
+                ui.click(SEARCH);
+                assert!(ui.clock() - start < 0.300);
+                assert_query(ui, "mil", true);
+                let (x, y) = ui.find(SEARCH).unwrap();
+                ui.pointer_down(x, y);
+                ui.pointer_up(x, y);
+                ui.frame(0.350);
+                assert_query(ui, "mil", true);
+            });
+            assert_eq!(first.metrics().num_alive_tasks(), 1, "duplicate admission");
+            finish(&mut ui, first);
+            assert_query(&ui, "mil", false);
+            type_query(&mut ui, "k");
+            // Use the shared strip of the two hit boxes: completion removes
+            // the single loading line above the form.
+            let bounds = |ui: &Ui| {
+                ui.elements()
+                    .into_iter()
+                    .find(|e| !e.exiting && !e.flying && e.key.as_deref() == Some(SEARCH))
+                    .unwrap()
+                    .rect
+            };
+            let [left, top, width, _] = bounds(&ui);
+            let (x, y) = (left + width / 2., top + 5.);
+            ui.pointer_move(x, y);
+            ui.pointer_down(x, y);
+            ui.frame(0.);
+            assert!(ui.pressing());
+            let second = hold(&mut ui, |ui| {
+                ui.frame(0.301);
+                assert_query(ui, "milk", true);
+            });
+            finish(&mut ui, second);
+            let [left, top, width, height] = bounds(&ui);
+            assert!(x >= left && x < left + width && y >= top && y < top + height);
+            let release = hold(&mut ui, |ui| {
+                ui.pointer_up(x, y);
+                ui.frame(0.);
+                assert_query(ui, "milk", false);
+            });
+            assert_eq!(release.metrics().num_alive_tasks(), 0);
+            // A real read failure leaves only the retry editor mounted. A fresh
+            // press must still work and the retry must have its own busy fence.
+            let paths = ProfilePaths::preview(directory.path()).unwrap();
+            let db = anima_store::Database::open(&paths.data.join("airi.sqlite")).unwrap();
+            let entry = &ui.state.memory.snapshot.as_ref().unwrap().journal.entries[0];
+            let (id, created_at) = (entry.id.clone(), entry.created_at);
+            db.with_connection(|connection| {
+                connection.execute(
+                    "update journal_entries set created_at = 'invalid' where id = ?1",
+                    [&id],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+            let deliberate = hold(&mut ui, |ui| ui.click(SEARCH));
+            assert_query(&ui, "milk", true);
+            finish(&mut ui, deliberate);
+            let failed = ui.accessibility_json();
+            assert!(node(&failed, "memory-error").is_some());
+            assert!(!state(node(&failed, SEARCH).unwrap(), "disabled"));
+            assert!(ui.state.memory.snapshot.is_none());
+            db.with_connection(|connection| {
+                connection.execute(
+                    "update journal_entries set created_at = ?1 where id = ?2",
+                    anima_store::params![created_at, id],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+            let retry = hold(&mut ui, |ui| {
+                ui.click(SEARCH);
+                assert_query(ui, "milk", true);
+                let (x, y) = ui.find(SEARCH).unwrap();
+                ui.pointer_down(x, y);
+                ui.pointer_up(x, y);
+                ui.frame(0.350);
+            });
+            assert_eq!(retry.metrics().num_alive_tasks(), 1);
+            finish(&mut ui, retry);
+            assert_query(&ui, "milk", false);
+            assert_row(&ui, &rows.tea, TEA);
+            assert_absent(&ui, &rows.hike, HIKE);
+        }
+
+        #[test]
+        fn refresh_scope_and_leave_retire_scheduled_searches() {
+            let (_directory, mut ui, rows) = page(false);
+            for action in ["memory-refresh", "memory-scope-legacy", "back"] {
+                type_query(&mut ui, "m");
+                let pending = ui.state.memory.cancellation.clone().unwrap();
+                if action == "back" {
+                    ui.update(|s, _| s.navigate(Screen::Settings));
+                    ui.frame(0.);
+                    assert!(!ui.state.memory.loading);
+                    ui.update(|s, _| s.back());
+                } else {
+                    ui.click(action);
+                }
+                assert!(matches!(pending.check(), Err(MemoryError::Cancelled)));
+                settle(&mut ui);
+                let version = ui.state.memory.version;
+                let stale = hold(&mut ui, |ui| {
+                    ui.frame(0.350);
+                });
+                assert_eq!(stale.metrics().num_alive_tasks(), 0);
+                assert_eq!(ui.state.memory.version, version);
+                assert!(!ui.state.memory.loading && ui.state.memory.error.is_none());
+                if action != "memory-refresh" {
+                    assert!(ui.find("memory-journal-empty").is_some());
+                    assert_absent(&ui, &rows.hike, HIKE);
+                    assert_absent(&ui, &rows.tea, TEA);
+                }
+            }
         }
     }
 

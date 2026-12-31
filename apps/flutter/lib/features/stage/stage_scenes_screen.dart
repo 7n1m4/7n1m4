@@ -158,12 +158,7 @@ class _StageScenesScreenState extends State<StageScenesScreen> {
                         ),
                       const SizedBox(width: 8),
                       TextButton(
-                        onPressed: _busy ||
-                                (widget.cardId == null
-                                    ? widget.store.activeId == null
-                                    : widget.store
-                                            .activeForCard(widget.cardId!) ==
-                                        null)
+                        onPressed: _busy || _selection == null
                             ? null
                             : () => unawaited(
                                   _mutate(
@@ -195,11 +190,7 @@ class _StageScenesScreenState extends State<StageScenesScreen> {
                             itemCount: widget.store.entries.length,
                             itemBuilder: (context, index) {
                               final entry = widget.store.entries[index];
-                              final active = (widget.cardId == null
-                                      ? widget.store.activeId
-                                      : widget.store
-                                          .activeForCard(widget.cardId!)) ==
-                                  entry.id;
+                              final active = _selection == entry.id;
                               return ListTile(
                                 key: ValueKey<String>(entry.id),
                                 leading: Icon(
