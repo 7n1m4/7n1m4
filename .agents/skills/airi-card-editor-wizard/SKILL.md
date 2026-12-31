@@ -10,7 +10,7 @@ description: >-
 
 Start in `apps/anima/src/library.rs`: `card_form` renders `CardEditor`,
 `CardEditor::open` seeds the controls, `prepare` composes a candidate document,
-and `save_card` calls `RuntimeHandle::create_card` or `update_card` in
+and `save_card` calls `RuntimeHandle::create_card` or `update_card_if_unchanged` in
 `crates/anima-runtime/src/cards.rs`. Follow [AGENTS.md](../../../AGENTS.md)
 for ownership and verification. The first-run starter instead goes through
 [onboarding](../airi-onboarding-v3/SKILL.md).
@@ -29,7 +29,11 @@ replace unrelated metadata or restore dream chips already consumed by chat.
    an arbitrary vendor `data` property on a flat card is not a wrapper. The
    original controls are the comparison baseline. Only **changed** fields
    override the current raw JSON, including deliberate clears. A raw-only edit
-   should not reserialize an otherwise untouched draft.
+   returns the original draft text for an existing card. Changing a form field
+   or creating a card instead pretty-prints `serde_json::Value`; retaining a
+   vendor key does not prove its large integer stayed exact. Use the
+   [source-token comparison](../airi-card-schema/SKILL.md#check-what-the-writer-preserves)
+   for that path, not the separate outfit or import witnesses.
 3. Preserve the existing system-prompt spelling. Edit the first `greetings`
    entry without replacing later greetings, or `first_mes` when no list exists.
    A malformed list must be repaired, not replaced behind the user's back.
@@ -40,7 +44,10 @@ replace unrelated metadata or restore dream chips already consumed by chat.
    control removes its key, not unrelated options, `minKeepTurns`, vendor data
    or a tool allowlist. `contextWidth` is a document field, not proof that an
    inference backend uses it. Don't reconstruct the document from a typed view.
-5. `begin_write` invalidates older list work. On success reopen the committed
+5. `begin_write` invalidates older list work. Send the opened `StoredCard` as
+   the update baseline. A changed stage background or consumed dream can make
+   the draft stale; retain it for explicit reconciliation, never replay it
+   against the newer row automatically. On success reopen the committed
    `StoredCard`; on failure keep the form editable with `library-error` and no
    stale success message. Refreshing rows, liking a card, selecting an
    [outfit](../airi-modular-outfits-system/SKILL.md) or exporting saved JSON

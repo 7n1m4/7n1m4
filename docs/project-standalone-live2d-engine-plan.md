@@ -197,4 +197,4 @@ _Notable implementation fixes during build: lane-hint dispatch shadowing (caught
 
 ## Relevant Skills
 
-- [[airi-live2d-dsl-interpreter]]
+- [airi-character-rendering](../.agents/skills/airi-character-rendering/SKILL.md) — native rendering, Cubism licensing and retired DSL behavior.

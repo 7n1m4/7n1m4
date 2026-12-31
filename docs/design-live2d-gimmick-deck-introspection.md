@@ -1,6 +1,6 @@
 # Live2D Gimmick Deck & Capability Introspection
 
-> **wave58 rewrite pointer (superseded w7387):** former live home `crates/anima-core/src/live2d_dsl/` RETIRED w7387; see airi-live2d-dsl-interpreter historical pointer.
+> **Historical design:** The Rust DSL in `crates/anima-core/src/live2d_dsl/` retired in w7387. See [Live2D rendering and DSL history](../.agents/skills/airi-character-rendering/SKILL.md#live2d-and-the-retired-dsl) for the current boundary.
 ## 🎛️ Translating Wild Creator State Machines into Usable Companion Controls
 **Specification & Architectural Design**
 

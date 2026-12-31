@@ -2,8 +2,9 @@
 name: airi-card-schema
 description: >-
   Trace CCv2, CCv3 and flat character documents from Rune through local card
-  import, parsing and export. Diagnose JSON field loss, collision renames,
-  PNG metadata extraction and typed CharacterCard versus stored document use.
+  import, parsing and export. Diagnose PNG metadata, collision renames,
+  opaque numeric IDs, stale card writes and field loss when a typed
+  CharacterCard or JSON projection replaces the stored source.
 ---
 
 # Character document formats
@@ -34,6 +35,28 @@ durable file formats, not a reason to introduce a second internal protocol.
   and returns `CardImportOutcome::Renamed`. `export_card` returns stored JSON
   text verbatim; do not assume input bytes survive a rename or a PNG import.
 
+## Check what the writer preserves
+
+- A collision rename uses `member_span` and `rename_document` to replace just
+  the name token, including when keys are escaped. A targeted outfit, model
+  or background edit uses `Edit::write` and `visit_members`: inspect a decoded
+  `Value`, copy unedited source spans, encode only new values. Duplicate keys
+  on a patched path are ambiguous. Separators can change; do not promise a
+  byte-identical document after such edits. Replacing a model descriptor is
+  different from editing one of its fields. Emotion and Dream State use a
+  separate source-preserving `merge` in `cards/preferences.rs`.
+- A raw-only Library save can retain the input text. A changed form field
+  takes a different path in [CardEditor](../airi-card-editor-wizard/SKILL.md).
+  To detect silent rounding, seed raw JSON with `18446744073709551617` inside
+  an unrelated extension or an edited outfit. Compare the exact number token
+  at that key after save and reopen/export, not two `Value` projections that
+  can round the same way. Check the intended field also changed.
+- For open editors, `update_card_if_unchanged` and `set_card_outfit_if_unchanged`
+  pass the saved baseline to `current_card`. Compare ID, creation time, name
+  and full document, not just `updated_at`. `commit_card` checks the same row
+  in SQL: chat may consume a pending dream outside the writer gate. A conflict
+  (`CardError::Changed`) must not overwrite the newer row or publish success.
+
 ## Inspect a rejected PNG
 
 Pass the original bytes, not a string. Core inspects `tEXt`, `zTXt` and `iTXt`
@@ -41,9 +64,7 @@ before the first `IDAT`. The case-insensitive `ccv3` keyword wins over `chara`.
 The embedded payload may be standard or URL-safe base64, padded or unpadded,
 or raw JSON if base64 decoding fails. The library keeps the validated embedded
 JSON, not just the `CharacterCard` projection. Re-serializing the projection
-would discard unknown envelope and nested fields. A collision may rewrite the
-canonical name. Keep the original JSON tokens elsewhere: re-encoding a large
-numeric vendor ID can round it. Validate CRCs, reject corrupt preferred
+would discard unknown envelope and nested fields. Validate CRCs, reject corrupt preferred
 metadata and enforce 8 MiB on the source, expanded text and final renamed
 document. Export is JSON only. Keep parser detail,
 paths and private document contents out of user errors. Imported extensions

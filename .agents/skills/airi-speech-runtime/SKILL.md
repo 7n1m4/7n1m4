@@ -62,8 +62,12 @@ ID, and ignore callbacks for earlier clips.
    and flushes the tail once. Empty transformed output is not successful playback.
 3. `RuntimeBackend::play` → `crates/anima-runtime/src/device.rs::play`. Meter
    callbacks come from consumed samples, not synthesis duration. Check the active
-   job and clip generation before emitting `VoiceEvent::Level`. In the shell,
-   `Stopped` and `Error` reset `stage::spoken_level`. Never replay stale levels.
+   job and clip generation before emitting `VoiceEvent::Level`. While
+   `ReplySpeech::Playing` owns the mouth, `shell.rs` reads consumed poses in
+   `poll_speech` and calls `Stage::spoken_sample` with the current actor and
+   sequence. Unscoped `Level`, `Stopped` and `Error` events cannot move or reset
+   that reply. Outside playback of a reply, `stage::spoken_level` handles those
+   events, using a neutral pose for `Stopped` and `Error`.
 4. Before playback, cancellation yields `VoiceError::Cancelled`; after playback
    starts, an aborted `SpeechReceipt` counts only completed clips. `interrupt`
    affects the active job, `clear_pending` only the tail. **Stop all audio**

@@ -1381,4 +1381,4 @@ To fix this natively without losing outfit switching capabilities, the Stateful 
 
 ## Relevant Skills
 
-- [[airi-live2d-dsl-interpreter]]
+- [airi-character-rendering](../.agents/skills/airi-character-rendering/SKILL.md) — native rendering, Cubism licensing and retired DSL behavior.

@@ -1,6 +1,6 @@
 # Live2D DSL Test Cases — Architecture
 
-> **wave58 rewrite pointer (superseded w7387):** former live home `crates/anima-core/src/live2d_dsl/tests_harness.rs` RETIRED w7387; validate with `cargo test --workspace --locked`.
+> **Historical cases:** The DSL test harness retired in w7387. The rendering checks below cover the native stage, not the deleted interpreter.
 
 Architecture-level pointer. This document covered the technical hand-off for verifying the
 Live2D DSL: downloading/packaging stateful Steam Workshop models (`.lpk`), the per-model DSL
@@ -15,4 +15,4 @@ implemented and tested; `change_cos` verification waits on the ingestion fix.
 
 ## Relevant Skills
 
-- [[airi-live2d-dsl-interpreter]]
+- [airi-character-rendering](../.agents/skills/airi-character-rendering/SKILL.md) — native rendering, Cubism licensing and retired DSL behavior.

@@ -96,7 +96,7 @@ Backend naming conventions extracted from source:
 | `mouse_tracking`, `eye_blink` | gaze/blink toggles (`packages/live2d-runtime/src/dsl/interpreter.ts:296-301`) |
 | `stop_sound`, `replace_tex`, `hit_areas`, `noop` | audio/texture/hit-area control (`packages/live2d-runtime/src/dsl/interpreter.ts:302-313`) |
 
-Note: the `airi-live2d-dsl-interpreter` skill also mentions `set_param` (`.agents/skills/airi-live2d-dsl-interpreter/SKILL.md §1 Overview & Surface Map (instruction execution)`), but the source command enum has no such opcode (`packages/live2d-runtime/src/dsl/types.ts:91-127`; grep found no `set_param` in `packages/live2d-runtime/src`). Source wins — do not design for it.
+Historical note: the former `airi-live2d-dsl-interpreter` guide mentioned `set_param`, but the source command enum had no such opcode (`packages/live2d-runtime/src/dsl/types.ts:91-127`; no `set_param` was found under `packages/live2d-runtime/src`). Do not design for it. See [Live2D rendering and DSL history](../.agents/skills/airi-character-rendering/SKILL.md#live2d-and-the-retired-dsl) for the current boundary.
 
 **VarFloats heap**: guards `equal / not_equal / greater / greater_equal / less / lower / lower_equal`, mutations `assign / add / subtract / init` (`packages/live2d-runtime/src/dsl/var-store.ts:14-18`); `assign rand(min,max)` is an inclusive-integer roll (`:58-63`); entry application is atomic — all guards pass before any mutation (`:135-154`). This is literally the dating-sim intimacy/affinity state (`packages/live2d-runtime/src/dsl/README.md §1`).
 

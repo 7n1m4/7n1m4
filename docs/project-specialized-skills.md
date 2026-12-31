@@ -50,7 +50,7 @@ Harnesses differ in discovery, semantic matching, and loading. A description sup
 
 ## 2. Choosing a guide
 
-Start from the user-visible symptom. Follow the Rune action in `apps/anima/src/` through the typed service in `crates/anima-runtime/src/` to its domain owner. [Architecture](../ARCHITECTURE.md) defines the target. A historical Flutter or daemon path explains the original behavior, not where new code belongs. Stable skill IDs are retained for discovery, including the legacy transport guides. They are not a design endorsement.
+Start from the user-visible symptom. Follow the Rune action in `apps/anima/src/` through the typed service in `crates/anima-runtime/src/` to its domain owner. [Architecture](../ARCHITECTURE.md) defines the target. A historical Flutter or daemon path explains the original behavior, not where new code belongs. For every single-case slice from `docs/rune-test-parity.jsonl`, follow `anima-single-case-parity-reconciliation` end to end alongside the domain guide.
 
 The [peer protocol](../AGENTS.md#11-peer-led-execution) governs ownership, direct communication and voting. The coordinator runs the [targeted checks and Rune PNG workflow](./agents/hillclimb-runbook.md). A command in a domain guide is a suggestion for that coordinator, not delegation of execution.
 
@@ -60,8 +60,7 @@ The [peer protocol](../AGENTS.md#11-peer-led-execution) governs ownership, direc
 
 - [airi-app-entry-wiring](../.agents/skills/airi-app-entry-wiring/SKILL.md) — Run the preview and follow initialization in `apps/anima/src/lib.rs`.
 - [airi-daemon-events](../.agents/skills/airi-daemon-events/SKILL.md) — Trace runtime invalidations to `shell.rs`; distinguish history from notifications.
-- [airi-daemon-rpc](../.agents/skills/airi-daemon-rpc/SKILL.md) — Map a retired request to a typed `RuntimeHandle` method, not another dispatcher.
-- [airi-gateway-websocket-protocol](../.agents/skills/airi-gateway-websocket-protocol/SKILL.md) — Check legacy-only connection requirements; never add pairing to the native host.
+- [airi-gateway-websocket-protocol](../.agents/skills/airi-gateway-websocket-protocol/SKILL.md) — Separate legacy WebSocket trust gates and pairing from retained daemon RPC actions. Trace the latter to a typed `RuntimeHandle` method and Rune control.
 - [airi-desktop-lifecycle-power-throttling](../.agents/skills/airi-desktop-lifecycle-power-throttling/SKILL.md) — Follow window visibility, suspend, flush and shutdown.
 
 ### Chat, messages and sessions
@@ -81,21 +80,20 @@ The [peer protocol](../AGENTS.md#11-peer-led-execution) governs ownership, direc
 
 ### Stage and rendering
 
-- [airi-character-rendering](../.agents/skills/airi-character-rendering/SKILL.md) — Trace the in-process renderer through `apps/anima/src/stage/worker.rs`.
-- [airi-stage-ui-surfaces](../.agents/skills/airi-stage-ui-surfaces/SKILL.md) — Follow scene composition and overlay placement in the Rune stage.
+- [airi-character-rendering](../.agents/skills/airi-character-rendering/SKILL.md) — Trace native workers, textures, portraits, Spine motion, reply lip sync, Live2D Cubism availability and the retired DSL boundary.
+- [airi-stage-ui-surfaces](../.agents/skills/airi-stage-ui-surfaces/SKILL.md) — Follow stage composition, sticker placement, cue overlays, visibility and PNG readiness.
 - [airi-scenes-backgrounds](../.agents/skills/airi-scenes-backgrounds/SKILL.md) — Trace tint and image selection through runtime `scenes.rs`.
 - [airi-controlstrip-customizer](../.agents/skills/airi-controlstrip-customizer/SKILL.md) — Edit dock order and visibility, then verify the saved actions on stage.
-- [airi-caption-subsystem](../.agents/skills/airi-caption-subsystem/SKILL.md) — Trace reply ownership, caption layout and highlighting from consumed speech.
-- [airi-live2d-dsl-interpreter](../.agents/skills/airi-live2d-dsl-interpreter/SKILL.md) — Historical interpreter only; do not recreate the retired DSL.
+- [airi-caption-subsystem](../.agents/skills/airi-caption-subsystem/SKILL.md) — Trace reply ownership, VRM head tracking, fixed fallback and highlighting from consumed speech.
 - [airi-model-customizer](../.agents/skills/airi-model-customizer/SKILL.md) — Edit catalog labels, outfit slots and effects without changing the selected character.
 
 ### First run, cards and story
 
 - [airi-onboarding-v3](../.agents/skills/airi-onboarding-v3/SKILL.md) — Follow draft normalization, setup and typed commits in both `onboarding.rs` modules.
 - [airi-card-manager-hub](../.agents/skills/airi-card-manager-hub/SKILL.md) — Trace selection, import, export and metadata through `library.rs`.
-- [airi-card-editor-wizard](../.agents/skills/airi-card-editor-wizard/SKILL.md) — Inspect card fields, validation and preservation of custom JSON.
-- [airi-card-schema](../.agents/skills/airi-card-schema/SKILL.md) — Check card format parsing and round trips in `anima-core`.
-- [airi-modular-outfits-system](../.agents/skills/airi-modular-outfits-system/SKILL.md) — Distinguish saved outfit selection from model changes.
+- [airi-card-editor-wizard](../.agents/skills/airi-card-editor-wizard/SKILL.md) — Inspect raw versus form edits, validation and stale Library saves.
+- [airi-card-schema](../.agents/skills/airi-card-schema/SKILL.md) — Check card formats, PNG import, collision renames, opaque number preservation and guarded writes.
+- [airi-modular-outfits-system](../.agents/skills/airi-modular-outfits-system/SKILL.md) — Trace `select_outfit_document` separately on the draft and saved card, not the model catalog.
 - [airi-dating-sim-engine](../.agents/skills/airi-dating-sim-engine/SKILL.md) — Follow choices, progression and durable outcomes in `story.rs`.
 
 ### Memory and grounding
@@ -155,11 +153,13 @@ These identifiers remain searchable for readers of older documents. The guides n
 | `airi-byos-cloud-sync` | `airi-vault-backup` covers local export and restore. No BYOS reconciliation engine was found. |
 | `airi-cloud-relay-infrastructure` | `airi-gateway-websocket-protocol` covers the old connection model. No replacement relay is part of the Rust app. |
 | `airi-comfyui-provider-bridge` | No ComfyUI execution backend was found. See `airi-card-schema` for imported fields and `airi-onboarding-v3` for setup text. |
+| `airi-daemon-rpc` | `airi-gateway-websocket-protocol` covers RPC migration, admission, consent, cancellation and safe errors. `airi-daemon-events` owns typed invalidations. |
 | `airi-director-orchestration` | `airi-prompt-builder-engine` covers scratchpad context and `airi-settings` covers preferences. No autonomous Director or Production Studio was found. |
 | `airi-gemini-live-api` | Gemini Live is retired. Use `airi-audio-pipeline` for dictation and `airi-speech-runtime` for spoken replies. Neither is a two-way call. |
 | `airi-generative-motion-vrma` | `airi-character-rendering` covers playback such as MMD VMD. No VRMA naming in the tree provides a motion generator (the former channel `asset.rs` retired in w7380 Ra). |
-| `airi-ipc-eventa` | Use `airi-daemon-rpc` to trace a former action to Rust or `airi-character-rendering` for in-process drawing. Eventa IPC is retired. |
+| `airi-ipc-eventa` | Use `airi-gateway-websocket-protocol` to trace a former action to Rust or `airi-character-rendering` for in-process drawing. Eventa IPC is retired. |
 | `airi-jev-decision-engine` | See `airi-provider-core-registry` for supported inference routes. No dedicated Jev classifier was found. |
+| `airi-live2d-dsl-interpreter` | `airi-character-rendering` preserves the former VM and `change_cos` history. The licensed native backend does not execute DSL commands. |
 | `airi-memory-consolidation-dreaming` | Use `airi-memory-text-journal` for records and `airi-prompt-builder-engine` for compaction. No autonomous dreaming worker was found. |
 | `airi-memory-image-journal` | A composer tool name survives. No dedicated image journal service was found. Use `airi-scenes-backgrounds` for stage images or `airi-memory-text-journal` for text. |
 | `airi-memory-lifetime` | `airi-prompt-builder-engine` covers lifetime text consumed by chat and grounding. No artifact generation pipeline was found. |
@@ -172,7 +172,7 @@ These identifiers remain searchable for readers of older documents. The guides n
 
 ## 4. Inventory and routing review
 
-The catalog lists **57 active guides**, one per discoverable `SKILL.md`. Supporting references belong to their parent guides. Retired identifiers and the workflow below are excluded.
+The catalog lists **55 active guides**, one per discoverable `SKILL.md`. Supporting references belong to their parent guides. Retired identifiers and the workflow below are excluded.
 
 ### Routing examples
 
@@ -181,11 +181,14 @@ These are expected routing decisions for review. They do not measure harness acc
 | Report | Start with | Follow the evidence |
 | --- | --- | --- |
 | “Continue one pending Flutter-to-Rune parity case.” | `anima-single-case-parity-reconciliation` | Follow the selected ledger case end to end with its domain guide; retain coordinator-only gates and separate commit authorization. |
+| “Where does this daemon RPC land in Rune?” | `airi-gateway-websocket-protocol` | Recover the action and permission checks, then follow the owning feature. Route local profile lock failures to `airi-app-entry-wiring`. |
+| “Does a Live2D `change_cos` command load a new model?” | `airi-character-rendering` | Distinguish retired host callbacks from native loading and the Cubism Core gate. |
 | “Chat accepted the turn, but the transcript stopped updating.” | `airi-daemon-events` | Check subscription and snapshot reconciliation, then follow the active turn in `airi-interaction-pipelines`. |
 | “Stop ends the text stream but speech keeps playing.” | `airi-interaction-pipelines` | Trace cancellation to the queue. If it arrived, check intent and PCM cleanup in `airi-speech-runtime`. |
 | “A thinking phrase talks over the first reply.” | `airi-conversational-pacing` | Check the handoff decision before investigating playback order in `airi-speech-runtime`. |
 | “The provider picker forgets my second account after restart.” | `airi-provider-store-instances` | If the correct identity reloads, check the selection widget in `airi-provider-ui-pages`. |
 | “Search finds the journal entry, but the assistant never sees it.” | `airi-prompt-builder-engine` | Check the assembled context and budget. Use `airi-memory-retrieval-engine` if the chat query returned different candidates. |
+| “A vendor ID changed after a card save.” | `airi-card-schema` | Compare raw number tokens, then distinguish a form rewrite in `airi-card-editor-wizard` from the targeted patch in `airi-modular-outfits-system`. |
 | “The outfit is saved, but the avatar looks unchanged.” | `airi-modular-outfits-system` | Confirm which card data changed, then trace whether the active backend consumes it in `airi-character-rendering`. |
 | “The MCP server lists a tool that chat never offers.” | `airi-tool-registry-builtin-tools` | Check the chat registration path. Use `airi-mcp-integration` if discovery itself fails. |
 

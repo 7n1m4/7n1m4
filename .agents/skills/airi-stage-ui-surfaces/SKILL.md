@@ -1,7 +1,9 @@
 ---
 name: airi-stage-ui-surfaces
 description: >-
-  Build and debug the in-process Rune stage: shell navigation, stage composition, native model and portrait display, cues, control dock, local scenes, pause lifecycle, and deterministic semantic or PNG capture. Legacy Flutter surfaces are comparison evidence only.
+  Trace Rune stage composition, shell navigation, visibility, controls,
+  sticker placement, scenes, cue overlays and offscreen PNG readiness.
+  Use airi-character-rendering for native backend loading, textures and disposal.
 ---
 
 # Rune stage UI surfaces
@@ -22,7 +24,7 @@ listener, wire event, Flutter renderer or plugin fallback belongs in this path.
 | Typed settings | [`crates/anima-runtime/src/settings.rs`](../../../crates/anima-runtime/src/settings.rs) | Control strip, stage model, placement, captions and renderer options |
 
 `Stage::backdrop` paints background, model/portrait, VFX aura and cue status.
-An aura can accompany an Emotion as well as VFX; Motion remains a status cue.
+An aura can accompany an Emotion as well as VFX. Spine motion bypasses the badge.
 A missing model is `stage-no-model`; a selected broken model is
 `stage-model-error`; a real native frame is `stage-model-frame`. Never replace a
 selected failure with a fabricated character or gradient.
@@ -57,7 +59,8 @@ operations and refreshes after successful writes. See
 contracts.
 
 - [Captions](../airi-caption-subsystem/SKILL.md) belong to the current reply.
-  The floating text uses a fixed stage anchor, not simulated head tracking.
+  Floating text can follow the visible VRM frame's `head_uv`; without a usable
+  anchor or follow strength it uses the fixed stage position.
 - [Model controls](../airi-model-customizer/SKILL.md) edit catalog metadata.
   They neither choose a different playback model nor change a card's outfits.
 - [Stickers](../../../apps/anima/src/stage/stickers.rs) use the profile's
@@ -70,10 +73,12 @@ contracts.
 
 ## Cues and media invariants
 
+`Stage::spine_motion` routes Spine motion attempts to the worker without
+replacing the current expression or claiming playback. For other cues,
 `Stage::accept_cue` rejects wrong actors, empty tags, non-finite intensity and
 paused/hidden state, then maps a usable catalog label to its raw key. Emotion
-can reach the native worker and may carry a saved mood aura; Motion remains a
-status label and VFX can add an aura. A later cue replaces the prior effect;
+can reach the native worker and may carry a saved mood aura; non-Spine Motion
+is a status label and VFX can add an aura. A later accepted badge replaces the prior effect;
 expiry is keyed to the current Rune deadline, and an emotion aura remains when
 its playable morph is absent. The worker owns native handles and recycles only
 the latest complete frame. Late loads are disposed and cannot mount after a
@@ -124,12 +129,11 @@ The former Flutter paths under
 [`apps/flutter/lib/features/stage`](../../../apps/flutter/lib/features/stage),
 [`apps/flutter/lib/features/models`](../../../apps/flutter/lib/features/models),
 [`apps/flutter/lib/legacy/captions`](../../../apps/flutter/lib/legacy/captions),
-[`apps/flutter/lib/legacy/stickers`](../../../apps/flutter/lib/legacy/stickers),
-[`crates/anima-render`](../../../crates/anima-render),
-[`crates/anima-mmd`](../../../crates/anima-mmd), and
+[`apps/flutter/lib/legacy/stickers`](../../../apps/flutter/lib/legacy/stickers) and
 [`packages/flutter_anima_render`](../../../packages/flutter_anima_render) are
-read-only references until behavior is deliberately relocated. They do not
-authorize a plugin, gateway, transport event or second state owner in Rune.
+read-only references. For the current in-process Rust backend and Live2D
+licensing see [character rendering](../airi-character-rendering/SKILL.md).
+A plugin, gateway, transport event or second state owner is not a Rune fallback.
 
 Read [`../../../AGENTS.md`](../../../AGENTS.md) and
 [`../../../ARCHITECTURE.md`](../../../ARCHITECTURE.md) before changing stage

@@ -40,9 +40,10 @@ pushes and pull requests do not upload native packages. Only direct manual
 dispatch of the native workflow on `main` with `upload_artifacts=true` requests
 retention. Check the pinned Rune and font notices with `scripts/anima_notices.py`,
 executable modes after extraction, native dependencies and bundled backgrounds.
-Desktop scripts still consume `apps/flutter/assets/backgrounds/`; relocate durable
-assets before retiring that tree. Apple wrappers verify the pinned Rune checkout
-offline. Never bundle proprietary SDKs or infer redistribution rights from a build.
+Desktop and iOS scripts stage `crates/anima-runtime/assets/backgrounds/`, the
+same source embedded by `crates/anima-runtime/src/scenes.rs`. Check AIRI artwork
+redistribution rights separately from successful packaging. Apple wrappers
+verify the pinned Rune checkout offline. Never bundle proprietary SDKs.
 
 ## Stop at the evidence boundary
 

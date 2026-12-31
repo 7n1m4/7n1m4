@@ -1,6 +1,6 @@
 # Live2D DSL Interpreter & Dating Sim — Architecture
 
-> **wave58 rewrite pointer (superseded w7387):** former live home `crates/anima-core/src/live2d_dsl/` RETIRED w7387; see airi-live2d-dsl-interpreter historical pointer.
+> **Historical design:** The Rust DSL in `crates/anima-core/src/live2d_dsl/` retired in w7387. See [Live2D rendering and DSL history](../.agents/skills/airi-character-rendering/SKILL.md#live2d-and-the-retired-dsl) for the current boundary.
 
 Architecture-level pointer. The capability is a generic, stateful Live2D DSL virtual machine
 that runs the interactive "special sauce" scripting embedded in third-party Live2D manifests
@@ -18,4 +18,4 @@ multi-`.moc3` `change_cos` hot-swap remains deferred (see `ports.rs`).
 
 ## Relevant Skills
 
-- [[airi-live2d-dsl-interpreter]]
+- [airi-character-rendering](../.agents/skills/airi-character-rendering/SKILL.md) — native rendering, Cubism licensing and retired DSL behavior.

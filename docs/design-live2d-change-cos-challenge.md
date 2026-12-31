@@ -1,6 +1,6 @@
 # `change_cos` Dependency Bottleneck — Architecture
 
-> **wave58 rewrite pointer (superseded w7387):** former live home `crates/anima-core/src/live2d_dsl/` RETIRED w7387; see airi-live2d-dsl-interpreter historical pointer.
+> **Historical design:** The Rust DSL in `crates/anima-core/src/live2d_dsl/` retired in w7387. See [Live2D rendering and DSL history](../.agents/skills/airi-character-rendering/SKILL.md#live2d-and-the-retired-dsl) for the current boundary.
 
 Architecture-level pointer. This was the open design question blocking the Live2D DSL
 interpreter: creator packs swap costumes via `change_cos <manifest>.json`, but AIRI has no
@@ -17,4 +17,4 @@ work lands. Heap and intimacy already survive a swap by construction.
 
 ## Relevant Skills
 
-- [[airi-live2d-dsl-interpreter]]
+- [airi-character-rendering](../.agents/skills/airi-character-rendering/SKILL.md) — native rendering, Cubism licensing and retired DSL behavior.

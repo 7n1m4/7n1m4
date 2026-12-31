@@ -4,11 +4,12 @@ Use the [migration contract](../ARCHITECTURE.md) for the single-process Rust arc
 
 ## Rune and runtime skill map
 
-Start at the [57 project guides](./project-specialized-skills.md). All views are under `apps/anima/src/`; services are under `crates/anima-runtime/src/`. File names in each column are relative to those directories.
+Start at the [project skill catalog](./project-specialized-skills.md). All views are under `apps/anima/src/`; services are under `crates/anima-runtime/src/`. File names in each column are relative to those directories.
 
 | Behavior | Rune view or host | Typed runtime |
 | --- | --- | --- |
 | Startup, profile lock, shutdown and launch at login | `main.rs`, `lib.rs`, `shell.rs`, `settings.rs` | `lib.rs`, `profile.rs`, `events.rs`, `login.rs` |
+| [Legacy gateway and daemon RPC migration](../.agents/skills/airi-gateway-websocket-protocol/SKILL.md) | `shell.rs` and the owning Rune action | `lib.rs` (`RuntimeHandle`) and the owning service; no internal transport |
 | Navigation, settings, adaptive UI, About | `adaptive.rs`, `settings.rs`, `settings/catalog.rs`, `settings/search.rs`, `settings/appearance.rs`, `settings/health.rs`, `theme.rs` | `settings.rs`, `profile.rs` |
 | Model browser, stage default and card preferences | `settings/discover.rs`, `settings/display.rs`, `settings/emotions.rs`, `settings/signals.rs` | `models.rs`, `cards/preferences.rs` |
 | Rendering options | `settings/render_options.rs`, `stage/mod.rs` | `settings/render_options.rs`, `display.rs` |
@@ -19,8 +20,8 @@ Start at the [57 project guides](./project-specialized-skills.md). All views are
 | Conversation selection, fork and JSONL export | `library.rs`, `chat/mod.rs`, `data.rs` | `sessions.rs`, `transfer.rs`, `chat.rs` |
 | First run and starter choices | `onboarding.rs`, `onboarding/pages.rs`, `onboarding/guidance.rs`, `onboarding/vessel.rs`, `onboarding/tools.rs` | `settings.rs`, `onboarding.rs`, `onboarding/selection.rs`, `onboarding/starters.rs`, `provider_tools.rs` |
 | Setup listening check and speech sample | `onboarding/hearing.rs`, `onboarding/speech.rs` | `engines.rs`, `voice.rs` |
-| Cards and story | `library.rs`, `story.rs` | `cards.rs`, `story.rs` |
-| Character and backgrounds | `stage/mod.rs`, `stage/worker.rs` | `scenes.rs`; renderer in `crates/anima-render` |
+| [Card documents](../.agents/skills/airi-card-schema/SKILL.md), [outfit defaults](../.agents/skills/airi-modular-outfits-system/SKILL.md) and story | `library.rs`, `story.rs` | `cards.rs` (`select_outfit_document`), `story.rs` |
+| [Character rendering and Live2D](../.agents/skills/airi-character-rendering/SKILL.md), backgrounds | `stage/mod.rs`, `stage/worker.rs` | `scenes.rs`; renderer in `crates/anima-render` |
 | Captions and control strip | `stage/captions.rs`, `stage/caption_settings.rs`, `stage/strip.rs` | `chat.rs`, `voice.rs`, `settings.rs`, `settings/caption_preferences.rs` |
 | Model controls and stickers | `stage/customizer.rs`, `stage/stickers.rs` | `models.rs`, `stickers.rs` |
 | User profile | `settings/profile.rs` | `settings.rs`; profile text is consumed by `chat.rs` |

@@ -55,7 +55,7 @@ Only for legacy wire changes, Rust and Flutter share serde JSON fixtures in `cra
 
 Architecture-only Markdown policy: `docs/` keeps architecture, decisions and history; per-feature technical detail lives beside the code it documents. The specs for the systems below moved into code-colocated documents that are now the source of truth — the `docs/` files that used to hold them are architecture pointers only.
 
-- Live2D DSL / runtime — RETIRED w7387 (`crates/anima-core/src/live2d_dsl/` deleted); see airi-live2d-dsl-interpreter pointer; Live2D rendering license-gated stub
+- [Live2D rendering and DSL history](../.agents/skills/airi-character-rendering/SKILL.md#live2d-and-the-retired-dsl) — the Rust DSL retired in w7387. Native rendering requires a user-fetched Cubism Core.
 - Stage and scenes — `apps/anima/src/stage/`, `crates/anima-runtime/src/scenes.rs`. Compare `apps/flutter/lib/features/stage/` for earlier caption and background behavior.
 - TTS transformer (UST) — [`apps/flutter/lib/speech/ust_transform.dart`](../apps/flutter/lib/speech/ust_transform.dart) (port of the deleted `applyUSTTransformations`); Rust speech in `crates/anima-speech/`.
 - Storage / providers / text journal — Rust `crates/anima-store/`, `crates/anima-core/src/memory/`; the former `packages/stage-ui/src/database/` docs were deleted with that package.
