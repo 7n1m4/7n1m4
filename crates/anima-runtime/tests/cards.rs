@@ -1,9 +1,14 @@
 // SPDX-License-Identifier: MIT
 //! Card behavior through the real, profile-scoped runtime and SQLite store.
 
-use anima_core::cards::{AiriJournalingThreshold, CardSpec, CARD_IMPORT_MAX_BYTES};
+use anima_core::cards::{
+    AiriCompactionStrategy, AiriJournalingThreshold, CardSpec, WrappedCard, CARD_IMPORT_MAX_BYTES,
+};
 use anima_core::settings::CardsSettings;
-use anima_runtime::cards::{parse_document, CardError, CardFlag, CardImport, CardImportOutcome};
+use anima_runtime::cards::{
+    card_form_system_prompt, parse_document, CardError, CardFlag, CardFormEdits, CardImport,
+    CardImportOutcome,
+};
 use anima_runtime::{AppEvent, ProfilePaths, Runtime, RuntimeError};
 use anima_store::{CardMetadata, CardRepo, Database};
 use base64::Engine;
@@ -155,33 +160,55 @@ async fn raw_edits_preserve_identity_greetings_and_vendor_extensions_after_resta
     let paths = paths(&dir);
     let runtime = Runtime::open(paths.clone()).unwrap();
     let handle = runtime.handle();
-    let original = json!({
-        "spec": "chara_card_v3", "spec_version": "3.0",
-        "unknownTopLevelKey": {"keep": [null, "雪", 42]},
+    let source = r#"{
+        "spec": "chara_card_v3", "spec_version": "3.0", "name": "Vendor root",
+        "unknownTopLevelKey": {"keep": [null, "雪", 42], "exportId": 18446744073709551617},
         "data": {
             "name": "Card One", "description": "before",
-            "first_mes": "old first",
+            "system\u0050rompt": "old prompt", "system_prompt": "inactive prompt",
+            "first_mes": "old first greeting",
             "alternate_greetings": ["second greeting", "third greeting", "", "   "],
-            "greetings": ["old first", "second greeting", "third greeting"],
+            "greetings": ["old first", "second gre\u0065ting", "third greeting", {"id": 28446744073709551618}],
             "extensions": {
                 "vendor": {"origin": "upstream-tool", "nested": {"flags": ["keep", "exact"]}},
                 "airi": {"generation": {
-                    "known": {"maxTokens": 256, "temperature": 0.9, "vendorSampler": {"keep": true}},
-                    "compaction": {"strategy": "winnow", "vendorWindow": 7}
+                    "known": {"maxTokens": 256, "temperature": 0.9,
+                              "vendorSampler": {"keep": true, "id": 38446744073709551619}},
+                    "compaction": {"strategy": "winnow", "vendorWindow": 7, "id": 48446744073709551620}
                 }}
             }
         }
-    });
+    }"#;
+    let original: Value = serde_json::from_str(source).unwrap();
     let created = handle
-        .create_card("Card One", original.to_string())
+        .create_card("Card One", source.to_owned())
         .await
         .unwrap();
     let other = handle.create_card("Other", v2("Other")).await.unwrap();
+    let raw = created
+        .document
+        .replace("old first greeting", "new first greeting");
+    let edited = CardFormEdits {
+        name: Some("Iris"),
+        description: Some("updated description"),
+        system_prompt: Some("new prompt"),
+        greeting: Some("new list greeting"),
+        max_tokens: Some(Some(512.into())),
+        temperature: Some(serde_json::Number::from_f64(0.5)),
+        strategy: Some(Some(AiriCompactionStrategy::Prune)),
+        ..Default::default()
+    }
+    .apply(&raw)
+    .unwrap();
+    // The outer name could let an invalidated wrapper pass as a flat card.
+    let envelope: WrappedCard = serde_json::from_str(&edited).unwrap();
+    assert_eq!(envelope.data.name, "Iris");
     let mut draft = original.clone();
     draft["data"]["name"] = json!("Iris");
     draft["data"]["description"] = json!("updated description");
+    draft["data"]["systemPrompt"] = json!("new prompt");
     draft["data"]["first_mes"] = json!("new first greeting");
-    draft["data"]["greetings"][0] = json!("new first greeting");
+    draft["data"]["greetings"][0] = json!("new list greeting");
     draft["data"]["extensions"]["airi"]["generation"]["known"]["maxTokens"] = json!(512);
     draft["data"]["extensions"]["airi"]["generation"]["known"]["temperature"] = json!(0.5);
     draft["data"]["extensions"]["airi"]["generation"]["compaction"]["strategy"] = json!("prune");
@@ -191,11 +218,7 @@ async fn raw_edits_preserve_identity_greetings_and_vendor_extensions_after_resta
     );
 
     let saved = handle
-        .update_card(
-            &format!("  {}\t", created.id),
-            Some(" Iris "),
-            draft.to_string(),
-        )
+        .update_card(&format!("  {}\t", created.id), Some(" Iris "), edited)
         .await
         .unwrap();
     assert_eq!(saved.id, created.id);
@@ -211,9 +234,26 @@ async fn raw_edits_preserve_identity_greetings_and_vendor_extensions_after_resta
     let loaded = handle.card(&created.id).await.unwrap().unwrap();
     let document: Value = serde_json::from_str(&loaded.document).unwrap();
     assert_eq!(document, draft);
+    assert_eq!(document["name"], "Vendor root");
+    assert_eq!(card_form_system_prompt(&document["data"]), "new prompt");
+    // Value equality alone can hide rounding of distinct vendor identifiers.
+    for token in [
+        "18446744073709551617",
+        "28446744073709551618",
+        "38446744073709551619",
+        "48446744073709551620",
+        r#""second gre\u0065ting""#,
+    ] {
+        assert!(loaded.document.contains(token), "lost source token {token}");
+    }
     assert_eq!(
         document["data"]["greetings"],
-        json!(["new first greeting", "second greeting", "third greeting"])
+        json!([
+            "new list greeting",
+            "second greeting",
+            "third greeting",
+            original["data"]["greetings"][3]
+        ])
     );
     assert_eq!(
         document["data"]["extensions"]["vendor"],
@@ -244,6 +284,198 @@ async fn raw_edits_preserve_identity_greetings_and_vendor_extensions_after_resta
     reopened.shutdown().await.unwrap();
 }
 
+#[test]
+fn flat_form_edits_preserve_vendor_data_and_clear_only_selected_generation_fields() {
+    let source = r#"{
+        "name":"Flat", "data":{"name":"Vendor", "description":"opaque"},
+        "systemPrompt":false, "system_prompt":"old", "first_mes":"inactive", "greetings":[],
+        "extensions":{"airi":{"generation":{
+            "known":{"maxTokens":256,"topP":0.9,"temperature":0.4000,"allowedTools":["journal"]},
+            "compaction":{"strat\u0065gy":"prune","minKeepTurns":2,"vendor":18446744073709551617}
+        }}}
+    }"#;
+    let original: Value = serde_json::from_str(source).unwrap();
+    assert_eq!(card_form_system_prompt(&original), "old");
+    let edited = CardFormEdits {
+        name: Some("Renamed"),
+        personality: Some("kind"),
+        scenario: Some("winter"),
+        greeting: Some("Hello, \"Iris\""),
+        system_prompt: Some("new"),
+        max_tokens: Some(None),
+        top_p: Some(None),
+        context_width: Some(Some(4096.into())),
+        strategy: Some(None),
+        ..Default::default()
+    }
+    .apply(source)
+    .unwrap();
+    let card = parse_document(&edited).unwrap();
+    assert_eq!(card.data.name, "Renamed");
+    assert_eq!(card.data.personality, "kind");
+    assert_eq!(card.data.scenario, "winter");
+    assert_eq!(card.data.system_prompt, "new");
+    assert_eq!(card.data.first_mes, "inactive");
+    let saved: Value = serde_json::from_str(&edited).unwrap();
+    assert_eq!(saved["data"], original["data"]);
+    assert_eq!(saved["systemPrompt"], false);
+    assert_eq!(saved["greetings"], json!(["Hello, \"Iris\""]));
+    let generation = &saved["extensions"]["airi"]["generation"];
+    assert_eq!(
+        generation["known"],
+        json!({"temperature":0.4, "allowedTools":["journal"], "contextWidth":4096})
+    );
+    let compaction = &generation["compaction"];
+    assert!(compaction.get("strategy").is_none());
+    assert_eq!(compaction["minKeepTurns"], 2);
+    assert!(edited.contains("18446744073709551617"));
+    assert!(edited.contains("0.4000"));
+
+    // The raw draft may already have removed the options shown on opening.
+    for source in [
+        r#"{"name":"A"}"#,
+        r#"{"name":"A","extensions":{"airi":null}}"#,
+        r#"{"name":"A","extensions":{"airi":{"generation":null}}}"#,
+        r#"{"name":"A","extensions":{"airi":{"generation":{"known":null,"compaction":null}}}}"#,
+        r#"{"name":"A","extensions":{"airi":{"generation":{"model":"keep","compaction":{}}}}}"#,
+    ] {
+        let cleared = CardFormEdits {
+            max_tokens: Some(None),
+            strategy: Some(None),
+            ..Default::default()
+        }
+        .apply(source)
+        .unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&cleared).unwrap(),
+            serde_json::from_str::<Value>(source).unwrap()
+        );
+    }
+
+    // Inserting data.extensions.airi would shadow the envelope's outfit list.
+    let wrapped = r#"{
+        "spec":"chara_card_v3", "data":{"name":"A"},
+        "extensions":{"airi":{"outfits":[{"id":"coat","defaultEnabled":false}]}}
+    }"#;
+    let cleared = CardFormEdits {
+        strategy: Some(None),
+        ..Default::default()
+    }
+    .apply(wrapped)
+    .unwrap();
+    let selected = anima_runtime::cards::select_outfit_document(&cleared, "coat").unwrap();
+    let saved: Value = serde_json::from_str(&selected).unwrap();
+    assert!(saved["data"].get("extensions").is_none());
+    assert_eq!(
+        saved["extensions"]["airi"]["outfits"][0]["defaultEnabled"],
+        true
+    );
+
+    // Explicit "none" disables compaction. Clearing that last option removes it.
+    let disabled = CardFormEdits {
+        greeting: Some("first"),
+        max_tokens: Some(None),
+        strategy: Some(Some(AiriCompactionStrategy::None)),
+        ..Default::default()
+    }
+    .apply(r#"{"spec":"vendor","name":"Flat","first_mes":"old"}"#)
+    .unwrap();
+    let saved: Value = serde_json::from_str(&disabled).unwrap();
+    assert_eq!(saved["spec"], "vendor");
+    assert_eq!(saved["first_mes"], "first");
+    assert!(saved.get("greetings").is_none());
+    assert_eq!(
+        saved["extensions"]["airi"]["generation"],
+        json!({"compaction":{"strategy":"none"}})
+    );
+    let cleared = CardFormEdits {
+        strategy: Some(None),
+        ..Default::default()
+    }
+    .apply(&disabled)
+    .unwrap();
+    let saved: Value = serde_json::from_str(&cleared).unwrap();
+    assert!(saved
+        .pointer("/extensions/airi/generation/compaction")
+        .is_none());
+}
+
+#[test]
+fn card_form_rejects_malformed_and_ambiguous_edited_paths() {
+    for source in [
+        r#"{"name":"A","greetings":null,"first_mes":"inactive"}"#,
+        r#"{"name":"A","greetings":"broken"}"#,
+        r#"{"name":"A","greetings":[false,"keep"]}"#,
+        r#"{"name":"A","greetings":[],"greet\u0069ngs":["other"]}"#,
+        r#"{"name":"A","first_mes":"one","first_\u006des":"two"}"#,
+        r#"{"name":"A","systemPrompt":"one","system\u0050rompt":"two"}"#,
+        r#"{"name":"A","system_prompt":"one","system_\u0070rompt":"two"}"#,
+        r#"{"name":"A","systemPrompt":"active","system\u0050rompt":4,"system_prompt":"shadow"}"#,
+        r#"{"name":"A","extensions":{"airi":{"generation":{"known":false}}}}"#,
+        r#"{"name":"A","extensions":{"airi":{"generation":{"compaction":"broken"}}}}"#,
+        r#"{"name":"A","extensions":{"airi":{"generation":{"known":{"maxTokens":1,"max\u0054okens":2}}}}}"#,
+        r#"{"name":"A","extensions":{"airi":{"generation":{"compaction":{"strategy":"prune","strat\u0065gy":"winnow"}}}}}"#,
+    ] {
+        let result = CardFormEdits {
+            name: Some("New"),
+            system_prompt: Some("new prompt"),
+            greeting: Some("new greeting"),
+            max_tokens: Some(Some(512.into())),
+            strategy: Some(None),
+            ..Default::default()
+        }
+        .apply(source);
+        assert!(
+            matches!(
+                result,
+                Err(CardError::InvalidDocument
+                    | CardError::InvalidGreetings
+                    | CardError::InvalidGeneration)
+            ),
+            "expected a card edit rejection for {source}"
+        );
+    }
+
+    // A last null or empty alias cannot hide an earlier subtree from a clear.
+    for source in [
+        r#"{"name":"A","extensions":{"airi":{}},"extens\u0069ons":{}}"#,
+        r#"{"name":"A","extensions":{"airi":{"generation":{}},"air\u0069":null}}"#,
+        r#"{"name":"A","extensions":{"airi":{"generation":{"known":{"maxTokens":8}},"gener\u0061tion":null}}}"#,
+        r#"{"name":"A","extensions":{"airi":{"generation":{"known":{"maxTokens":8},"kno\u0077n":null}}}}"#,
+        r#"{"name":"A","extensions":{"airi":{"generation":{"compaction":{"strategy":"prune"},"compact\u0069on":null}}}}"#,
+    ] {
+        let result = CardFormEdits {
+            max_tokens: Some(None),
+            strategy: Some(None),
+            ..Default::default()
+        }
+        .apply(source);
+        assert!(
+            matches!(result, Err(CardError::InvalidDocument)),
+            "{source}"
+        );
+    }
+
+    // Changing only the prompt must not retarget a broken declared wrapper to
+    // the vendor root, or hide a duplicate name by first collapsing to Value.
+    for source in [
+        r#"{"spec":"chara_card_v3","name":"vendor"}"#,
+        r#"{"spec":"chara_card_v2","sp\u0065c":"vendor","name":"outer"}"#,
+        r#"{"spec":"chara_card_v3","name":"vendor","data":{"name":"Mira","description":5}}"#,
+        r#"{"spec":"chara_card_v3","name":"vendor","data":{"name":"a","na\u006de":"b"}}"#,
+        r#"{"spec":"chara_card_v2","data":{"name":"a"},"d\u0061ta":{"name":"b"}}"#,
+    ] {
+        let result = CardFormEdits {
+            system_prompt: Some("new prompt"),
+            ..Default::default()
+        }
+        .apply(source);
+        assert!(
+            matches!(result, Err(CardError::InvalidDocument)),
+            "{source}"
+        );
+    }
+}
 #[tokio::test]
 async fn replacement_retains_listing_name_and_rejects_missing_updates() {
     let dir = tempfile::tempdir().unwrap();

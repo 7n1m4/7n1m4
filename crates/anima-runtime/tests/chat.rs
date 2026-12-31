@@ -2484,6 +2484,7 @@ async fn current_turn_keeps_its_admitted_actor_across_stage_switch_and_session_r
 #[tokio::test]
 async fn session_character_pins_persona_acting_acl_and_grounding_at_acceptance() {
     use anima_core::settings::CardsSettings;
+    use anima_runtime::cards::CardFormEdits;
 
     let temporary = tempfile::tempdir().unwrap();
     let (provider, mut calls) = provider(HashMap::new());
@@ -2495,7 +2496,8 @@ async fn session_character_pins_persona_acting_acl_and_grounding_at_acceptance()
         .unwrap();
     let document = |name: &str, system: &str, temperature: f64, allowed: Vec<&str>| {
         serde_json::json!({
-            "name": name, "systemPrompt": system, "nickname": format!("{name}-nick"),
+            "name": name, "systemPrompt": system, "system_prompt": "UNTRUSTED-SHADOW",
+            "nickname": format!("{name}-nick"),
             "description": format!("{name}-description"), "personality": format!("{name}-personality"),
             "scenario": format!("{name}-scenario"), "first_mes": format!("{name}-first"),
             "alternate_greetings": [format!("{name}-alternate")],
@@ -2513,7 +2515,13 @@ async fn session_character_pins_persona_acting_acl_and_grounding_at_acceptance()
             }}
         }).to_string()
     };
-    let first_doc = document("ALPHA", "ALPHA-SYSTEM", 0.4, vec!["text_journal"]);
+    let initial = document("ALPHA", "UNTRUSTED-OLD", 0.4, vec!["text_journal"]);
+    let first_doc = CardFormEdits {
+        system_prompt: Some("ALPHA-SYSTEM"),
+        ..Default::default()
+    }
+    .apply(&initial)
+    .unwrap();
     let alpha = handle.create_card("Alpha", first_doc).await.unwrap();
     let beta = handle
         .create_card(
@@ -2634,6 +2642,34 @@ async fn session_character_pins_persona_acting_acl_and_grounding_at_acceptance()
         beta.id,
         "chat-local context must not mutate stage selection"
     );
+
+    // An explicitly blank active prompt must not reactivate the inactive alias.
+    let cleared = CardFormEdits {
+        system_prompt: Some(""),
+        ..Default::default()
+    }
+    .apply(&beta.document)
+    .unwrap();
+    let identity: serde_json::Value = serde_json::from_str(&cleared).unwrap();
+    assert_eq!(identity["systemPrompt"], "");
+    assert_eq!(identity["system_prompt"], "UNTRUSTED-SHADOW");
+    handle
+        .update_card_if_unchanged(beta, "Beta", cleared)
+        .await
+        .unwrap();
+    handle
+        .send(request(&beta_session.id, "after prompt clear"))
+        .await
+        .unwrap();
+    let cleared_call = call(&mut calls).await;
+    let system = cleared_call.request.system.as_deref().unwrap();
+    assert!(system.contains("BETA-description"));
+    assert!(!system.contains("BETA-SYSTEM") && !system.contains("UNTRUSTED-"));
+    finish(
+        cleared_call,
+        [ChatChunk::text("cleared answer"), ChatChunk::finish("stop")],
+    );
+    terminal(&handle, &beta_session.id).await;
 
     let zero = handle
         .create_card(

@@ -25,18 +25,17 @@ replace unrelated metadata or restore dream chips already consumed by chat.
 1. `card-new` opens a draft. `card-save` requires a trimmed listing name and an
    object document. Use the stored row ID for updates, never a JSON `id` or a
    name. Creation and a changed name also set the name on the identity object.
-2. Check `identity` / `identity_mut`: a decodable `WrappedCard` targets `data`;
-   an arbitrary vendor `data` property on a flat card is not a wrapper. The
-   original controls are the comparison baseline. Only **changed** fields
-   override the current raw JSON, including deliberate clears. A raw-only edit
-   returns the original draft text for an existing card. Changing a form field
-   or creating a card instead pretty-prints `serde_json::Value`; retaining a
-   vendor key does not prove its large integer stayed exact. Use the
-   [source-token comparison](../airi-card-schema/SKILL.md#check-what-the-writer-preserves)
-   for that path, not the separate outfit or import witnesses.
-3. Preserve the existing system-prompt spelling. Edit the first `greetings`
-   entry without replacing later greetings, or `first_mes` when no list exists.
-   A malformed list must be repaired, not replaced behind the user's back.
+2. Identify the wrapper from the original source. Without a spec, vendor
+   `data` stays flat. Repair a malformed declared payload or duplicate keys on
+   an edited path before applying form changes. A raw-only save of an existing
+   card retains the draft text. Compare controls with their opened values and
+   use `CardFormEdits::apply` on the current raw draft for changed fields only
+   (also the name on create). Verify with the
+   [source-token comparison](../airi-card-schema/SKILL.md#check-what-the-writer-preserves).
+3. Use a string `systemPrompt` even when empty; otherwise use `system_prompt`.
+   Preserve the inactive key. Only absent `greetings` uses `first_mes`. An
+   empty list opens blank and accepts a first entry. Repair a malformed list
+   or first slot before editing it. Replacing the first greeting keeps the tail.
 4. `GENERATION_NUMBERS` maps the numeric controls to
    `extensions.airi.generation.known.{maxTokens,temperature,topP,contextWidth}`.
    Reject invalid numbers. Validate `compaction.strategy` with the core

@@ -567,13 +567,10 @@ fn card_persona(card: &CharacterCard) -> Option<PersonaPrompt> {
     let instruction = |tool: &str, text: Option<&str>| {
         allows(tool).then(|| text.and_then(optional_text)).flatten()
     };
+    let (_, system_prompt) =
+        crate::cards::resolve_system_prompt(data.extra.get("systemPrompt"), &data.system_prompt);
     Some(PersonaPrompt {
-        system_prompt: data
-            .extra
-            .get("systemPrompt")
-            .and_then(|value| value.as_str())
-            .or(Some(data.system_prompt.as_str()))
-            .and_then(optional_text),
+        system_prompt: optional_text(system_prompt),
         nickname: data.nickname.as_deref().and_then(optional_text),
         description: optional_text(&data.description),
         personality: optional_text(&data.personality),

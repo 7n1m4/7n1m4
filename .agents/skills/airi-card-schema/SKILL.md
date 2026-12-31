@@ -38,19 +38,22 @@ durable file formats, not a reason to introduce a second internal protocol.
 ## Check what the writer preserves
 
 - A collision rename uses `member_span` and `rename_document` to replace just
-  the name token, including when keys are escaped. A targeted outfit, model
-  or background edit uses `Edit::write` and `visit_members`: inspect a decoded
-  `Value`, copy unedited source spans, encode only new values. Duplicate keys
-  on a patched path are ambiguous. Separators can change; do not promise a
-  byte-identical document after such edits. Replacing a model descriptor is
-  different from editing one of its fields. Emotion and Dream State use a
-  separate source-preserving `merge` in `cards/preferences.rs`.
-- A raw-only Library save can retain the input text. A changed form field
-  takes a different path in [CardEditor](../airi-card-editor-wizard/SKILL.md).
-  To detect silent rounding, seed raw JSON with `18446744073709551617` inside
-  an unrelated extension or an edited outfit. Compare the exact number token
-  at that key after save and reopen/export, not two `Value` projections that
-  can round the same way. Check the intended field also changed.
+  the name token, including when keys are escaped. For typed Library edits,
+  identify the wrapper from the source before projecting it: a malformed
+  `chara_card_v2` or `chara_card_v3` payload must not redirect edits to a
+  vendor name at the root. Without a spec, vendor `data` stays on a flat card.
+- Typed [Library forms](../airi-card-editor-wizard/SKILL.md), outfits, models
+  and backgrounds use `Edit::write` and `visit_members` to copy untouched
+  source spans and encode new values. Reject duplicate keys on edited paths,
+  including differently escaped spellings of the same key. Separators can
+  change; typed edits do not promise a byte-identical document. Replacing a
+  model descriptor differs from editing a leaf. Emotion and Dream State use
+  a separate source-preserving `merge` in `cards/preferences.rs`.
+- A raw-only save of an existing Library card retains its draft text. For a
+  typed edit, seed raw JSON with `18446744073709551617` inside an unrelated
+  extension or an edited outfit. Compare the exact number token at that key
+  after save and reopen/export, not two `Value` projections that can round
+  the same way. Check the intended field also changed.
 - For open editors, `update_card_if_unchanged` and `set_card_outfit_if_unchanged`
   pass the saved baseline to `current_card`. Compare ID, creation time, name
   and full document, not just `updated_at`. `commit_card` checks the same row

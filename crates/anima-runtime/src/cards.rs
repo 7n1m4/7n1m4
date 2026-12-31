@@ -9,8 +9,8 @@ use std::collections::HashSet;
 use std::fmt::Write;
 
 use anima_core::cards::{
-    extract_card_document_from_png, parse_card_json, AiriOutfit, CharacterCard, WrappedCard,
-    CARD_IMPORT_MAX_BYTES,
+    extract_card_document_from_png, parse_card_json, AiriCompactionStrategy, AiriOutfit, CardSpec,
+    CharacterCard, WrappedCard, CARD_IMPORT_MAX_BYTES,
 };
 use anima_store::{CardMetadata, CardMetadataRepo, CardRepo, Database, StoredCard};
 use serde::Deserialize;
@@ -41,6 +41,12 @@ pub enum CardError {
     /// An object did not conform to the authoritative character-card schema.
     #[error("The document is not a valid character card.")]
     InvalidDocument,
+    /// Editing the first greeting would overwrite a malformed list or item.
+    #[error("Repair the greetings list in the JSON document before saving.")]
+    InvalidGreetings,
+    /// A generation control targets a non-object settings block.
+    #[error("Repair the generation settings in the JSON document before saving.")]
+    InvalidGeneration,
     /// The selected source or the final JSON document exceeds the import budget.
     #[error(
         "The character document exceeds the {} byte import limit.",
@@ -738,6 +744,200 @@ pub(super) fn clear_card_background(source: &str, id: &str) -> Result<Option<Str
     Edit::Object(changes).apply(source).map(Some)
 }
 
+// An explicitly empty native prompt suppresses the CC prompt. A non-string
+// vendor value is not a prompt and must not be overwritten by the editor.
+pub(crate) fn resolve_system_prompt<'a>(
+    camel: Option<&'a Value>,
+    snake: &'a str,
+) -> (&'static str, &'a str) {
+    match camel.and_then(Value::as_str) {
+        Some(text) => ("systemPrompt", text),
+        None => ("system_prompt", snake),
+    }
+}
+
+fn form_prompt(identity: &Value) -> (&'static str, &str) {
+    resolve_system_prompt(
+        identity.get("systemPrompt"),
+        identity["system_prompt"].as_str().unwrap_or_default(),
+    )
+}
+
+/// The prompt Chat would use from a flat identity or a wrapper's `data`.
+pub fn card_form_system_prompt(identity: &Value) -> &str {
+    form_prompt(identity).1
+}
+
+/// Changed Library controls, applied to the current raw draft, not the saved
+/// baseline. An absent control is untouched. For generation options `Some(None)`
+/// removes the option, distinct from selecting the compaction strategy `none`.
+#[derive(Default, PartialEq, Eq)]
+pub struct CardFormEdits<'a> {
+    /// New or changed name on the document identity.
+    pub name: Option<&'a str>,
+    /// Character description, including an explicit clear.
+    pub description: Option<&'a str>,
+    /// Personality summary.
+    pub personality: Option<&'a str>,
+    /// Scenario or setting.
+    pub scenario: Option<&'a str>,
+    /// Effective native or CC system prompt.
+    pub system_prompt: Option<&'a str>,
+    /// First native greeting, or CC first message if there is no native list.
+    pub greeting: Option<&'a str>,
+    /// Output token budget.
+    pub max_tokens: Option<Option<serde_json::Number>>,
+    /// Sampling temperature.
+    pub temperature: Option<Option<serde_json::Number>>,
+    /// Nucleus sampling threshold.
+    pub top_p: Option<Option<serde_json::Number>>,
+    /// Document context width.
+    pub context_width: Option<Option<serde_json::Number>>,
+    /// Context compaction policy.
+    pub strategy: Option<Option<AiriCompactionStrategy>>,
+}
+
+impl CardFormEdits<'_> {
+    /// Compose the candidate without rewriting untouched source tokens. Raw-only
+    /// edits keep the exact text; creation and revision-checked saves still
+    /// validate the resulting complete card before committing it.
+    pub fn apply(self, source: &str) -> Result<String, CardError> {
+        let document: Value = serde_json::from_str(source).map_err(|_| CardError::InvalidJson)?;
+        if !document.is_object() {
+            return Err(CardError::ObjectRequired);
+        }
+        if self == Self::default() {
+            return Ok(source.to_owned());
+        }
+
+        // A vendor `data` member alone does not declare a wrapper. Conversely,
+        // a malformed CC envelope must never redirect an edit to a vendor root
+        // name. Inspect the source: Value has already collapsed duplicate keys.
+        let wrapped = if document.get("spec").is_some() {
+            if serde_json::from_str::<WrappedCard>(source).is_ok() {
+                true
+            } else if CardSpec::deserialize(&document["spec"]).is_ok()
+                || member_span(source, "spec").is_none()
+            {
+                return Err(CardError::InvalidDocument);
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        let data = if wrapped {
+            &document["data"]
+        } else {
+            &document
+        };
+        let mut fields = Vec::new();
+        let name = self.name.map(str::trim);
+        if name == Some("") {
+            return Err(CardError::MissingName);
+        }
+        for (key, value) in [
+            ("name", name),
+            ("description", self.description),
+            ("personality", self.personality),
+            ("scenario", self.scenario),
+        ] {
+            if let Some(text) = value {
+                fields.push((key, Edit::Set(Value::from(text))));
+            }
+        }
+        if let Some(prompt) = self.system_prompt {
+            let (key, _) = form_prompt(data);
+            // If the last camel value isn't a string, an earlier duplicate
+            // could still have selected the other alias before key collapse.
+            if key == "system_prompt" && data.get("systemPrompt").is_some() {
+                let identity = if wrapped {
+                    &source[member_span(source, "data").ok_or(CardError::InvalidDocument)?]
+                } else {
+                    source
+                };
+                member_span(identity, "systemPrompt").ok_or(CardError::InvalidDocument)?;
+            }
+            fields.push((key, Edit::Set(Value::from(prompt))));
+        }
+        if let Some(greeting) = self.greeting {
+            let value = Value::from(greeting);
+            fields.push(if data.get("greetings").is_some() {
+                ("greetings", Edit::FirstGreeting(value))
+            } else {
+                ("first_mes", Edit::Set(value))
+            });
+        }
+        let mut known = Vec::new();
+        for (key, change) in [
+            ("maxTokens", self.max_tokens),
+            ("temperature", self.temperature),
+            ("topP", self.top_p),
+            ("contextWidth", self.context_width),
+        ] {
+            if let Some(value) = change {
+                known.push((
+                    key,
+                    value.map_or(Edit::Delete, |n| Edit::Set(Value::Number(n))),
+                ));
+            }
+        }
+        if !known.is_empty() || self.strategy.is_some() {
+            let generation = generation_edits(data, known, self.strategy)?;
+            fields.push((
+                "extensions",
+                Edit::field("airi", Edit::field("generation", generation)),
+            ));
+        }
+        let edits = Edit::Object(fields);
+        if wrapped {
+            Edit::field("data", edits).apply(source)
+        } else {
+            edits.apply(source)
+        }
+    }
+}
+
+fn generation_edits(
+    data: &Value,
+    known: Fields,
+    strategy: Option<Option<AiriCompactionStrategy>>,
+) -> Result<Edit, CardError> {
+    fn object(value: &Value) -> Result<&Value, CardError> {
+        if value.is_null() || value.is_object() {
+            Ok(value)
+        } else {
+            Err(CardError::InvalidGeneration)
+        }
+    }
+    let extensions = object(&data["extensions"])?;
+    let airi = object(&extensions["airi"])?;
+    let generation = object(&airi["generation"])?;
+    let mut fields = Vec::new();
+    if !known.is_empty() {
+        object(&generation["known"])?;
+        fields.push(("known", Edit::Object(known)));
+    }
+    if let Some(strategy) = strategy {
+        let compaction = object(&generation["compaction"])?;
+        let edit = match strategy {
+            Some(value) => {
+                let value =
+                    serde_json::to_value(value).map_err(|_| CardError::InvalidGeneration)?;
+                Edit::field("strategy", Edit::Set(value))
+            }
+            // Prune only if this removal emptied the object. A raw draft may
+            // already have removed strategy but deliberately kept an empty block.
+            None if compaction.get("strategy").is_some() => {
+                Edit::Prune(vec![("strategy", Edit::Delete)])
+            }
+            None => Edit::field("strategy", Edit::Delete),
+        };
+        fields.push(("compaction", edit));
+    }
+    Ok(Edit::Object(fields))
+}
+
 /// Select one exact outfit ID in a saved document or an unsaved editor draft.
 /// Only the canonical list's `defaultEnabled` flags change. Invalid lists,
 /// duplicate or blank IDs and missing selections fail without writing anything.
@@ -891,12 +1091,25 @@ enum Edit {
     Set(Value),
     Delete,
     Object(Fields),
+    // Remove fields, omitting the object only if no siblings survive.
+    Prune(Fields),
+    FirstGreeting(Value),
     Outfits(usize),
 }
 
 impl Edit {
     fn field(key: &'static str, edit: Self) -> Self {
         Self::Object(vec![(key, edit)])
+    }
+
+    // A control cleared after a raw edit must not recreate a missing branch.
+    // Still traverse present objects so duplicate edited paths are rejected.
+    fn creates_value(&self) -> bool {
+        match self {
+            Self::Delete | Self::Prune(_) => false,
+            Self::Object(fields) => fields.iter().any(|(_, edit)| edit.creates_value()),
+            Self::Set(_) | Self::FirstGreeting(_) | Self::Outfits(_) => true,
+        }
     }
 
     fn apply(self, source: &str) -> Result<String, CardError> {
@@ -909,7 +1122,31 @@ impl Edit {
         match self {
             Self::Set(value) => write!(out, "{value}").map_err(|_| CardError::InvalidDocument)?,
             Self::Delete => unreachable!("deletions are handled by the enclosing object"),
-            Self::Object(fields) => {
+            Self::FirstGreeting(value) => {
+                let rest = source
+                    .strip_prefix('[')
+                    .ok_or(CardError::InvalidGreetings)?
+                    .trim_start();
+                let tail = if rest.starts_with(']') {
+                    rest
+                } else {
+                    if !rest.starts_with('"') {
+                        return Err(CardError::InvalidGreetings);
+                    }
+                    let mut head = serde_json::Deserializer::from_str(rest)
+                        .into_iter::<serde::de::IgnoredAny>();
+                    head.next()
+                        .and_then(Result::ok)
+                        .ok_or(CardError::InvalidGreetings)?;
+                    &rest[head.byte_offset()..]
+                };
+                write!(out, "[{value}{tail}").map_err(|_| CardError::InvalidGreetings)?;
+            }
+            Self::Object(fields) | Self::Prune(fields) => {
+                if source == "null" && !self.creates_value() {
+                    out.push_str("null");
+                    return Ok(());
+                }
                 let source = if source == "null" { "{}" } else { source };
                 let mut seen = vec![false; fields.len()];
                 out.push('{');
@@ -925,19 +1162,27 @@ impl Edit {
                             return Ok(());
                         }
                     }
+                    let before = out.len();
                     if out.len() != start {
                         out.push(',');
                     }
                     if let Some(index) = change {
                         out.push_str(&source[key_start..span.start]);
-                        fields[index].1.write(&source[span], out)?;
+                        let value_start = out.len();
+                        let edit = &fields[index].1;
+                        edit.write(&source[span], out)?;
+                        // Always visit the child before pruning: duplicate
+                        // escaped keys must fail even on the final removal.
+                        if matches!(edit, Self::Prune(_)) && &out[value_start..] == "{}" {
+                            out.truncate(before);
+                        }
                     } else {
                         out.push_str(&source[key_start..span.end]);
                     }
                     Ok(())
                 })?;
                 for ((key, edit), present) in fields.iter().zip(seen) {
-                    if present || matches!(edit, Self::Delete) {
+                    if present || !edit.creates_value() {
                         continue;
                     }
                     if out.len() != start {

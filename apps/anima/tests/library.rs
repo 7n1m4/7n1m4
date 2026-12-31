@@ -126,28 +126,98 @@ fn create_card(rt: &mut Runtime<State>, name: &str) -> String {
         .id
 }
 
+fn save_card(rt: &mut Runtime<State>) {
+    rt.activate("card-save");
+    wait_for(rt, |rt| {
+        let tree = rt.accessibility_json();
+        node(&tree, "library-status").is_some()
+            && node(&tree, "library-working").is_none()
+            && node(&tree, "library-loading").is_none()
+    });
+}
+
+fn reopen_card(rt: &mut Runtime<State>, id: &str) {
+    let row = format!("card-{id}");
+    rt.activate("card-close");
+    wait_for(rt, |rt| {
+        has(rt, &row) && !has(rt, "library-working") && !has(rt, "library-loading")
+    });
+    rt.activate(&row);
+    wait_for(rt, |rt| {
+        has(rt, "card-detail") && !has(rt, "library-working")
+    });
+}
+
+fn card_text<'a>(tree: &'a Value, key: &str) -> &'a str {
+    node(tree, key)
+        .and_then(|field| field.get("value"))
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| panic!("missing text for {key}"))
+}
+
+fn capture_card_prompt(rt: &mut Runtime<State>, name: &str) {
+    rt.update(|_, tx| {
+        tx.instant();
+        tx.scroll_into_view("card-system");
+    });
+    rt.frame(DT);
+    rt.settle_all();
+    rt.frame(0.);
+    let elements = rt.elements();
+    let prompt = elements
+        .iter()
+        .find(|el| el.key.as_deref() == Some("card-system") && !el.exiting)
+        .unwrap();
+    assert!(!prompt.text_cut && prompt.rect[2] > 0. && prompt.rect[3] > 0.);
+    for (visible, raw) in prompt.visible.into_iter().zip(prompt.rect) {
+        assert!((visible - raw).abs() < 0.5, "clipped prompt: {name}");
+    }
+    capture::save(rt, "ANIMA_CM_CAPTURE_DIR", "card-system", name);
+}
+
+fn assert_vendor_token(document: &str) {
+    static TOKEN: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r#""vendorId"\s*:\s*18446744073709551617\s*[,}]"#).unwrap()
+    });
+    assert!(TOKEN.is_match(document), "missing or rounded vendorId");
+}
+
 #[test]
 fn create_edit_and_refresh_preserve_unknown_document_and_later_greetings() {
     let mut rt = start("cards");
     rt.activate("card-new");
-    replace(&mut rt, "card-name", "Aria");
-    let original = json!({"spec":"chara_card_v2", "data":{"name":"Aria", "description":"before", "greetings":["first", "second", "third"], "extensions":{"vendor":{"nested":{"keep":["exact",3]}}}}, "unknownTopLevelKey":{"keep":true}});
-    replace(&mut rt, "card-document", &original.to_string());
-    rt.activate("card-save");
-    wait_for(&mut rt, |rt| {
-        has(rt, "card-detail") && !has(rt, "library-working")
-    });
+    replace(&mut rt, "card-name", " Aria ");
+    let source = r#"{
+        "spec":"chara_card_v2", "data":{
+            "name":"Original", "description":"before", "greetings":["first", "second", "third"],
+            "systemPrompt":"Speak softly.", "system_prompt":"Inactive instruction",
+            "extensions":{"vendor":{"vendorId":18446744073709551617,"nested":{"keep":["exact",3]}}}
+        }, "unknownTopLevelKey":{"keep":true}
+    }"#;
+    replace(&mut rt, "card-document", source);
+    save_card(&mut rt);
     let executor = tokio::runtime::Runtime::new().unwrap();
-    let created_id = executor.block_on(handle(&rt).cards()).unwrap()[0]
-        .id
-        .clone();
+    let runtime = handle(&rt);
+    let created = executor.block_on(runtime.cards()).unwrap().remove(0);
+    assert_eq!(created.name, "Aria");
+    assert_vendor_token(&created.document);
+    let original: serde_json::Value = serde_json::from_str(&created.document).unwrap();
+    assert_eq!(original["data"]["name"], "Aria");
+    assert_eq!(
+        original["data"]["extensions"]["vendor"]["nested"]["keep"],
+        json!(["exact", 3])
+    );
+    assert_eq!(original["unknownTopLevelKey"], json!({"keep":true}));
+    let created_id = created.id;
+    assert_eq!(
+        card_text(&rt.accessibility_json(), "card-system"),
+        "Speak softly."
+    );
     replace(&mut rt, "card-greeting", "new first");
     replace(&mut rt, "card-description", "after");
+    replace(&mut rt, "card-system", "Tell a quiet story.");
     replace(&mut rt, "card-name", "Iris");
-    rt.activate("card-save");
-    wait_for(&mut rt, |rt| {
-        has(rt, "library-status") && !has(rt, "library-working")
-    });
+    save_card(&mut rt);
     executor
         .block_on(handle(&rt).create_card(
             "Newer character",
@@ -169,7 +239,11 @@ fn create_edit_and_refresh_preserve_unknown_document_and_later_greetings() {
     assert_eq!(cards.len(), 2);
     let edited = cards.iter().find(|card| card.id == created_id).unwrap();
     assert_eq!(edited.name, "Iris");
+    assert_vendor_token(&edited.document);
     let saved: serde_json::Value = serde_json::from_str(&edited.document).unwrap();
+    assert_eq!(saved["data"]["name"], "Iris");
+    assert_eq!(saved["data"]["systemPrompt"], "Tell a quiet story.");
+    assert_eq!(saved["data"]["system_prompt"], "Inactive instruction");
     assert_eq!(
         saved["data"]["greetings"],
         json!(["new first", "second", "third"])
@@ -185,6 +259,99 @@ fn create_edit_and_refresh_preserve_unknown_document_and_later_greetings() {
             .and_then(Value::as_str),
         Some("Iris")
     );
+    reopen_card(&mut rt, &created_id);
+    assert_eq!(
+        card_text(&rt.accessibility_json(), "card-system"),
+        "Tell a quiet story."
+    );
+    capture_card_prompt(&mut rt, "cm1-desktop");
+    replace(&mut rt, "card-system", "");
+    save_card(&mut rt);
+    reopen_card(&mut rt, &created_id);
+    assert_eq!(card_text(&rt.accessibility_json(), "card-system"), "");
+    let cleared = executor
+        .block_on(runtime.card(&created_id))
+        .unwrap()
+        .unwrap();
+    assert_vendor_token(&cleared.document);
+    let cleared: serde_json::Value = serde_json::from_str(&cleared.document).unwrap();
+    assert_eq!(cleared["data"]["systemPrompt"], "");
+    assert_eq!(cleared["data"]["system_prompt"], "Inactive instruction");
+}
+
+#[test]
+fn empty_greetings_hide_first_message_and_rejected_edits_keep_the_draft() {
+    let size = (390., 844.);
+    let mut rt =
+        anima_app::test_app("cards", size).headless_runtime_with_on_ready(size, Env::new(true, 1.));
+    wait_for(&mut rt, |rt| {
+        has(rt, "card-new") && !has(rt, "library-loading")
+    });
+    let executor = tokio::runtime::Runtime::new().unwrap();
+    let runtime = handle(&rt);
+    rt.activate("card-new");
+    replace(&mut rt, "card-name", "June");
+    let source = r#"{
+        "name":"June", "first_mes":"Hidden greeting", "greetings":[],
+        "system_prompt":"Describe the sea."
+    }"#;
+    replace(&mut rt, "card-document", source);
+    save_card(&mut rt);
+    let saved = executor.block_on(runtime.cards()).unwrap().remove(0);
+    reopen_card(&mut rt, &saved.id);
+    let tree = rt.accessibility_json();
+    assert_eq!(card_text(&tree, "card-greeting"), "");
+    assert_eq!(card_text(&tree, "card-system"), "Describe the sea.");
+    capture_card_prompt(&mut rt, "cm1-narrow");
+
+    // The raw draft adds a higher-priority prompt after the controls were opened.
+    let draft = r#"{
+        "name":"June", "first_mes":"Hidden greeting", "greetings":[42],
+        "system_prompt":"Raw fallback", "systemPrompt":"Raw instruction",
+        "vendorId":18446744073709551617
+    }"#;
+    replace(&mut rt, "card-document", draft);
+    replace(&mut rt, "card-system", "Describe the lighthouse.");
+    replace(&mut rt, "card-greeting", "Welcome ashore!");
+    rt.activate("card-save");
+    let tree = rt.accessibility_json();
+    assert!(node(&tree, "library-error").is_some());
+    assert!(node(&tree, "library-status").is_none());
+    assert_eq!(card_text(&tree, "card-document"), draft);
+    assert_eq!(card_text(&tree, "card-greeting"), "Welcome ashore!");
+    assert_eq!(card_text(&tree, "card-system"), "Describe the lighthouse.");
+    assert_eq!(
+        executor.block_on(runtime.card(&saved.id)).unwrap().unwrap(),
+        saved
+    );
+    capture_card_prompt(&mut rt, "cm1-failed-draft");
+
+    // Repair only the raw list. Both typed edits must still apply, including slot zero.
+    replace(&mut rt, "card-document", &draft.replace("[42]", "[]"));
+    save_card(&mut rt);
+    let written = executor.block_on(runtime.card(&saved.id)).unwrap().unwrap();
+    assert_vendor_token(&written.document);
+    let edited: serde_json::Value = serde_json::from_str(&written.document).unwrap();
+    assert_eq!(edited["first_mes"], "Hidden greeting");
+    assert_eq!(edited["greetings"], json!(["Welcome ashore!"]));
+    assert_eq!(edited["system_prompt"], "Raw fallback");
+    assert_eq!(edited["systemPrompt"], "Describe the lighthouse.");
+    reopen_card(&mut rt, &saved.id);
+    let tree = rt.accessibility_json();
+    assert_eq!(card_text(&tree, "card-system"), "Describe the lighthouse.");
+    assert_eq!(card_text(&tree, "card-greeting"), "Welcome ashore!");
+
+    let raw_only = r#"{  "name" : "June",    "vendorId":18446744073709551617,
+        "system_prompt" : "Speak freely.", "first_mes" : "Hello!"  }"#;
+    replace(&mut rt, "card-document", raw_only);
+    save_card(&mut rt);
+    let raw = executor.block_on(runtime.card(&saved.id)).unwrap().unwrap();
+    assert_eq!(raw.document, raw_only);
+    reopen_card(&mut rt, &saved.id);
+    let tree = rt.accessibility_json();
+    assert_eq!(card_text(&tree, "card-document"), raw_only);
+    assert_eq!(card_text(&tree, "card-system"), "Speak freely.");
+    assert_eq!(card_text(&tree, "card-greeting"), "Hello!");
 }
 
 #[test]
@@ -192,19 +359,20 @@ fn generation_edits_preserve_raw_changes_and_reject_invalid_drafts_before_saving
     let mut rt = start("cards");
     let executor = tokio::runtime::Runtime::new().unwrap();
     let runtime = handle(&rt);
-    let mut document = json!({
+    let source = r#"{
         "spec": "chara_card_v3", "data": {"name": "Aria", "extensions": {"airi": {
             "generation": {
                 "enabled": true, "provider": "saved",
                 "known": {"maxTokens": 256, "temperature": 0.3, "topP": 0.9,
-                    "contextWidth": 4096, "allowedTools": [], "vendor": "retain"},
+                    "contextWidth": 4096, "allowedTools": [], "vendor": "retain",
+                    "vendorId": 18446744073709551617},
                 "compaction": {"strategy": "winnow", "minKeepTurns": 2}
             }
         }}}
-    });
+    }"#;
     rt.activate("card-new");
     replace(&mut rt, "card-name", "Aria");
-    replace(&mut rt, "card-document", &document.to_string());
+    replace(&mut rt, "card-document", source);
     rt.activate("card-save");
     wait_for(&mut rt, |rt| {
         has(rt, "card-detail") && !has(rt, "library-working")
@@ -223,14 +391,15 @@ fn generation_edits_preserve_raw_changes_and_reject_invalid_drafts_before_saving
             "{key}"
         );
     }
-    document["data"]["extensions"]["airi"]["generation"]["known"]["topP"] = json!(0.7);
-    replace(&mut rt, "card-document", &document.to_string());
+    let draft = source.replace("\"topP\": 0.9", "\"topP\": 0.7");
+    replace(&mut rt, "card-document", &draft);
     replace(&mut rt, "card-max-tokens", "512");
     replace(&mut rt, "card-temperature", "NaN");
     replace(&mut rt, "card-context-width", "");
     rt.activate("card-save");
     assert!(has(&rt, "library-error"));
     assert!(!has(&rt, "library-status"));
+    assert_eq!(card_text(&rt.accessibility_json(), "card-document"), draft);
     assert_eq!(
         executor.block_on(runtime.card(&saved.id)).unwrap().unwrap(),
         saved
@@ -248,8 +417,10 @@ fn generation_edits_preserve_raw_changes_and_reject_invalid_drafts_before_saving
     wait_for(&mut rt, |rt| {
         has(rt, "library-status") && !has(rt, "library-working")
     });
+    let mut document: serde_json::Value = serde_json::from_str(source).unwrap();
     let generation = &mut document["data"]["extensions"]["airi"]["generation"];
     generation["known"]["maxTokens"] = json!(512);
+    generation["known"]["topP"] = json!(0.7);
     generation["known"]["temperature"] = json!(0.5);
     generation["known"]
         .as_object_mut()
@@ -257,6 +428,7 @@ fn generation_edits_preserve_raw_changes_and_reject_invalid_drafts_before_saving
         .remove("contextWidth");
     generation["compaction"]["strategy"] = json!("prune");
     let edited = executor.block_on(runtime.card(&saved.id)).unwrap().unwrap();
+    assert_vendor_token(&edited.document);
     assert_eq!(
         serde_json::from_str::<serde_json::Value>(&edited.document).unwrap(),
         document
@@ -267,6 +439,7 @@ fn generation_edits_preserve_raw_changes_and_reject_invalid_drafts_before_saving
         has(rt, "library-status") && !has(rt, "library-working")
     });
     let edited = executor.block_on(runtime.card(&saved.id)).unwrap().unwrap();
+    assert_vendor_token(&edited.document);
     let edited: serde_json::Value = serde_json::from_str(&edited.document).unwrap();
     assert_eq!(
         edited.pointer("/data/extensions/airi/generation/compaction"),
@@ -2128,11 +2301,7 @@ fn choosing_an_outfit_keeps_other_json_edits_local_and_rejects_unreadable_entrie
         has(rt, "library-status") && !has(rt, "library-working")
     });
     let saved = executor.block_on(runtime.card(&card.id)).unwrap().unwrap();
-    assert!(
-        regex::Regex::new(r#""vendorId"\s*:\s*18446744073709551617\s*[,}]"#)
-            .unwrap()
-            .is_match(&saved.document)
-    );
+    assert_vendor_token(&saved.document);
     let persisted: serde_json::Value = serde_json::from_str(&saved.document).unwrap();
     assert_eq!(persisted["privateEdit"], "still drafting");
     assert_eq!(

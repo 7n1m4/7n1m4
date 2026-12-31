@@ -611,36 +611,26 @@ class ChatComposerController extends ChangeNotifier {
     _notify();
   }
 
-  /// Walk back through previously sent texts. Returns true only when the draft
-  /// actually changed, so the view can consume the arrow key.
-  bool recallPrevious() {
-    if (_sentTexts.isEmpty) return false;
-    final next = _recallIndex + 1;
-    if (next >= _sentTexts.length) return false;
-    _recallIndex = next;
-    _showRecalled(_sentTexts[_sentTexts.length - 1 - next]);
-    return true;
-  }
+  /// Walk back through sent texts. Consume the arrow key only on a recall step.
+  bool recallPrevious() => _recallAt(_recallIndex + 1);
 
   /// Walk forward, past the newest entry back to an empty draft. Returns true
   /// only when a recall step (including the final clear) happened.
-  bool recallNext() {
-    if (_recallIndex < 0) return false;
-    final next = _recallIndex - 1;
-    if (next < 0) {
-      _recallIndex = -1;
+  bool recallNext() => _recallAt(_recallIndex - 1);
+
+  bool _recallAt(int next) {
+    // Count back from the newest send (0), with -1 outside history.
+    if (next < -1 || next >= _sentTexts.length) return false;
+    _recallIndex = next;
+    if (next == -1) {
       _input.clear();
       _input.selection = const TextSelection.collapsed(offset: 0);
-      return true;
+    } else {
+      final text = _sentTexts[_sentTexts.length - 1 - next];
+      _input.text = text;
+      _input.selection = TextSelection.collapsed(offset: text.length);
     }
-    _recallIndex = next;
-    _showRecalled(_sentTexts[_sentTexts.length - 1 - next]);
     return true;
-  }
-
-  void _showRecalled(String text) {
-    _input.text = text;
-    _input.selection = TextSelection.collapsed(offset: text.length);
   }
 
   /// Appends a committed send, deduped against the newest entry. Returns

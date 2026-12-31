@@ -6,7 +6,8 @@ use std::collections::HashSet;
 use anima_core::cards::{AiriCompactionStrategy, CARD_IMPORT_MAX_BYTES, WrappedCard};
 use anima_core::settings::CardsSettings;
 use anima_runtime::cards::{
-    CardCursor, CardFlag, CardImport, CardImportOutcome, select_outfit_document,
+    CardCursor, CardFlag, CardFormEdits, CardImport, CardImportOutcome, card_form_system_prompt,
+    select_outfit_document,
 };
 use anima_runtime::profile::ProfileHealth;
 use anima_runtime::sessions::{ForkPoint, PageSize, SessionCursor};
@@ -15,6 +16,7 @@ use rune::{
     Cx, El, FileDialogOptions, FileHandle, ScrollSpec, TextEdit, Tx, col, row, text, text_input,
 };
 use serde::Deserialize;
+use serde::de::value::StrDeserializer;
 use serde_json::{Value, json};
 
 use crate::{Screen, State, data, theme};
@@ -332,8 +334,14 @@ impl DraftField {
         self.original = text;
     }
 
-    fn changed(&self) -> bool {
-        self.input.text != self.original
+    fn edit<T, E>(&self, parse: impl FnOnce(&str) -> Result<T, E>) -> Result<Option<Option<T>>, E> {
+        if self.input.text == self.original {
+            return Ok(None);
+        }
+        match self.input.text.trim() {
+            "" => Ok(Some(None)),
+            text => parse(text).map(|value| Some(Some(value))),
+        }
     }
 }
 
@@ -365,23 +373,21 @@ impl CardEditor {
         editor.name.replace_text(&card.name);
         editor.document.replace_text(&card.document);
         if let Ok(value) = serde_json::from_str::<Value>(&card.document) {
-            let data = identity(&value);
+            // Match Chat's source-level decoding before Value collapses duplicate keys.
+            let data = if serde_json::from_str::<WrappedCard>(&card.document).is_ok() {
+                &value["data"]
+            } else {
+                &value
+            };
             let fields = [
                 string(data, "description"),
                 string(data, "personality"),
                 string(data, "scenario"),
-                data.get("system_prompt")
-                    .or_else(|| data.get("systemPrompt"))
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_owned(),
-                data.get("greetings")
-                    .and_then(Value::as_array)
-                    .and_then(|list| list.first())
-                    .and_then(Value::as_str)
-                    .or_else(|| data.get("first_mes").and_then(Value::as_str))
-                    .unwrap_or_default()
-                    .to_owned(),
+                card_form_system_prompt(data).to_owned(),
+                match data.get("greetings") {
+                    Some(list) => list[0].as_str().unwrap_or_default().to_owned(),
+                    None => string(data, "first_mes"),
+                },
             ];
             editor.description.replace_text(&fields[0]);
             editor.personality.replace_text(&fields[1]);
@@ -409,11 +415,7 @@ impl CardEditor {
         if name.is_empty() {
             return Err("A name is required.".into());
         }
-        let mut value: Value = serde_json::from_str(&self.document.text)
-            .map_err(|_| "The document is not valid JSON.")?;
-        if !value.is_object() {
-            return Err("The document must be a JSON object.".into());
-        }
+        // Compare controls with the opened card, but patch the current raw draft.
         let fields = [
             &self.description.text,
             &self.personality.text,
@@ -421,106 +423,40 @@ impl CardEditor {
             &self.system.text,
             &self.greeting.text,
         ];
-        let name_changed = self.saved.as_ref().is_none_or(|saved| saved.name != name);
-        let changed = name_changed
-            || fields
-                .iter()
-                .zip(&self.original)
-                .any(|(value, old)| *value != old);
-        let numbers_changed = self.numbers.iter().any(DraftField::changed);
-        let strategy_changed = self.compaction.changed();
-        if !changed && !numbers_changed && !strategy_changed {
-            return Ok((name.to_owned(), self.document.text.clone()));
-        }
-        let data = identity_mut(&mut value);
-        if name_changed {
-            data["name"] = json!(name);
-        }
-        for (index, key) in ["description", "personality", "scenario", "system_prompt"]
-            .into_iter()
-            .enumerate()
-        {
-            if fields[index] != &self.original[index] {
-                let key = if key == "system_prompt"
-                    && data.get("systemPrompt").is_some()
-                    && data.get("system_prompt").is_none()
-                {
-                    "systemPrompt"
-                } else {
-                    key
-                };
-                data[key] = json!(fields[index]);
-            }
-        }
-        if fields[4] != &self.original[4] {
-            if let Some(greetings) = data.get_mut("greetings") {
-                let greetings = greetings
-                    .as_array_mut()
-                    .ok_or("Repair the greetings list in the JSON document before saving.")?;
-                if greetings.is_empty() {
-                    greetings.push(json!(fields[4]));
-                } else {
-                    greetings[0] = json!(fields[4]);
-                }
-            } else {
-                data["first_mes"] = json!(fields[4]);
-            }
-        }
-        if numbers_changed || strategy_changed {
-            // Patch only edited leaves. Re-serializing the typed generation block
-            // would discard unmodeled keys such as contextWidth and vendor data.
-            let generation = object_at(data, &["extensions", "airi", "generation"])?;
-            if numbers_changed {
-                let known = object_at(generation, &["known"])?.as_object_mut().unwrap();
-                for (field, key) in self.numbers.iter().zip(GENERATION_NUMBERS) {
-                    if !field.changed() {
-                        continue;
-                    }
-                    let text = field.input.text.trim();
-                    if text.is_empty() {
-                        known.remove(key);
-                    } else {
-                        let number = text
-                            .parse()
-                            .map_err(|_| format!("{key} must be a finite number."))?;
-                        known.insert(key.into(), Value::Number(number));
-                    }
-                }
-            }
-            if strategy_changed {
-                let strategy = self.compaction.input.text.trim();
-                let config = object_at(generation, &["compaction"])?;
-                if strategy.is_empty() {
-                    let config = config.as_object_mut().unwrap();
-                    config.remove("strategy");
-                    if config.is_empty() {
-                        generation.as_object_mut().unwrap().remove("compaction");
-                    }
-                } else {
-                    let value = Value::String(strategy.to_owned());
-                    AiriCompactionStrategy::deserialize(&value)
-                        .map_err(|_| "Choose none, prune, winnow or distill for compaction.")?;
-                    config["strategy"] = value;
-                }
-            }
-        }
-        serde_json::to_string_pretty(&value)
+        let changed = |index: usize| {
+            (fields[index] != &self.original[index]).then_some(fields[index].as_str())
+        };
+        let number = |index: usize| {
+            self.numbers[index].edit(|text| {
+                text.parse()
+                    .map_err(|_| format!("{} must be a finite number.", GENERATION_NUMBERS[index]))
+            })
+        };
+        let edits = CardFormEdits {
+            name: self
+                .saved
+                .as_ref()
+                .is_none_or(|saved| saved.name != name)
+                .then_some(name),
+            description: changed(0),
+            personality: changed(1),
+            scenario: changed(2),
+            system_prompt: changed(3),
+            greeting: changed(4),
+            max_tokens: number(0)?,
+            temperature: number(1)?,
+            top_p: number(2)?,
+            context_width: number(3)?,
+            strategy: self.compaction.edit(|text| {
+                AiriCompactionStrategy::deserialize(StrDeserializer::<serde_json::Error>::new(text))
+                    .map_err(|_| "Choose none, prune, winnow or distill for compaction.")
+            })?,
+        };
+        edits
+            .apply(&self.document.text)
             .map(|document| (name.to_owned(), document))
-            .map_err(|_| "The card could not be prepared for saving.".into())
+            .map_err(|error| error.to_string())
     }
-}
-
-fn object_at<'a>(mut value: &'a mut Value, path: &[&str]) -> Result<&'a mut Value, &'static str> {
-    for key in path {
-        value = &mut value[*key];
-        if value.is_null() {
-            *value = json!({});
-        }
-        if !value.is_object() {
-            return Err("Repair the generation settings in the JSON document before saving.");
-        }
-    }
-    Ok(value)
 }
 
 #[derive(Default)]
@@ -588,22 +524,6 @@ fn scope<'a>(row: &'a StoredSession, key: &str) -> &'a str {
         .get(key)
         .and_then(Value::as_str)
         .unwrap_or_default()
-}
-
-fn identity(value: &Value) -> &Value {
-    if WrappedCard::deserialize(value).is_ok() {
-        &value["data"]
-    } else {
-        value
-    }
-}
-
-fn identity_mut(value: &mut Value) -> &mut Value {
-    if WrappedCard::deserialize(&*value).is_ok() {
-        value.get_mut("data").unwrap()
-    } else {
-        value
-    }
 }
 
 fn string(value: &Value, key: &str) -> String {
