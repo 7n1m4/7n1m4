@@ -28,7 +28,7 @@ fn node<'a>(tree: &'a UiValue, key: &str) -> Option<&'a UiValue> {
 
 fn text_present(tree: &UiValue, needle: &str) -> bool {
     ["name", "value"].iter().any(|field| {
-        tree.get(*field)
+        tree.get(field)
             .and_then(UiValue::as_str)
             .is_some_and(|text| text.contains(needle))
     }) || tree
@@ -283,10 +283,12 @@ fn repeated_commits_return_the_same_card_and_leave_the_original_draft_untouched(
     let first = executor
         .block_on(handle.commit_starter("aria", ""))
         .unwrap();
+    let (_, document) = stored_card(&paths, &first);
     let second = executor
         .block_on(handle.commit_starter("aria", "Changed"))
         .unwrap();
     assert_eq!(first, second);
+    assert_eq!(stored_card(&paths, &first).1, document);
     assert_eq!(card_count(&paths), 1);
     let saved = executor
         .block_on(handle.settings::<OnboardingSettings>())
@@ -356,28 +358,35 @@ fn setup_screen_exposes_every_step_and_archetype_copy_on_the_real_form() {
     press(&mut rt, "setup-all-steps");
     wait_for(&mut rt, "setup-jump-experience");
     let tree = rt.accessibility_json();
-    for key in [
-        "setup-jump-welcome",
-        "setup-jump-triage",
-        "setup-jump-appearance",
-        "setup-jump-experience",
-        "setup-jump-profile",
-        "setup-jump-vessel",
-        "setup-jump-consciousness",
-        "setup-jump-persona",
-        "setup-jump-hearing",
-        "setup-jump-speech",
-        "setup-jump-thinking",
-        "setup-jump-emotions",
-        "setup-jump-vision",
-        "setup-jump-screen",
-        "setup-jump-proactivity",
-        "setup-jump-artistry",
-        "setup-jump-memory",
-        "setup-jump-tools",
-        "setup-jump-finale",
+    for (step, label) in [
+        ("welcome", "Welcome"),
+        ("triage", "This device"),
+        ("appearance", "Appearance"),
+        ("experience", "Experience"),
+        ("profile", "Your profile"),
+        ("vessel", "Physical vessel"),
+        ("consciousness", "Reasoning engine"),
+        ("persona", "Your companion"),
+        ("hearing", "Hearing"),
+        ("speech", "Speech"),
+        ("thinking", "Thinking"),
+        ("emotions", "Emotions"),
+        ("vision", "Vision"),
+        ("screen", "Screen"),
+        ("proactivity", "Proactivity"),
+        ("artistry", "Artistry"),
+        ("memory", "Memory"),
+        ("tools", "Tools"),
+        ("finale", "Ready for the stage"),
     ] {
-        assert!(node(&tree, key).is_some(), "missing {key}");
+        let key = format!("setup-jump-{step}");
+        assert_eq!(
+            node(&tree, &key)
+                .and_then(|item| item.get("name"))
+                .and_then(UiValue::as_str),
+            Some(label),
+            "wrong visible label for {key}"
+        );
     }
     press(&mut rt, "setup-jump-experience");
     wait_for(&mut rt, "setup-archetype-quiet");
@@ -390,40 +399,55 @@ fn setup_screen_exposes_every_step_and_archetype_copy_on_the_real_form() {
         &experience,
         "Choose a preset to reset the module switches and continue. To keep your own mix, adjust the switches below and choose Continue."
     ));
-    for (id, label, help) in [
+    for (id, label, tag, help) in [
         (
             "quiet",
             "Quiet Observer",
+            "Minimalist",
             "Text and memory, without a body or voice.",
         ),
         (
             "casual",
             "Casual Companion",
+            "Voice & vision",
             "Dictation, spoken replies and shared photos.",
         ),
         (
             "muse",
             "Creative Muse",
+            "Visual focus",
             "Photos, expressive reactions and spoken replies.",
         ),
         (
             "copilot",
             "Executive Copilot",
+            "Productivity",
             "Dictation, speech and tool preferences.",
         ),
         (
             "roommate",
             "Ambient Roommate",
+            "Proactive presence",
             "Spoken replies, check-in preferences and quiet hours.",
         ),
         (
             "swiss-army",
             "Swiss Army",
+            "Most steps",
             "All setup modules except screen awareness.",
         ),
     ] {
-        assert_guided_radio(&experience, &format!("setup-archetype-{id}"), label, help);
+        let key = format!("setup-archetype-{id}");
+        assert_guided_radio(&experience, &key, label, help);
+        assert!(
+            text_present(node(&experience, &format!("{key}-guide")).unwrap(), tag),
+            "wrong badge for {label}"
+        );
     }
+    assert!(text_present(
+        &experience,
+        "10 modules included · 19 guided steps available (of 19)"
+    ));
     press(&mut rt, "setup-archetype-quiet");
     wait_for(&mut rt, "setup-user-name");
     press(&mut rt, "setup-all-steps");
@@ -434,6 +458,10 @@ fn setup_screen_exposes_every_step_and_archetype_copy_on_the_real_form() {
     assert!(node(&pruned, "setup-jump-memory").is_some());
     press(&mut rt, "setup-jump-experience");
     wait_for(&mut rt, "setup-archetype-swiss-army");
+    assert!(text_present(
+        &rt.accessibility_json(),
+        "2 modules included · 10 guided steps available (of 19)"
+    ));
     press(&mut rt, "setup-archetype-swiss-army");
     wait_for(&mut rt, "setup-step-profile");
     press(&mut rt, "setup-all-steps");

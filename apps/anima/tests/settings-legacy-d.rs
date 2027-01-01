@@ -745,6 +745,43 @@ fn search_groups_card_and_provider_entries_with_flat_destination_categories() {
 }
 
 #[test]
+fn search_tool_selection_opens_corresponding_tool() {
+    use anima_runtime::integrations::{McpEdit, SecretUpdate};
+
+    let mut rt = settings();
+    let handle = rt.state.runtime_handle().unwrap();
+    executor()
+        .block_on(handle.save_mcp(McpEdit {
+            name: "files".into(),
+            enabled: true,
+            command: SecretUpdate::Set("private-program-canary".into()),
+            ..Default::default()
+        }))
+        .unwrap();
+    rt.click("settings-search");
+    type_text(&mut rt, "tool");
+    let hit = "settings-search-result-external-tools";
+    assert!(
+        results(&rt).contains(&hit.to_owned()),
+        "tool query must offer the External Tools destination"
+    );
+    rt.click(hit);
+    until(&mut rt, |rt| rt.state.screen == Screen::Integrations);
+    until(&mut rt, |rt| rt.find("mcp-edit-files").is_some());
+    assert!(has_state(
+        node(&rt.accessibility_json(), "integrations-mcp").unwrap(),
+        "selected"
+    ));
+    rt.click("mcp-edit-files");
+    until(&mut rt, |rt| rt.find("integration-editor").is_some());
+    let editor = rt.accessibility_json();
+    let name = node(node(&editor, "integration-name").unwrap(), "input").unwrap();
+    assert_eq!(name.get("value").and_then(Value::as_str), Some("files"));
+    assert!(node(&editor, "integration-stdio").is_some());
+    assert!(!editor.to_string().contains("private-program-canary"));
+}
+
+#[test]
 fn dynamic_hue_clock_wraps_hourly_and_reduced_motion_freezes_it() {
     let dynamic = ThemeSettings {
         hue: 220.44,

@@ -23,6 +23,7 @@ use anima_store::{Database, SettingsRepo};
 use anyhow::Result;
 use serde::{de::DeserializeOwned, Deserialize, Deserializer, Serialize};
 use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::sync::broadcast;
 
@@ -348,6 +349,25 @@ impl Default for ThemeSettings {
             chroma_multiplier: default_chroma_multiplier(),
             dark: default_true(),
         }
+    }
+}
+
+impl Eq for ThemeSettings {}
+
+impl Hash for ThemeSettings {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        fn bits(value: f64) -> u64 {
+            // Equality treats -0.0 and 0.0 as the same value, so their hash must agree.
+            if value == 0.0 {
+                0.0f64.to_bits()
+            } else {
+                value.to_bits()
+            }
+        }
+        bits(self.hue).hash(state);
+        self.hue_dynamic.hash(state);
+        bits(self.chroma_multiplier).hash(state);
+        self.dark.hash(state);
     }
 }
 

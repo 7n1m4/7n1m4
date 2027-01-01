@@ -989,6 +989,15 @@ fn theme_update_preserves_unknown_keys_and_rejects_malformed_storage() {
 
 #[test]
 fn theme_settings_equality_tracks_each_field_and_parsed_defaults() {
+    use std::collections::{HashMap, HashSet};
+    use std::hash::{DefaultHasher, Hash, Hasher};
+
+    fn hash_of(settings: &ThemeSettings) -> u64 {
+        let mut hasher = DefaultHasher::new();
+        settings.hash(&mut hasher);
+        hasher.finish()
+    }
+
     let base = ThemeSettings::default();
     let copy = ThemeSettings {
         hue: 220.44,
@@ -996,8 +1005,27 @@ fn theme_settings_equality_tracks_each_field_and_parsed_defaults() {
         chroma_multiplier: 1.0,
         dark: true,
     };
+    let parsed_own = ThemeSettings {
+        hue: 220.44,
+        hue_dynamic: false,
+        chroma_multiplier: 1.0,
+        dark: true,
+    };
     assert_eq!(base, copy);
     assert_eq!(base, base.clone());
+    assert_eq!(hash_of(&base), hash_of(&copy));
+    assert_eq!(hash_of(&base), hash_of(&parsed_own));
+    let set: HashSet<ThemeSettings> = [base.clone(), copy.clone(), parsed_own.clone()]
+        .into_iter()
+        .collect();
+    assert_eq!(set.len(), 1, "independently equal settings occupy one entry");
+    let mut map = HashMap::new();
+    map.insert(base.clone(), "stored");
+    assert_eq!(map.get(&copy), Some(&"stored"));
+    map.insert(copy.clone(), "replaced");
+    map.insert(parsed_own, "again");
+    assert_eq!(map.len(), 1, "replacing equal keys adds no entry");
+    assert_eq!(map.get(&base), Some(&"again"));
 
     let by_hue = ThemeSettings {
         hue: 221.44,
