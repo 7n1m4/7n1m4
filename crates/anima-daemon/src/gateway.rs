@@ -1812,9 +1812,6 @@ impl Gateway {
                         };
                         let content = req.content.clone();
                         let gen_ui = req.gen_ui;
-                        // Per-request opt-in for the bounded tool-call loop;
-                        // absent/false keeps the default text-only turn.
-                        let tools_enabled = req.tools_enabled;
                         let trigger_only = req.trigger_only;
                         // Client-supplied persona sections are joined here, at
                         // the daemon boundary. A2UI and grounding remain
@@ -2020,7 +2017,10 @@ impl Gateway {
                                         Some(&assistant_message_id),
                                         cancel_flag.clone(),
                                         gen_ui,
-                                        tools_enabled,
+                                        // A wire boolean is never local tool authority:
+                                        // only an explicit reviewed grant could admit
+                                        // tools, and this daemon has none.
+                                        None,
                                         &attachments,
                                         trigger_only,
                                         scene_hint.as_deref(),

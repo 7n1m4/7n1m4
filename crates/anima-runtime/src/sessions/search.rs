@@ -286,7 +286,7 @@ fn search_histories(
     Ok(())
 }
 
-fn collapse(source: &str, target: &mut String) {
+pub(super) fn collapse(source: &str, target: &mut String) {
     target.clear();
     for word in source.split(|ch: char| ch.is_whitespace() || ch == '\u{feff}') {
         if !word.is_empty() {

@@ -4,7 +4,7 @@
 
 use super::{
     Arc, AtomicBool, El, INPUT_CHANGED, MicStatus, Ordering, Panel, State, Ticket, VoiceError,
-    VoiceRoute, Work, ambiguous, col, record_utterance, text, theme,
+    RecordingReview, VoiceRoute, Work, col, record_utterance, text, theme,
 };
 use tokio::sync::oneshot;
 
@@ -21,7 +21,7 @@ struct Attempt {
 }
 
 enum Phase {
-    Consent(String),
+    Consent(RecordingReview),
     Recording {
         status: Option<MicStatus>,
         finish: Arc<AtomicBool>,
@@ -121,16 +121,19 @@ fn request(s: &mut State) {
         v.mic_test.outcome = v.error.take().map(Err);
         return;
     };
-    let Some(audio) = v.audio.as_ref().filter(|a| {
-        a.input_enabled
-            && !a.selected_input_device.trim().is_empty()
-            && !ambiguous(&v.input_devices, &a.selected_input_device)
-    }) else {
+    let review = match v.recording_review() {
+        Ok(review) => review,
+        Err(message) => {
+            v.mic_test.outcome = Some(Err(message));
+            return;
+        }
+    };
+    if review.input.is_empty() || !v.audio.as_ref().is_some_and(|a| a.input_enabled) {
         v.mic_test.outcome = Some(Err(
             "Choose and enable a uniquely named microphone in Listening, then save it.",
         ));
         return;
-    };
+    }
     if v.hearing
         .as_ref()
         .is_none_or(|h| h.active_provider.trim().is_empty())
@@ -144,7 +147,7 @@ fn request(s: &mut State) {
     v.mic_test.attempt = Some(Attempt {
         work: Work::new(&mut v.serial),
         route,
-        phase: Phase::Consent(audio.selected_input_device.clone()),
+        phase: Phase::Consent(review),
     });
 }
 
@@ -165,13 +168,14 @@ fn capture_error(error: VoiceError) -> &'static str {
 
 fn allow(s: &mut State, ticket: &Ticket) {
     let v = &mut s.voice;
+    let current = v.recording_review().ok();
     let Some(attempt) = v.mic_test.current(ticket) else {
         return;
     };
-    let Phase::Consent(input) = &mut attempt.phase else {
+    let Phase::Consent(review) = &mut attempt.phase else {
         return;
     };
-    if attempt.route.input_changed() {
+    if attempt.route.input_changed() || current.as_ref() != Some(&*review) {
         v.mic_test.complete(ticket, Err(INPUT_CHANGED));
         return;
     }
@@ -180,7 +184,7 @@ fn allow(s: &mut State, ticket: &Ticket) {
         v.mic_test.complete(ticket, Err(INPUT_CHANGED));
         return;
     };
-    let input = std::mem::take(input);
+    let input = std::mem::take(&mut review.input);
     let hearing = hearing.clone();
     let route = attempt.route.clone();
     let finish = Arc::new(AtomicBool::new(false));
@@ -278,8 +282,9 @@ pub(super) fn view(s: &State) -> El {
         .gap(8.);
     let discard = ticket.clone();
     let actions = match &attempt.phase {
-        Phase::Consent(input) => {
-            actions.child(theme::hint(t, &format!("Allow one recording with {input} for up to 30 seconds? Finish sends the audio to your saved transcription provider. Discard deletes it without transcription.")))
+        Phase::Consent(review) => {
+            actions.child(theme::hint(t, &review.disclosure()).key("voice-test-consent"))
+                .child(theme::hint(t, "Allow one recording for up to 30 seconds? Finish submits the sample for transcription. Discard deletes it without transcription."))
                 .child(theme::primary(t, "voice-test-allow", "Allow once", move |s| allow(s, &ticket)))
                 .child(theme::button(t, "voice-test-cancel", "Not now", move |s| s.voice.mic_test.discard(&discard)))
         }

@@ -94,7 +94,7 @@ async fn send_and_capture(
             None,
             Arc::new(AtomicBool::new(false)),
             false,
-            false,
+            None,
             &[],
             false,
             scene_hint,

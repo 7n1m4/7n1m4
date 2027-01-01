@@ -17,6 +17,7 @@ pub mod downloads;
 pub mod drafts;
 pub mod engines;
 pub mod events;
+pub mod factorio;
 pub mod integrations;
 pub mod login;
 pub mod memory;
@@ -31,6 +32,7 @@ pub mod settings;
 pub mod stickers;
 pub mod story;
 pub mod transfer;
+pub mod vision;
 pub mod voice;
 
 pub use profile::{OpenError, ProfilePaths};

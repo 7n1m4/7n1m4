@@ -3871,6 +3871,94 @@ fn fork_receipt_identifies_source_and_copy_even_with_identical_titles() {
 }
 
 #[test]
+fn held_session_fork_rejects_same_id_history_replacement() {
+    let (_root, _db, mut rt) = session_library("");
+    let executor = tokio::runtime::Runtime::new().unwrap();
+    let runtime = handle(&rt);
+    executor
+        .block_on(runtime.import_session(session_document("source", 3, "Reviewed message")))
+        .unwrap();
+    wait_for(&mut rt, |rt| {
+        has(rt, "session-source") && !has(rt, "library-loading")
+    });
+    executor
+        .block_on(runtime.activate_session(Some("source")))
+        .unwrap();
+    executor
+        .block_on(runtime.set_draft("source", "Still writing".into()))
+        .unwrap();
+    select_session(&mut rt, "source");
+    reveal_card_control(&mut rt, "session-fork");
+    let (x, y) = rt.find("session-fork").unwrap();
+    rt.pointer_move(x, y);
+    rt.pointer_down(x, y);
+    rt.frame(DT);
+    assert!(rt.pressing());
+
+    let mut replacement = session_document("source", 4, "Replacement message");
+    let tail = json!({"type":"message", "message":{
+        "id":"source-tail", "session_id":"source", "role":"assistant",
+        "content":"Replacement tail", "created_at":3, "metadata":{}
+    }});
+    replacement.extend_from_slice(format!("{tail}\n").as_bytes());
+    executor.block_on(runtime.import_session(replacement)).unwrap();
+    wait_for(&mut rt, |rt| {
+        let tree = rt.accessibility_json();
+        node(&tree, "session-totals").is_some_and(|totals| {
+            has_name(totals, "Conversations: 1 · Messages: 2")
+        }) && node(&tree, "library-loading").is_none()
+            && node(&tree, "library-working").is_none()
+            && enabled(&tree, "session-fork")
+    });
+    reveal_card_control(&mut rt, "session-fork");
+    assert_eq!(rt.find("session-fork"), Some((x, y)));
+
+    // Keep an incorrectly admitted fork pending until its busy state is observed.
+    let (entered, ready) = std::sync::mpsc::channel();
+    let (release, resume) = std::sync::mpsc::channel();
+    let writer = runtime.clone();
+    executor.spawn(async move {
+        writer
+            .update::<CardsSettings>(move |_| {
+                entered.send(()).unwrap();
+                let _ = resume.recv_timeout(Duration::from_secs(8));
+            })
+            .await
+            .unwrap();
+    });
+    ready.recv_timeout(Duration::from_secs(8)).unwrap();
+    rt.pointer_up(x, y);
+    rt.frame(DT);
+    let tree = rt.accessibility_json();
+    release.send(()).unwrap();
+    assert!(enabled(&tree, "session-fork"), "stale fork was admitted");
+    assert!(node(&tree, "library-working").is_none());
+    assert_eq!(executor.block_on(runtime.sessions()).unwrap().len(), 1);
+    assert_eq!(
+        executor.block_on(runtime.active_session()).unwrap().unwrap().id,
+        "source"
+    );
+    assert_eq!(executor.block_on(runtime.draft("source")).unwrap(), "Still writing");
+
+    rt.click("session-fork");
+    let receipt = session_receipt(&mut rt);
+    let sessions = executor.block_on(runtime.sessions()).unwrap();
+    let copy = sessions.iter().find(|row| row.id != "source").unwrap();
+    assert_eq!(sessions.len(), 2);
+    assert_eq!(
+        receipt,
+        format!("Forked session source into {}. The original is unchanged.", copy.id)
+    );
+    let history = executor.block_on(runtime.history(&copy.id)).unwrap();
+    assert_eq!(
+        history.iter().map(|row| row.content.as_str()).collect::<Vec<_>>(),
+        ["Replacement message", "Replacement tail"]
+    );
+    assert!(executor.block_on(runtime.draft(&copy.id)).unwrap().is_empty());
+    assert_eq!(executor.block_on(runtime.draft("source")).unwrap(), "Still writing");
+}
+
+#[test]
 fn blank_saved_ids_cannot_open_or_activate_a_different_conversation() {
     let (_root, _db, mut rt) = session_library(
         "insert into sessions(id,title,created_at,updated_at) values

@@ -112,6 +112,13 @@ struct Editor {
     capabilities: Option<ProviderCapabilities>,
     capabilities_error: bool,
     voices: Option<Result<VoiceCatalog, ()>>,
+    designs: Option<Vec<serde_json::Value>>,
+    design_editing: Option<String>,
+    design_name: TextEdit,
+    design_prompt: TextEdit,
+    design_confirm: Option<String>,
+    design_loading: bool,
+    design_error: Option<&'static str>,
     engine: Option<EngineStatus>,
     engine_generation: u64,
     engine_loading: bool,
@@ -229,6 +236,13 @@ impl Editor {
             capabilities: None,
             capabilities_error: false,
             voices: None,
+            designs: None,
+            design_editing: None,
+            design_name: TextEdit::new(""),
+            design_prompt: TextEdit::new(""),
+            design_confirm: None,
+            design_loading: false,
+            design_error: None,
             engine: None,
             engine_generation: 0,
             engine_loading: false,
@@ -1190,6 +1204,160 @@ fn change_favorite(
     );
 }
 
+/// Stable per-prompt id: re-saving the same prompt replaces its row.
+fn design_id(prompt: &str) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in prompt.as_bytes() {
+        hash = (hash ^ u64::from(*byte)).wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("ming-design-{hash:016x}")
+}
+
+fn design_name(record: &serde_json::Value) -> &str {
+    record
+        .get("name")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("")
+}
+
+fn edit_design(s: &mut State, index: usize) {
+    let Some(editor) = s.providers.editor.as_mut() else {
+        return;
+    };
+    let Some(record) = editor.designs.as_ref().and_then(|list| list.get(index)).cloned() else {
+        return;
+    };
+    let Some(id) = record.get("id").and_then(serde_json::Value::as_str) else {
+        return;
+    };
+    let prompt = record
+        .get("designPrompt")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    editor.design_editing = Some(id.to_owned());
+    editor.design_confirm = None;
+    editor.design_error = None;
+    editor.design_name.replace_text(design_name(&record));
+    editor.design_prompt.replace_text(prompt);
+}
+
+fn new_design(s: &mut State) {
+    let Some(editor) = s.providers.editor.as_mut() else {
+        return;
+    };
+    editor.design_editing = Some(String::new());
+    editor.design_confirm = None;
+    editor.design_error = None;
+    editor.design_name = TextEdit::new("");
+    editor.design_prompt = TextEdit::new("");
+}
+
+fn cancel_design(s: &mut State) {
+    let Some(editor) = s.providers.editor.as_mut() else {
+        return;
+    };
+    editor.design_editing = None;
+    editor.design_confirm = None;
+    editor.design_error = None;
+    editor.design_name = TextEdit::new("");
+    editor.design_prompt = TextEdit::new("");
+}
+
+fn save_design(s: &mut State) {
+    if !s.ready() {
+        return;
+    }
+    let generation = s.providers.editor_generation;
+    let Some(editor) = s.providers.editor.as_mut() else {
+        return;
+    };
+    if editor.design_loading {
+        return;
+    }
+    let provider = editor.id.text.trim().to_owned();
+    let prompt = editor.design_prompt.text.trim().to_owned();
+    let name = editor.design_name.text.trim().to_owned();
+    let editing = editor.design_editing.clone();
+    if prompt.is_empty() || name.is_empty() {
+        editor.design_error = Some("Enter a name and a design prompt.");
+        return;
+    }
+    let id = editing
+        .filter(|id| !id.is_empty())
+        .unwrap_or_else(|| design_id(&prompt));
+    editor.design_loading = true;
+    editor.design_error = None;
+    let record = serde_json::json!({
+        "id": id,
+        "name": name,
+        "designPrompt": prompt,
+    });
+    s.task(
+        move |runtime| async move { runtime.save_voice_design(&provider, record).await },
+        move |s, result| {
+            if generation != s.providers.editor_generation {
+                return;
+            }
+            let Some(editor) = s.providers.editor.as_mut() else {
+                return;
+            };
+            editor.design_loading = false;
+            match result {
+                Ok(_) => {
+                    editor.design_editing = None;
+                    editor.design_confirm = None;
+                    editor.design_name = TextEdit::new("");
+                    editor.design_prompt = TextEdit::new("");
+                    load_details(s);
+                }
+                Err(_) => editor.design_error = Some("Could not save this voice design."),
+            }
+        },
+    );
+}
+
+fn confirm_design_delete(s: &mut State) {
+    if !s.ready() {
+        return;
+    }
+    let generation = s.providers.editor_generation;
+    let Some(editor) = s.providers.editor.as_mut() else {
+        return;
+    };
+    let Some(id) = editor.design_confirm.take() else {
+        return;
+    };
+    if editor.design_loading {
+        return;
+    }
+    let provider = editor.id.text.trim().to_owned();
+    editor.design_loading = true;
+    editor.design_error = None;
+    s.task(
+        move |runtime| async move { runtime.delete_voice_design(&provider, &id).await },
+        move |s, result| {
+            if generation != s.providers.editor_generation {
+                return;
+            }
+            let Some(editor) = s.providers.editor.as_mut() else {
+                return;
+            };
+            editor.design_loading = false;
+            match result {
+                Ok(true) => load_details(s),
+                Ok(false) => {
+                    editor.design_error = Some("That voice design is no longer saved.");
+                    load_details(s);
+                }
+                Err(_) => {
+                    editor.design_error = Some("Could not delete this voice design.")
+                }
+            }
+        },
+    );
+}
+
 fn advanced(s: &mut State) {
     let Some(editor) = s.providers.editor.as_mut() else {
         return;
@@ -1413,9 +1581,14 @@ fn load_details(s: &mut State) {
             } else {
                 None
             };
-            (capabilities, engine, voices)
+            let designs = if voices.is_some() {
+                runtime.voice_designs(&id).await.ok()
+            } else {
+                None
+            };
+            (capabilities, engine, voices, designs)
         },
-        move |s, (capabilities, engine, voices)| {
+        move |s, (capabilities, engine, voices, designs)| {
             if generation != s.providers.editor_generation {
                 return;
             }
@@ -1427,6 +1600,13 @@ fn load_details(s: &mut State) {
             }
             editor.engine_loading = false;
             editor.voices = voices;
+            if editor.designs != designs {
+                editor.designs = designs;
+                editor.design_editing = None;
+                editor.design_confirm = None;
+                editor.design_name = TextEdit::new("");
+                editor.design_prompt = TextEdit::new("");
+            }
             match capabilities {
                 Ok(capabilities) => editor.capabilities = Some(capabilities),
                 Err(()) => editor.capabilities_error = true,
@@ -2251,6 +2431,132 @@ fn editor_view(s: &State, editor: &Editor) -> El {
                     )
                 }
             }
+        }
+        if let Some(designs) = &editor.designs {
+            body = body.child(theme::hint(t, "Saved voice designs"));
+            for (index, record) in designs.iter().enumerate() {
+                let Some(id) = record
+                    .get("id")
+                    .and_then(serde_json::Value::as_str)
+                    .filter(|id| !id.trim().is_empty())
+                    .map(str::to_owned)
+                else {
+                    continue;
+                };
+                let id = id.as_str();
+                let owned_id = id.to_owned();
+                let name = design_name(record);
+                let label = if name.is_empty() { id } else { name };
+                let mut row = col()
+                    .key(format!("provider-design-{index}"))
+                    .w_full()
+                    .gap(8.0)
+                    .child(theme::hint(t, &format!("{label} · {id}")));
+                if editor.design_confirm == Some(id.to_owned()) {
+                    row = row
+                        .child(theme::hint(
+                            t,
+                            "Delete this voice design? Speech selection using it will stop working.",
+                        ))
+                        .child(theme::button(
+                            t,
+                            "provider-design-cancel",
+                            "Keep design",
+                            |s| {
+                                if let Some(editor) = s.providers.editor.as_mut() {
+                                    editor.design_confirm = None;
+                                }
+                            },
+                        ))
+                        .child(theme::primary(
+                            t,
+                            "provider-design-confirm",
+                            "Delete design",
+                            confirm_design_delete,
+                        ));
+                } else if editor.design_editing.as_deref() == Some(id) {
+                    row = row
+                        .child(theme::hint(t, "Editing this design. Change its name or prompt and save."))
+                        .child(theme::button(
+                            t,
+                            "provider-design-editing-cancel",
+                            "Cancel edit",
+                            cancel_design,
+                        ));
+                } else {
+                    row = row.child(theme::button(
+                        t,
+                        &format!("provider-design-edit-{index}"),
+                        "Edit design",
+                        move |s| edit_design(s, index),
+                    ));
+                    row = row.child(theme::button(
+                        t,
+                        &format!("provider-design-delete-{index}"),
+                        "Delete design…",
+                        move |s| {
+                            if let Some(editor) = s.providers.editor.as_mut() {
+                                editor.design_confirm = Some(owned_id.clone());
+                                editor.design_editing = None;
+                                editor.design_error = None;
+                            }
+                        },
+                    ));
+                }
+                body = body.child(row);
+            }
+            if let Some(message) = editor.design_error {
+                body = body.child(theme::hint(t, message).key("provider-design-error").role("alert"));
+            }
+            match &editor.design_editing {
+                Some(_) => {
+                    body = body.child(theme::field(
+                        t,
+                        "provider-design-name",
+                        "Design name",
+                        &editor.design_name,
+                        |s| &mut s.providers.editor.as_mut().unwrap().design_name,
+                    ));
+                    body = body.child(theme::field(
+                        t,
+                        "provider-design-prompt",
+                        "Design prompt",
+                        &editor.design_prompt,
+                        |s| &mut s.providers.editor.as_mut().unwrap().design_prompt,
+                    ));
+                    body = body.child(
+                        theme::primary(
+                            t,
+                            "provider-design-save",
+                            if editor.design_loading {
+                                "Saving design…"
+                            } else {
+                                "Save design"
+                            },
+                            save_design,
+                        )
+                        .disabled(editor.design_loading),
+                    );
+                    body = body.child(theme::button(
+                        t,
+                        "provider-design-cancel-edit",
+                        "Discard design edit",
+                        cancel_design,
+                    ));
+                }
+                None => {
+                    body = body.child(theme::button(
+                        t,
+                        "provider-design-new",
+                        "New voice design",
+                        new_design,
+                    ));
+                }
+            }
+            body = body.child(theme::hint(
+                t,
+                "Saved designs are added to this provider's voice list for speech selection.",
+            ));
         }
         if editor.revision.is_some() {
             if let Some(row) = s.providers.rows.iter().find(|row| {

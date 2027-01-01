@@ -11,11 +11,7 @@ import '../../ui/model_stage.dart';
 
 /// Placement of a model on the stage (`{x, y, scale}`).
 class ModelPlacement {
-  const ModelPlacement({
-    required this.x,
-    required this.y,
-    required this.scale,
-  });
+  const ModelPlacement({required this.x, required this.y, required this.scale});
 
   /// No offset, unit scale.
   const ModelPlacement.identity() : x = 0, y = 0, scale = 1.0;
@@ -93,6 +89,9 @@ Object? _positioningRaw(
   return candidate is Map ? candidate : null;
 }
 
+ModelPlacement _parsePlacement(Map<String, dynamic>? json, String? modelKey) =>
+    ModelPlacement.parse(_positioningRaw(json, modelKey));
+
 /// Parse `settings/spine` + `settings/positioning` for [modelKey].
 ///
 /// Placement precedence (R3): `positioning.models[modelKey]` wins, then
@@ -116,10 +115,7 @@ ModelRenderConfig parseSpineOptions(
         16.0,
         1.0,
       ),
-      'idleAnimationEnabled': _boolOr(
-        spineJson?['idleAnimationEnabled'],
-        true,
-      ),
+      'idleAnimationEnabled': _boolOr(spineJson?['idleAnimationEnabled'], true),
     },
     placement: ModelPlacement.parse(placementRaw),
     maxFps: maxFps,
@@ -140,9 +136,7 @@ ModelRenderConfig parseMmdOptions(
       ),
       'mmdRenderScale': _clampDouble(mmdJson?['mmdRenderScale'], 0.1, 4.0, 1.0),
     },
-    placement: ModelPlacement.parse(
-      _positioningRaw(positioningJson, modelKey),
-    ),
+    placement: _parsePlacement(positioningJson, modelKey),
     maxFps: 0,
   );
 }
@@ -175,15 +169,10 @@ ModelRenderConfig parseLive2dOptions(
         live2dJson?['live2dForceAutoBlinkEnabled'],
         false,
       ),
-      'live2dShadowEnabled': _boolOr(
-        live2dJson?['live2dShadowEnabled'],
-        true,
-      ),
+      'live2dShadowEnabled': _boolOr(live2dJson?['live2dShadowEnabled'], true),
       'live2dMaxFps': maxFps,
     },
-    placement: ModelPlacement.parse(
-      _positioningRaw(positioningJson, modelKey),
-    ),
+    placement: _parsePlacement(positioningJson, modelKey),
     maxFps: maxFps,
   );
 }
@@ -193,7 +182,7 @@ ModelRenderConfig parseLive2dOptions(
 ModelPlacement parseVrmPlacement(
   Map<String, dynamic>? positioningJson, {
   String? modelKey,
-}) => ModelPlacement.parse(_positioningRaw(positioningJson, modelKey));
+}) => _parsePlacement(positioningJson, modelKey);
 
 double _clampDouble(Object? value, double min, double max, double fallback) {
   if (value is num && value.isFinite) {

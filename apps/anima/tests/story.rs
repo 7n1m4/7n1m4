@@ -1993,6 +1993,89 @@ fn summaries_and_journal_retrieval_stay_in_the_selected_story_scope_and_recall_i
 }
 
 #[test]
+fn explicit_evaluation_applies_gated_metrics_rejects_invalid_input_and_never_generates() {
+    let mut fixture = Fixture::new(None, true);
+    fixture.seed(
+        &fixture.first,
+        &["Saved story"],
+        "Saved story",
+        &["Stay"],
+    );
+    fixture
+        .executor
+        .block_on(fixture.handle.update::<DatingSimSettings>(|s| {
+            s.intimacy_gating = false
+        }))
+        .unwrap();
+    let mut ui = fixture.app();
+    wait_for(&mut ui, |tree| node(tree, "story-evaluate").is_some());
+
+    fill(&mut ui, "story-evaluation", "", "private invalid text");
+    ui.click("story-evaluate");
+    let tree = wait_for(&mut ui, |tree| {
+        node(tree, "story-evaluation-error").is_some()
+    });
+    assert!(named(
+        &tree,
+        "This payload couldn’t be evaluated. Use an intimacy, tension, or mood change; nothing has changed."
+    ));
+    assert!(!named(&tree, "private invalid text"));
+    assert_eq!(fixture.stored(&fixture.first).transcript, ["Saved story"]);
+    assert_eq!(fixture.stored(&fixture.first).intimacy, Some(42.5));
+    assert_eq!(fixture.stored(&fixture.first).revision, 1);
+
+    fill(
+        &mut ui,
+        "story-evaluation",
+        "private invalid text",
+        r#"{"intimacyChange":8,"tensionChange":-4,"mood":"calm"}"#,
+    );
+    ui.click("story-evaluate");
+    let tree = wait_for(&mut ui, |tree| {
+        named(tree, "Mood: 30 · Intimacy: 42.5 · Tension: 46")
+    });
+    assert!(named(&tree, "Emotion: calm"));
+    let saved = fixture.stored(&fixture.first);
+    assert_eq!((saved.intimacy, saved.tension), (Some(42.5), 46.0));
+    assert_eq!(saved.emotion.as_deref(), Some("calm"));
+    assert_eq!(saved.transcript, ["Saved story"]);
+
+    fixture
+        .executor
+        .block_on(fixture.handle.update::<DatingSimSettings>(|s| {
+            s.intimacy_gating = true
+        }))
+        .unwrap();
+    fill(
+        &mut ui,
+        "story-evaluation",
+        r#"{"intimacyChange":8,"tensionChange":-4,"mood":"calm"}"#,
+        r#"{"intimacyChange":8,"tensionChange":-4}"#,
+    );
+    ui.click("story-evaluate");
+    wait_for(&mut ui, |tree| {
+        named(tree, "Mood: 30 · Intimacy: 50.5 · Tension: 42")
+    });
+    assert_eq!(fixture.stored(&fixture.first).intimacy, Some(50.5));
+
+    // An evaluation written elsewhere reaches the page without touching the transcript.
+    fixture
+        .executor
+        .block_on(fixture.handle.evaluate_story(
+            &fixture.first,
+            fixture.stored(&fixture.first).revision,
+            r#"{"tensionChange":10}"#.into(),
+        ))
+        .unwrap();
+    wait_for(&mut ui, |tree| {
+        named(tree, "Mood: 30 · Intimacy: 50.5 · Tension: 52")
+    });
+    let saved = fixture.stored(&fixture.first);
+    assert_eq!((saved.intimacy, saved.tension), (Some(50.5), 52.0));
+    assert_eq!(saved.transcript, ["Saved story"]);
+}
+
+#[test]
 fn event_history_clear_requires_confirmation_and_does_not_change_saved_story() {
     let mut fixture = Fixture::new(None, true);
     let before = fixture.seed(&fixture.first, &["Saved story"], "", &["Stay"]);

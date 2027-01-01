@@ -596,6 +596,43 @@ async fn older_schema_is_snapshotted_before_migration_and_current_reopen_keeps_t
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn active_wal_writer_blocks_adoption_and_reopen_until_commit() {
+    let (_directory, paths) = fixture();
+    create_database(&paths);
+    let writer = wal_writer(&paths);
+    writer
+        .execute_batch(
+            "BEGIN IMMEDIATE;
+             UPDATE recovery_probe SET payload='committed after conflict' WHERE id='wal-only';",
+        )
+        .unwrap();
+    assert_open_error(paths.clone(), OpenError::InUse);
+    assert!(!paths.data.join("rollback/latest.json").exists());
+
+    writer.execute_batch("COMMIT").unwrap();
+    let retry = Runtime::open(paths.clone()).unwrap();
+    let snapshot = latest_directory(&paths);
+    let backup = read_database(&snapshot.join("airi.sqlite"));
+    assert_eq!(
+        backup
+            .query_row(
+                "SELECT payload FROM recovery_probe WHERE id='wal-only'",
+                [],
+                |row| row.get::<_, String>(0)
+            )
+            .unwrap(),
+        "committed after conflict"
+    );
+    retry.shutdown().await.unwrap();
+
+    writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+    assert_open_error(paths.clone(), OpenError::InUse);
+    assert_eq!(latest_directory(&paths), snapshot);
+    writer.execute_batch("ROLLBACK").unwrap();
+    Runtime::open(paths).unwrap().shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_uncooperative_sqlite_writer_fails_closed_and_releases_profile_ownership() {
     let (_directory, paths) = fixture();
     create_database(&paths);
@@ -770,6 +807,94 @@ async fn damaged_snapshot_marker_blocks_migration_and_retries_without_replacing_
         b"interrupted backup bytes"
     );
     drop(retry);
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn failed_backup_publication_preserves_closed_writer_database_and_wal_bytes() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (_directory, paths) = fixture();
+    create_database(&paths);
+    let runtime = Runtime::open(paths.clone()).unwrap();
+    runtime.shutdown().await.unwrap();
+    drop(runtime);
+    let complete = latest_directory(&paths);
+    let marker = paths.data.join("rollback/latest.json");
+    let pointer = fs::read(&marker).unwrap();
+    let writer = wal_writer(&paths);
+    writer
+        .set_db_config(
+            rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
+            true,
+        )
+        .unwrap();
+    writer
+        .pragma_update(None, "user_version", anima_store::SCHEMA_VERSION - 1)
+        .unwrap();
+    drop(writer);
+    let database = paths.data.join("airi.sqlite");
+    let wal = paths.data.join("airi.sqlite-wal");
+    let database_bytes = fs::read(&database).unwrap();
+    let wal_bytes = fs::read(&wal).unwrap();
+    assert!(!wal_bytes.is_empty());
+
+    fs::set_permissions(&marker, fs::Permissions::from_mode(0o400)).unwrap();
+    assert_open_error(paths.clone(), OpenError::Backup);
+    // Observe the source files before any reconnect can recover or checkpoint.
+    assert!(
+        fs::read(&database).unwrap() == database_bytes,
+        "failed backup publication changed source database bytes"
+    );
+    assert!(
+        fs::read(&wal).unwrap() == wal_bytes,
+        "failed backup publication changed source WAL bytes"
+    );
+    assert_eq!(fs::read(&marker).unwrap(), pointer);
+    assert_eq!(latest_directory(&paths), complete);
+
+    let source = read_database(&database);
+    assert_eq!(
+        source
+            .query_row("PRAGMA user_version", [], |row| row.get::<_, i32>(0))
+            .unwrap(),
+        anima_store::SCHEMA_VERSION - 1
+    );
+    assert_eq!(
+        source
+            .query_row(
+                "SELECT payload FROM recovery_probe WHERE id='wal-only'",
+                [],
+                |row| row.get::<_, String>(0)
+            )
+            .unwrap(),
+        "recover this committed row"
+    );
+    drop(source);
+    fs::set_permissions(&marker, fs::Permissions::from_mode(0o600)).unwrap();
+
+    let retry = Runtime::open(paths.clone()).unwrap();
+    assert_ne!(latest_directory(&paths), complete);
+    assert!(complete.join("complete.json").is_file());
+    let reopened = read_database(&database);
+    assert_eq!(
+        reopened
+            .query_row("PRAGMA user_version", [], |row| row.get::<_, i32>(0))
+            .unwrap(),
+        anima_store::SCHEMA_VERSION
+    );
+    assert_eq!(
+        reopened
+            .query_row(
+                "SELECT payload FROM recovery_probe WHERE id='wal-only'",
+                [],
+                |row| row.get::<_, String>(0)
+            )
+            .unwrap(),
+        "recover this committed row"
+    );
+    drop(reopened);
+    retry.shutdown().await.unwrap();
 }
 
 #[cfg(unix)]

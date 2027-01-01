@@ -9,15 +9,25 @@ description: >-
 # Tool authority and registration
 
 The Rune application is one local Rust process. Start at
-`crates/anima-runtime/src/chat.rs::RuntimeHandle::send`: a `ChatSendRequest`
-with `tools_enabled` is rejected with `TurnError::PermissionRequired`. A request
-boolean, saved peer, card field, generated widget or model output is not local
-execution authority. Do not remove this guard to make a legacy tool appear.
+`crates/anima-runtime/src/chat.rs::RuntimeHandle::submit`: a `ChatSendRequest`
+with `tools_enabled` and no reviewed `ToolGrant` is rejected with
+`TurnError::PermissionRequired`. Only `send_for_character_with_tools` admits
+tools, and only the `server::tool` names that grant lists reach
+`send_accepted_message_with_attachments`' allowlist. A request boolean, saved
+peer, card field, generated widget or model output is not local execution
+authority. Do not widen that guard to make a legacy tool appear.
+
+`apps/anima/src/chat/tools.rs` owns the per-turn Rune control: tools start off,
+the switch discovers tools of peers explicitly started in Integrations, and a
+checked set is sent once. Revoking the switch, switching conversation or the
+send itself clears the grant; nothing is persisted.
 
 The shared inference implementation remains in `crates/anima-core/src/chat.rs`:
 
 - `collect_tool_specs` is the catalog/advertisement seam for explicitly enabled
   MCP servers; qualified names use the shared `server::tool` spelling;
+- the turn's allowlist intersects that catalog: a reviewed name no enabled
+  server advertises fails the turn instead of quietly narrowing it;
 - `run_tool_call` checks advertised specs before dispatch and rejects unknown
   names rather than forwarding arbitrary model text;
 - `MAX_TOOL_ROUNDS` bounds the tool loop and cancellation remains active;

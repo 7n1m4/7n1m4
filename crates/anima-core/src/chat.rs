@@ -1245,6 +1245,10 @@ impl ChatService {
     /// block, mirroring the TS forward hop (`chat.ts`): the persisted user
     /// row keeps its raw text, and a failed description degrades to an
     /// explicit unavailable-analysis block instead of failing the turn.
+    /// `tools` is the turn's explicitly reviewed allowlist of qualified
+    /// `server::tool` names; `None` keeps the turn tool-free and an empty list
+    /// grants nothing. A reviewed name that no enabled server advertises fails
+    /// the turn rather than silently narrowing what the user approved.
     /// `trigger_only` skips the user-row insert so the turn re-triggers
     /// generation over existing history; persona, grounding, and events
     /// are unchanged. Callers that do not set it keep the insert.
@@ -1260,7 +1264,7 @@ impl ChatService {
         assistant_message_id: Option<&str>,
         cancel: Arc<AtomicBool>,
         a2ui: bool,
-        tools_enabled: bool,
+        tools: Option<&[String]>,
         attachments: &[anima_types::AttachmentDescriptor],
         trigger_only: bool,
         scene_hint: Option<&str>,
@@ -1276,7 +1280,7 @@ impl ChatService {
             assistant_message_id,
             cancel,
             a2ui,
-            tools_enabled,
+            tools,
             server_web_search,
             attachments,
             trigger_only,
@@ -1307,7 +1311,7 @@ impl ChatService {
         current_user_id: Option<&str>,
         cancel: Arc<AtomicBool>,
         a2ui: bool,
-        tools_enabled: bool,
+        tools: Option<&[String]>,
         attachments: &[anima_types::AttachmentDescriptor],
         trigger_only: bool,
         scene_hint: Option<&str>,
@@ -1326,7 +1330,7 @@ impl ChatService {
                 Some(assistant_message_id),
                 cancel.clone(),
                 a2ui,
-                tools_enabled,
+                tools,
                 server_web_search,
                 attachments,
                 trigger_only,
@@ -1357,7 +1361,7 @@ impl ChatService {
         assistant_message_id: Option<&str>,
         cancel: Arc<AtomicBool>,
         a2ui: bool,
-        tools_enabled: bool,
+        tools: Option<&[String]>,
         server_web_search: bool,
         attachments: &[anima_types::AttachmentDescriptor],
         trigger_only: bool,
@@ -1488,19 +1492,32 @@ impl ChatService {
             return Ok(stopped_before_stream(session_id));
         };
         let system = system?;
-        let mut tools = if tools_enabled {
-            match tools_override {
-                Some(tools) => tools,
-                None => {
-                    let Some(tools) = cancellable(&cancel, self.collect_tool_specs()).await else {
-                        self.unregister_cancel(&session_id, &cancel);
-                        return Ok(stopped_before_stream(session_id));
-                    };
-                    tools
+        let mut tools = match tools {
+            Some(allowed) => {
+                let discovered = match tools_override {
+                    Some(specs) => specs,
+                    None => {
+                        let Some(specs) = cancellable(&cancel, self.collect_tool_specs()).await
+                        else {
+                            self.unregister_cancel(&session_id, &cancel);
+                            return Ok(stopped_before_stream(session_id));
+                        };
+                        specs
+                    }
+                };
+                if let Some(name) = allowed
+                    .iter()
+                    .find(|name| !discovered.iter().any(|spec| &&spec.name == name))
+                {
+                    self.unregister_cancel(&session_id, &cancel);
+                    anyhow::bail!("permitted tool `{name}` is unavailable");
                 }
+                discovered
+                    .into_iter()
+                    .filter(|spec| allowed.iter().any(|name| name == &spec.name))
+                    .collect()
             }
-        } else {
-            Vec::new()
+            None => Vec::new(),
         };
         if server_web_search
             && is_openrouter_provider(provider_id, config.base_url.as_deref())
@@ -3125,15 +3142,15 @@ impl ChatService {
         .await
     }
 
-    /// Test seam: run a turn through the tools-enabled gate with an explicit
-    /// tool list, so the opt-in flag can be proven to advertise tools without
-    /// spawning a real MCP server.
+    /// Test seam: run a turn with an explicit tool list and, when opted in, an
+    /// explicit reviewed allowlist, so the grant can be proven to advertise
+    /// exactly the reviewed tools without spawning an MCP server.
     #[cfg(test)]
     pub(crate) async fn send_message_with_options_for_test(
         &self,
         session: Option<&str>,
         tools: Vec<ToolSpec>,
-        tools_enabled: bool,
+        allowed: Option<Vec<String>>,
     ) -> Result<StreamOutcome> {
         self.send_message_inner(
             session,
@@ -3145,7 +3162,7 @@ impl ChatService {
             None,
             Arc::new(AtomicBool::new(false)),
             false,
-            tools_enabled,
+            allowed.as_deref(),
             false,
             &[],
             false,
@@ -4055,7 +4072,7 @@ mod tests {
                 None,
                 Arc::new(AtomicBool::new(false)),
                 false,
-                false,
+                None,
                 &[],
                 false,
                 None,
@@ -4135,7 +4152,7 @@ mod tests {
                 None,
                 Arc::new(AtomicBool::new(false)),
                 false,
-                false,
+                None,
                 &[],
                 false,
                 None,
@@ -4231,7 +4248,7 @@ mod tests {
                 None,
                 Arc::new(AtomicBool::new(false)),
                 false,
-                false,
+                None,
                 &[],
                 false,
                 None,
@@ -4278,7 +4295,7 @@ mod tests {
                 None,
                 Arc::new(AtomicBool::new(false)),
                 false,
-                false,
+                None,
                 &[],
                 false,
                 None,
@@ -4299,7 +4316,7 @@ mod tests {
                 None,
                 Arc::new(AtomicBool::new(false)),
                 true,
-                false,
+                None,
                 &[],
                 false,
                 None,
@@ -4411,7 +4428,7 @@ mod tests {
                 None,
                 Arc::new(AtomicBool::new(false)),
                 false,
-                false,
+                None,
                 &[],
                 false,
                 None,
@@ -4430,7 +4447,7 @@ mod tests {
                 None,
                 Arc::new(AtomicBool::new(false)),
                 true,
-                false,
+                None,
                 &[],
                 false,
                 None,
@@ -4901,7 +4918,7 @@ mod tests {
                 None,
                 Arc::new(AtomicBool::new(false)),
                 false,
-                false,
+                None,
                 &[],
                 false,
                 None,
@@ -5102,7 +5119,7 @@ mod tests {
                 Some(&user.id),
                 Arc::new(AtomicBool::new(false)),
                 false,
-                false,
+                None,
                 &[image_attachment()],
                 false,
                 None,
@@ -5192,7 +5209,7 @@ mod tests {
                 None,
                 Arc::new(AtomicBool::new(false)),
                 false,
-                false,
+                None,
                 &[],
                 false,
                 None,
@@ -5611,7 +5628,7 @@ mod tests {
                 None,
                 Arc::new(AtomicBool::new(false)),
                 false,
-                false,
+                None,
                 &[],
                 false,
                 None,
@@ -5660,7 +5677,7 @@ mod tests {
                 None,
                 Arc::new(AtomicBool::new(false)),
                 false,
-                false,
+                None,
                 &[],
                 false,
                 None,
@@ -5679,7 +5696,7 @@ mod tests {
                 None,
                 Arc::new(AtomicBool::new(false)),
                 true,
-                false,
+                None,
                 &[],
                 false,
                 None,
@@ -5794,7 +5811,7 @@ mod tests {
                 None,
                 cancel,
                 false,
-                false,
+                None,
                 &[],
                 true,
                 None,
@@ -5871,7 +5888,7 @@ mod tests {
                 None,
                 Arc::new(AtomicBool::new(false)),
                 false,
-                false,
+                None,
                 &[],
                 false,
                 None,
@@ -5945,7 +5962,7 @@ mod tests {
                 None,
                 c1,
                 false,
-                false,
+                None,
                 &[],
                 false,
                 None,
@@ -6017,7 +6034,7 @@ mod tests {
                 None,
                 cancel,
                 false,
-                false,
+                None,
                 &[],
                 false,
                 None,
@@ -6070,7 +6087,7 @@ mod tests {
                 None,
                 Arc::new(AtomicBool::new(false)),
                 false,
-                false,
+                None,
                 &[],
                 true,
                 None,
@@ -6109,7 +6126,7 @@ mod tests {
                 None,
                 Arc::new(AtomicBool::new(false)),
                 false,
-                false,
+                None,
                 &[],
                 false,
                 None,
@@ -6128,7 +6145,7 @@ mod tests {
                 None,
                 Arc::new(AtomicBool::new(false)),
                 false,
-                false,
+                None,
                 &[],
                 true,
                 None,
@@ -6181,7 +6198,7 @@ mod tests {
                 None,
                 Arc::new(AtomicBool::new(false)),
                 false,
-                false,
+                None,
                 &attachments,
                 false,
                 None,
@@ -6235,7 +6252,7 @@ mod tests {
                 None,
                 Arc::new(AtomicBool::new(false)),
                 true,
-                false,
+                None,
                 &[],
                 false,
                 None,
@@ -6278,7 +6295,7 @@ mod tests {
                 None,
                 Arc::new(AtomicBool::new(false)),
                 false,
-                false,
+                None,
                 &[],
                 false,
                 Some("Current Scene: Cyber Cafe (Vibe: Neon lights and rain outside)"),
@@ -6316,7 +6333,7 @@ mod tests {
                 None,
                 Arc::new(AtomicBool::new(false)),
                 false,
-                false,
+                None,
                 &[],
                 false,
                 Some(&long_hint),
@@ -6378,7 +6395,7 @@ mod tests {
                 Some("failed-id"),
                 Arc::new(AtomicBool::new(false)),
                 false,
-                false,
+                None,
                 &[],
                 false,
                 None,
@@ -6418,7 +6435,7 @@ mod tests {
                 Some("answer-id"),
                 Arc::new(AtomicBool::new(false)),
                 false,
-                false,
+                None,
                 &[],
                 true,
                 None,
@@ -6467,7 +6484,7 @@ mod tests {
                     Some(&original.id),
                     Arc::new(AtomicBool::new(false)),
                     false,
-                    false,
+                    None,
                     &[],
                     true,
                     None,
@@ -6500,7 +6517,7 @@ mod tests {
                 None,
                 Arc::new(AtomicBool::new(false)),
                 false,
-                false,
+                None,
                 &[],
                 false,
                 None,
@@ -6542,7 +6559,7 @@ mod tests {
                 None,
                 Arc::new(AtomicBool::new(false)),
                 false,
-                false,
+                None,
                 &[],
                 false,
                 None,
@@ -6570,7 +6587,7 @@ mod tests {
                 None,
                 Arc::new(AtomicBool::new(false)),
                 false,
-                false,
+                None,
                 &[],
                 false,
                 None,
@@ -6636,7 +6653,7 @@ mod tests {
                 None,
                 Arc::new(AtomicBool::new(false)),
                 false,
-                false,
+                None,
                 &[],
                 false,
                 None,
@@ -6739,7 +6756,7 @@ mod tests {
                 None,
                 Arc::new(AtomicBool::new(false)),
                 false,
-                false,
+                None,
                 &[],
                 false,
                 None,
@@ -7183,7 +7200,7 @@ mod tests {
                 None,
                 Arc::new(AtomicBool::new(false)),
                 false,
-                false,
+                None,
                 &[],
                 false,
                 None,
@@ -7297,7 +7314,7 @@ mod tests {
                 None,
                 Arc::new(AtomicBool::new(false)),
                 false,
-                false,
+                None,
                 &[],
                 false,
                 None,
@@ -7363,7 +7380,7 @@ mod tests {
                 None,
                 Arc::new(AtomicBool::new(false)),
                 false,
-                false,
+                None,
                 &[],
                 false,
                 None,
@@ -7463,7 +7480,7 @@ mod tests {
                 None,
                 Arc::new(AtomicBool::new(false)),
                 false,
-                false,
+                None,
                 &[image_attachment()],
                 false,
                 None,
@@ -7507,7 +7524,7 @@ mod tests {
                     None,
                     Arc::new(AtomicBool::new(false)),
                     false,
-                    false,
+                    None,
                     &[image_attachment()],
                     false,
                     None,
@@ -7550,7 +7567,7 @@ mod tests {
                 None,
                 Arc::new(AtomicBool::new(false)),
                 false,
-                false,
+                None,
                 &[],
                 false,
                 None,
@@ -7619,7 +7636,7 @@ mod tests {
                 None,
                 Arc::new(AtomicBool::new(false)),
                 false,
-                false,
+                None,
                 &[],
                 false,
                 None,
@@ -7641,11 +7658,15 @@ mod tests {
         let (_dir, db) = test_db();
         let service = ChatService::new(db);
 
-        // Opt-in: the flag drives the gate and the request carries tools.
+        // Opt-in: only the explicitly allowed name is advertised.
         let (client, requests) = MockChatClient::scripting(vec![Round::text("plain")]);
         service.register_client("mock", Arc::new(client));
         service
-            .send_message_with_options_for_test(None, tool_specs(), true)
+            .send_message_with_options_for_test(
+                None,
+                tool_specs(),
+                Some(vec!["srv::echo".to_string()]),
+            )
             .await
             .unwrap();
         {
@@ -7672,7 +7693,7 @@ mod tests {
         let (client2, requests2) = MockChatClient::scripting(vec![Round::text("plain")]);
         service2.register_client("mock", Arc::new(client2));
         service2
-            .send_message_with_options_for_test(None, tool_specs(), false)
+            .send_message_with_options_for_test(None, tool_specs(), None)
             .await
             .unwrap();
         let recorded = requests2.lock().unwrap();
@@ -7680,6 +7701,73 @@ mod tests {
         assert!(
             recorded[0].tools.is_empty(),
             "the default-off path must not advertise tools"
+        );
+    }
+
+    #[tokio::test]
+    async fn only_reviewed_tool_names_are_advertised_and_a_missing_one_fails_the_turn() {
+        let (_dir, db) = test_db();
+        let service = ChatService::new(db);
+        let mut supplied = tool_specs();
+        supplied.push(ToolSpec::new(
+            "srv::secret",
+            "must stay hidden",
+            r#"{"type":"object"}"#,
+        ));
+
+        // A reviewed name absent from the discovered list fails the turn
+        // instead of silently advertising a narrower tool set.
+        let (client, requests) = MockChatClient::scripting(vec![Round::text("plain")]);
+        service.register_client("mock", Arc::new(client));
+        let error = service
+            .send_message_with_options_for_test(
+                None,
+                supplied.clone(),
+                Some(vec!["srv::absent".to_string()]),
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("srv::absent"),
+            "unexpected error: {error}"
+        );
+        assert!(
+            requests.lock().unwrap().is_empty(),
+            "an unavailable grant never reaches the provider"
+        );
+
+        // Only the reviewed name is advertised, even though the server offers
+        // more; a model calling the hidden one is answered with an error.
+        let (client, requests) = MockChatClient::scripting(vec![
+            Round::tool("srv::secret", r#"{"text":"hi"}"#),
+            Round::text("done"),
+        ]);
+        service.register_client("mock", Arc::new(client));
+        let outcome = service
+            .send_message_with_options_for_test(
+                None,
+                supplied,
+                Some(vec!["srv::echo".to_string()]),
+            )
+            .await
+            .unwrap();
+        assert_eq!(outcome.content, "done");
+        let recorded = requests.lock().unwrap();
+        let advertised = &recorded[0].tools;
+        assert_eq!(
+            advertised.iter().map(|spec| spec.name.as_str()).collect::<Vec<_>>(),
+            ["srv::echo"],
+            "only reviewed names may be advertised"
+        );
+        let tool = recorded[1]
+            .messages
+            .iter()
+            .find(|message| message.role == Role::Tool)
+            .expect("a tool result must answer the rejected call");
+        assert!(
+            tool.content.starts_with("tool error: unknown tool `srv::secret`"),
+            "an unlisted call must never execute, got {:?}",
+            tool.content
         );
     }
 
@@ -7937,7 +8025,7 @@ mod tests {
                 None,
                 Arc::new(AtomicBool::new(false)),
                 false,
-                false,
+                None,
                 &[],
                 false,
                 None,
@@ -7973,7 +8061,7 @@ mod tests {
                 None,
                 Arc::new(AtomicBool::new(false)),
                 false,
-                false,
+                None,
                 &[],
                 false,
                 None,
@@ -8006,7 +8094,7 @@ mod tests {
                 None,
                 Arc::new(AtomicBool::new(false)),
                 false,
-                false,
+                None,
                 &[],
                 false,
                 None,
@@ -8042,7 +8130,7 @@ mod tests {
                 None,
                 Arc::new(AtomicBool::new(false)),
                 false,
-                false,
+                None,
                 &[],
                 false,
                 None,
@@ -8073,7 +8161,7 @@ mod tests {
                 None,
                 Arc::new(AtomicBool::new(false)),
                 false,
-                false,
+                None,
                 &[],
                 false,
                 None,
@@ -8152,7 +8240,7 @@ mod tests {
                 None,
                 Arc::new(AtomicBool::new(false)),
                 false,
-                false,
+                None,
                 &[image_attachment()],
                 false,
                 None,
@@ -8221,7 +8309,7 @@ mod tests {
                 None,
                 Arc::new(AtomicBool::new(false)),
                 false,
-                false,
+                None,
                 &[image_attachment()],
                 false,
                 None,
@@ -8308,7 +8396,7 @@ mod tests {
                 None,
                 Arc::new(AtomicBool::new(false)),
                 false,
-                false,
+                None,
                 &[],
                 false,
                 None,
@@ -8540,7 +8628,7 @@ mod tests {
                 None,
                 Arc::new(AtomicBool::new(false)),
                 false,
-                true,
+                None,
                 &[],
                 false,
                 None,
@@ -8599,7 +8687,7 @@ mod tests {
                 None,
                 cancel,
                 false,
-                true,
+                None,
                 &[],
                 false,
                 None,
@@ -8640,7 +8728,7 @@ mod tests {
                 None,
                 cancel,
                 false,
-                false,
+                None,
                 &[],
                 false,
                 None,
@@ -8930,7 +9018,7 @@ mod tests {
                 None,
                 Arc::new(AtomicBool::new(false)),
                 false,
-                false,
+                None,
                 &[attachment],
                 false,
                 None,

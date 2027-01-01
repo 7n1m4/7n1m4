@@ -3,10 +3,34 @@
 
 use super::{delete::Deletion, history_revision, recipient_ready, refresh};
 use crate::{State, adaptive, theme};
+use anima_runtime::vision::VisionError;
+use anima_types::VisionDescribeRequest;
 use rune::{
     BackGestureEvent, Color, Cx, El, Key, Pixels, ScrollSpec, SurfaceFit, Tx, col, el, row, text,
 };
 use std::sync::Arc;
+
+/// Outcome of the explicit one-shot description of one attached draft image.
+#[derive(Default)]
+pub(super) struct DescribeImage {
+    epoch: u64,
+    index: Option<usize>,
+    generation: u64,
+    revision: u64,
+    outcome: Option<DescribeOutcome>,
+}
+
+pub(super) enum DescribeOutcome {
+    Pending,
+    Caption(String),
+    Failed(&'static str),
+}
+
+impl DescribeImage {
+    pub(super) fn pending(&self) -> bool {
+        matches!(self.outcome, Some(DescribeOutcome::Pending))
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Host {
@@ -87,6 +111,116 @@ fn name(file: &serde_json::Value) -> &str {
                 && !name.contains(char::is_control)
         })
         .unwrap_or("Image")
+}
+
+fn describe_error(error: &VisionError) -> &'static str {
+    match error {
+        VisionError::Invalid(message) => message,
+        VisionError::Unavailable => {
+            "No Vision provider is configured. Choose a cloud provider in Vision settings."
+        }
+        VisionError::LocalEngine => {
+            "The local chat engine cannot describe images. Choose a cloud Vision provider."
+        }
+        VisionError::Failed | VisionError::Runtime(_) => {
+            "Could not describe this image. Try again."
+        }
+    }
+}
+
+/// Explicitly describe one draft attachment through the saved Vision account.
+/// The draft text, attachments and history are never modified; the caption
+/// stays a read-only preview until another image replaces it.
+pub(super) fn describe_image(s: &mut State, index: usize) {
+    let Some(file) = s.chat.images.files.get(index).cloned() else {
+        return;
+    };
+    if matches!(
+        s.chat.describe.outcome,
+        Some(DescribeOutcome::Pending)
+    ) {
+        return;
+    }
+    let request = VisionDescribeRequest {
+        provider_id: None,
+        model: None,
+        image: Arc::clone(&file.data),
+        mime_type: file.mime_type.clone(),
+        prompt: None,
+        timeout_ms: None,
+    };
+    let epoch = s.chat.describe.epoch.wrapping_add(1);
+    s.chat.describe.epoch = epoch;
+    s.chat.describe.index = Some(index);
+    s.chat.describe.generation = s.chat.generation;
+    s.chat.describe.revision = s.chat.attachment_revision;
+    s.chat.describe.outcome = Some(DescribeOutcome::Pending);
+    s.task(
+        move |runtime| async move { runtime.describe_vision(request).await },
+        move |s, result| {
+            let (generation, revision) = (s.chat.generation, s.chat.attachment_revision);
+            let describe = &mut s.chat.describe;
+            if describe.epoch != epoch
+                || describe.generation != generation
+                || describe.revision != revision
+            {
+                return;
+            }
+            describe.outcome = Some(match result {
+                Ok(reply) if !reply.caption.trim().is_empty() => {
+                    DescribeOutcome::Caption(reply.caption)
+                }
+                Ok(_) => DescribeOutcome::Failed("No description available."),
+                Err(error) => DescribeOutcome::Failed(describe_error(&error)),
+            });
+        },
+    );
+}
+
+/// Read-only description preview for the current draft attachment selection.
+pub(super) fn describe_preview(s: &State) -> Option<El> {
+    let t = s.conversation_theme();
+    let describe = &s.chat.describe;
+    let outcome = describe.outcome.as_ref()?;
+    let index = describe.index?;
+    if index >= s.chat.images.files.len()
+        || describe.generation != s.chat.generation
+        || describe.revision != s.chat.attachment_revision
+    {
+        return None;
+    }
+    Some(match outcome {
+        DescribeOutcome::Pending => theme::hint(t, "Describing image…")
+            .key("chat-image-describing")
+            .role("status"),
+        DescribeOutcome::Caption(caption) => col()
+            .w_full()
+            .min_w(0.)
+            .gap(4.)
+            .child(theme::hint(t, "Image description").key("chat-image-description-label"))
+            .child(
+                el()
+                    .key("chat-image-description-scroll")
+                    .w_full()
+                    .min_w(0.)
+                    .max_h(160.)
+                    .scroll(ScrollSpec {
+                        stick_bottom: false,
+                    })
+                    .child(
+                        text(caption.as_str())
+                            .key("chat-image-description")
+                            .font(t.kit.ty.body)
+                            .color(t.text)
+                            .w_full()
+                            .wrap_anywhere(),
+                    ),
+            ),
+        DescribeOutcome::Failed(message) => theme::hint(t, message)
+            .key("chat-image-describe-error")
+            .role("alert")
+            .color(t.danger),
+    })
 }
 
 fn open(s: &mut State, message: &Arc<str>, index: usize, tx: &mut Tx) {

@@ -10,7 +10,8 @@ use anima_core::{
     CoreEvent,
     settings::{
         AudioDeviceSettings, CaptionsSettings, CardsSettings, ChatProviderSettings, ChatSettings,
-        ConsciousnessSettings, ControlStripSettings, DatingSimSettings, GeneralSettings,
+        ConsciousnessSettings, ControlStripSettings, DatingSimSettings, FactorioSettings,
+        GeneralSettings,
         HearingSettings, Live2dSettings, LocalLlmSettings, MmdSettings, OnboardingSettings,
         PositioningSettings, SettingsSection, SpeechSettings, SpineSettings, StageModelSettings,
         StageWindowSettings, ThemeSettings, UserProfileSettings, VisionSettings,
@@ -1075,6 +1076,7 @@ impl State {
         let mut profile_editor = false;
         let mut model_editor = false;
         let mut vision_editor = false;
+        let mut factorio_editor = false;
         let mut chat_settings = false;
         let mut inference_editor = false;
         let mut render_editor = false;
@@ -1144,6 +1146,7 @@ impl State {
                         matches!(key.as_str(), UserProfileSettings::KEY | SpeechSettings::KEY);
                     model_editor |= key == StageModelSettings::KEY;
                     vision_editor |= key == VisionSettings::KEY;
+                    factorio_editor |= key == FactorioSettings::KEY;
                     chat_settings |= key == ChatSettings::KEY;
                     inference_editor |= matches!(
                         key.as_str(),
@@ -1212,6 +1215,11 @@ impl State {
                 AppEvent::Core(CoreEvent::SessionCreated { .. }) | AppEvent::SessionsChanged => {
                     if matches!(event, AppEvent::SessionsChanged) {
                         library::search::retire_unanswered(self);
+                        // Retire held presses on session actions (fork, etc.) when
+                        // conversations are imported or replaced.
+                        if self.screen == Screen::Sessions {
+                            self.library.retire_held_presses();
+                        }
                     }
                     requested.profile = true;
                     transcript = true;
@@ -1331,7 +1339,9 @@ impl State {
                     && (self.settings.editing(settings::StagePage::Display)
                         || self.settings.editing(settings::StagePage::Discover)))
                 || ((vision_editor || providers)
-                    && self.settings.editing(settings::StagePage::Vision)))
+                    && self.settings.editing(settings::StagePage::Vision))
+                || (factorio_editor
+                    && self.settings.editing(settings::StagePage::Factorio)))
         {
             settings::apply_snapshot(self);
         }
@@ -2638,6 +2648,7 @@ impl State {
             "chat-preferences" => Some(StagePage::ChatPreferences),
             "local-inference" | "local-inference-phone" => Some(StagePage::LocalInference),
             "render-options" => Some(StagePage::RenderOptions),
+            "factorio" => Some(StagePage::Factorio),
             _ => None,
         }
     }

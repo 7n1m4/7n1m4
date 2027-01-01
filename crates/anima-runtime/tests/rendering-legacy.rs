@@ -363,7 +363,7 @@ async fn caption_and_control_strip_settings_round_trip_and_reject_malformed_shap
     let reopened = open(&paths2);
     assert!(matches!(
         reopened.handle().settings::<CaptionsSettings>().await,
-        Err(SettingsError::Storage)
+        Err(SettingsError::Invalid)
     ));
     assert!(matches!(
         reopened.handle().settings::<ControlStripSettings>().await,

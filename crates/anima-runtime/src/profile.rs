@@ -244,19 +244,20 @@ pub(crate) fn open(paths: &ProfilePaths) -> Result<(ProfileGuard, Database), Ope
     }
     let source = if existing && !empty {
         let connection = read_connection(&database_path).map_err(|error| sqlite_error(&error))?;
+        // Reject unsupported input read-only. Check again in the snapshot in
+        // case another writer committed before we obtained the reservation.
+        checked_schema(&connection)?;
+        let reservation = reserve_writer(&database_path).map_err(|error| sqlite_error(&error))?;
         connection
             .execute_batch("BEGIN DEFERRED")
             .map_err(|error| sqlite_error(&error))?;
-        let version = schema(&connection).map_err(|error| sqlite_error(&error))?;
-        if !(0..=SCHEMA_VERSION).contains(&version) {
-            return Err(OpenError::Storage);
-        }
+        let version = checked_schema(&connection)?;
         integrity(&connection, "quick_check").map_err(|error| sqlite_error(&error))?;
-        Some((connection, version))
+        Some((connection, version, reservation))
     } else {
         None
     };
-    let version = source.as_ref().map(|(_, version)| *version);
+    let version = source.as_ref().map(|(_, version, _)| *version);
     let needs_snapshot = previous.as_ref().is_none_or(|snapshot| {
         snapshot.target_schema != SCHEMA_VERSION || version.is_some_and(|v| v < SCHEMA_VERSION)
     });
@@ -267,7 +268,7 @@ pub(crate) fn open(paths: &ProfilePaths) -> Result<(ProfileGuard, Database), Ope
     if needs_snapshot {
         snapshot(
             paths,
-            source.as_ref().map(|(connection, _)| connection),
+            source.as_ref().map(|(connection, _, _)| connection),
             version,
         )?;
     }
@@ -298,6 +299,7 @@ pub(crate) fn open(paths: &ProfilePaths) -> Result<(ProfileGuard, Database), Ope
             .map_or(OpenError::Storage, sqlite_error)
     })?;
     if finish_adoption {
+        let _reservation = reserve_writer(&database_path).map_err(|error| sqlite_error(&error))?;
         let connection = read_connection(&database_path).map_err(|error| sqlite_error(&error))?;
         connection
             .execute_batch("BEGIN DEFERRED")
@@ -598,6 +600,35 @@ fn read_connection(path: &Path) -> rusqlite::Result<Connection> {
     )?;
     connection.busy_timeout(Duration::ZERO)?;
     Ok(connection)
+}
+
+// WAL readers can see an old committed image during a live write. Reserve
+// the writer slot until publication, on a separate connection because the
+// SQLite backup source cannot itself be in a write transaction. Closing the
+// reservation rolls it back without modifying any rows. Disable last-close
+// checkpointing too, so failed publication leaves existing main/WAL bytes intact.
+fn reserve_writer(path: &Path) -> rusqlite::Result<Connection> {
+    let connection = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_WRITE
+            | OpenFlags::SQLITE_OPEN_NOFOLLOW
+            | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    connection.set_db_config(
+        rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
+        true,
+    )?;
+    connection.busy_timeout(Duration::ZERO)?;
+    connection.execute_batch("BEGIN IMMEDIATE")?;
+    Ok(connection)
+}
+
+fn checked_schema(connection: &Connection) -> Result<i32, OpenError> {
+    let version = schema(connection).map_err(|error| sqlite_error(&error))?;
+    if !(0..=SCHEMA_VERSION).contains(&version) {
+        return Err(OpenError::Storage);
+    }
+    Ok(version)
 }
 
 fn sqlite_error(error: &rusqlite::Error) -> OpenError {

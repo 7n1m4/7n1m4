@@ -217,6 +217,35 @@ struct CloudStt {
     model: Option<String>,
 }
 
+/// Where a saved dictation route will send a recording, without client credentials.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TranscriptionDestination {
+    /// Audio stays on this device. This does not imply model availability.
+    LocalWhisper,
+    /// An OpenAI-compatible account, including the resolved primary instance.
+    Remote {
+        /// Exact account selector. The empty instance is spelled as :*.
+        selector: String,
+    },
+}
+
+/// Whether a device or account label may be displayed verbatim for consent.
+/// Reject suspicious labels rather than sanitizing distinct names into one.
+pub fn is_safe_recording_label(label: &str) -> bool {
+    if label.is_empty() || label.trim() != label || label.chars().any(|c| {
+        c.is_control() || matches!(c, '\u{00ad}' | '\u{061c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
+    }) {
+        return false;
+    }
+    let lower = label.to_ascii_lowercase();
+    !lower.contains("://")
+        && !lower.split(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_')
+            .any(|word| word == "bearer" || ["sk-", "ghp_", "github_pat_"].iter().any(|prefix| word.starts_with(prefix)))
+        && !label.match_indices(['=', ':']).any(|(index, _)| {
+            anima_core::providers::is_secret_config_key(&label[..index])
+        })
+}
+
 // Preparing a retained native client is reserved for actual transcription.
 // Setup checks resolve this same configuration without opening either client.
 enum TranscriptionSource {
@@ -446,6 +475,25 @@ impl VoiceRoute {
         pcm: Vec<i16>,
     ) -> Result<String, VoiceError> {
         self.transcribe_selected(pcm, Some(request)).await
+    }
+
+    /// Resolve the saved route before consent, without opening a model or a device.
+    pub async fn transcription_destination(&self) -> Result<TranscriptionDestination, VoiceError> {
+        let route = self.clone();
+        let destination = self.handle.write(move |services| {
+            route.check_input()?;
+            let (settings, account) = transcription_account(services, None)?;
+            let hint = hearing_model(&settings)?;
+            let Identity { family, instance } = account.identity;
+            if family == "whisper-local" {
+                return Ok::<_, VoiceError>(TranscriptionDestination::LocalWhisper);
+            }
+            cloud_stt(&family, &account.config, hint)?;
+            let instance = if instance.is_empty() { "*" } else { &instance };
+            Ok(TranscriptionDestination::Remote { selector: format!("{family}:{instance}") })
+        }).await?;
+        self.check_input()?;
+        Ok(destination)
     }
 
     /// Transcribe a recording on the route captured before consent or picking.
@@ -732,6 +780,16 @@ fn account(
             {
                 return Err(VoiceError::Unavailable);
             }
+            // A physical star is not addressable as an exact account. Never
+            // describe it as the empty instance when reviewing a recording.
+            if family == "whisper-local" || crate::provider_tools::cloud_transcription(family).is_some() {
+                let id = &row.instance_id;
+                if !id.is_empty() && (id == "*" || !is_safe_recording_label(id)
+                    || id.strip_prefix(family).is_some_and(|rest| rest.starts_with(':'))
+                    || crate::provider_tools::Secrets::from_config(&row.config).contains_in_metadata(id)) {
+                    return Err(VoiceError::Unavailable);
+                }
+            }
             let instance = if row.instance_id == "*" {
                 String::new()
             } else {
@@ -1000,16 +1058,15 @@ fn hearing_model(settings: &HearingSettings) -> Result<Option<&str>, VoiceError>
     }
 }
 
-fn transcription(
+fn transcription_account(
     services: &Services,
     setup: Option<SetupHearing>,
-) -> Result<TranscriptionPlan, VoiceError> {
+) -> Result<(HearingSettings, Account), VoiceError> {
     let mut settings = services
         .core
         .settings()
         .load_section::<HearingSettings>()
         .map_err(|_| VoiceError::Runtime(RuntimeError::Store))?;
-    let sample = setup.is_some();
     if let Some(request) = setup {
         request
             .apply(&mut settings)
@@ -1019,6 +1076,16 @@ fn transcription(
         .ok_or(VoiceError::Unavailable)?;
     let local = family == "whisper-local" && instance.is_none();
     let account = account(services, family, instance, local, None)?;
+    Ok((settings, account))
+}
+
+fn transcription(
+    services: &Services,
+    setup: Option<SetupHearing>,
+) -> Result<TranscriptionPlan, VoiceError> {
+    let sample = setup.is_some();
+    let (settings, account) = transcription_account(services, setup)?;
+    let family = account.identity.family.as_str();
     let language = text_field(&account.config, &["language"])?.map(str::to_owned);
     // A setup grant covers a sample, not the user's normal dictation prompt.
     let prompt = if sample {

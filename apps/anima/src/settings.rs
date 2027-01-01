@@ -21,6 +21,7 @@ mod chat_preferences;
 pub(crate) mod discover;
 mod display;
 mod emotions;
+mod factorio;
 mod health;
 mod local_inference;
 mod profile;
@@ -50,6 +51,7 @@ pub(crate) enum StagePage {
     ChatPreferences,
     LocalInference,
     RenderOptions,
+    Factorio,
 }
 
 #[derive(Clone, Copy)]
@@ -134,7 +136,7 @@ impl Target {
             ) => Area::Models,
             Self::Screen(Screen::Memory) | Self::Stage(StagePage::Signals) => Area::Memory,
             Self::Screen(Screen::Voice | Screen::Story | Screen::Integrations)
-            | Self::Stage(StagePage::ChatPreferences)
+            | Self::Stage(StagePage::ChatPreferences | StagePage::Factorio)
             | Self::ExternalTools
             | Self::Voice(_)
             | Self::StoryPreferences => Area::Modules,
@@ -163,9 +165,10 @@ impl Target {
             Self::Stage(StagePage::Signals) => Screen::Memory,
             Self::Stage(StagePage::ChatPreferences) => Screen::Chat,
             Self::Stage(StagePage::LocalInference) => Screen::Providers,
-            Self::Stage(StagePage::Vision) | Self::General | Self::ReduceMotion | Self::Login => {
-                Screen::Settings
-            }
+            Self::Stage(StagePage::Vision | StagePage::Factorio)
+            | Self::General
+            | Self::ReduceMotion
+            | Self::Login => Screen::Settings,
             Self::Stage(_) => Screen::Stage,
             Self::StoryPreferences => Screen::Story,
             Self::ExternalTools => Screen::Integrations,
@@ -473,6 +476,7 @@ pub(crate) struct Settings {
     emotions: emotions::Editor,
     signals: signals::Editor,
     vision: vision::Editor,
+    factorio: factorio::Editor,
     chat_preferences: chat_preferences::Editor,
     local_inference: local_inference::Editor,
     render_options: render_options::Editor,
@@ -509,6 +513,7 @@ impl Default for Settings {
             emotions: emotions::Editor::default(),
             signals: signals::Editor::default(),
             vision: vision::Editor::default(),
+            factorio: factorio::Editor::default(),
             chat_preferences: chat_preferences::Editor::default(),
             local_inference: local_inference::Editor::default(),
             render_options: render_options::Editor::default(),
@@ -632,6 +637,7 @@ pub(crate) fn open_stage(s: &mut State, page: StagePage) {
         StagePage::Emotions => emotions::open(s),
         StagePage::Signals => signals::open(s),
         StagePage::Vision => vision::open(s),
+        StagePage::Factorio => factorio::open(s),
         StagePage::ChatPreferences => chat_preferences::open(s),
         StagePage::LocalInference => local_inference::open(s),
         StagePage::RenderOptions => render_options::open(s),
@@ -666,6 +672,7 @@ fn close_editor(s: &mut State) {
         StagePage::Emotions => emotions::leave(s),
         StagePage::Signals => signals::leave(s),
         StagePage::Vision => vision::leave(s),
+        StagePage::Factorio => factorio::leave(s),
         StagePage::ChatPreferences => chat_preferences::leave(s),
         StagePage::LocalInference => local_inference::leave(s),
         StagePage::RenderOptions => render_options::leave(s),
@@ -781,6 +788,7 @@ pub(crate) fn committing(s: &State) -> bool {
         || emotions::saving(s)
         || signals::saving(s)
         || vision::saving(s)
+        || factorio::saving(s)
         || chat_preferences::saving(s)
         || local_inference::saving(s)
         || render_options::saving(s)
@@ -803,11 +811,13 @@ pub(crate) fn flush(s: &mut State) {
 // Otherwise surface one unresolved editor at a time, including saves made away.
 pub(crate) fn failed_editor(s: &State) -> Option<StagePage> {
     let failed = |page: &StagePage| match page {
+        StagePage::Captions => stage::caption_settings::save_failed(s),
         StagePage::Profile => s.settings.profile_failed(),
         StagePage::Display => display::save_failed(s),
         StagePage::Emotions => emotions::save_failed(s),
         StagePage::Signals => signals::save_failed(s),
         StagePage::Vision => vision::save_failed(s),
+        StagePage::Factorio => factorio::save_failed(s),
         StagePage::ChatPreferences => chat_preferences::save_failed(s),
         StagePage::LocalInference => local_inference::save_failed(s),
         StagePage::RenderOptions => render_options::save_failed(s),
@@ -883,6 +893,7 @@ pub(crate) fn studio_ready(s: &State, page: StagePage) -> bool {
         StagePage::Emotions => emotions::ready(s),
         StagePage::Signals => signals::ready(s),
         StagePage::Vision => vision::ready(s),
+        StagePage::Factorio => factorio::ready(s),
         StagePage::ChatPreferences => chat_preferences::ready(s),
         StagePage::LocalInference => local_inference::ready(s),
         StagePage::RenderOptions => render_options::ready(s),
@@ -1027,6 +1038,7 @@ pub(crate) fn apply_snapshot(s: &mut State) {
         Some(StagePage::Emotions) => emotions::refresh(s),
         Some(StagePage::Signals) => signals::refresh(s),
         Some(StagePage::Vision) => vision::refresh(s),
+        Some(StagePage::Factorio) => factorio::refresh(s),
         _ => refresh(s),
     }
 }
@@ -1818,6 +1830,7 @@ fn hub(s: &State, wide: bool) -> El {
                 | StagePage::Emotions
                 | StagePage::Signals
                 | StagePage::Vision
+                | StagePage::Factorio
                 | StagePage::ChatPreferences
                 | StagePage::LocalInference
                 | StagePage::RenderOptions => tools = tools.child(entry),
@@ -2204,6 +2217,7 @@ fn stage_pane(s: &State, route: StageRoute) -> El {
         StagePage::Emotions => emotions::view(s),
         StagePage::Signals => signals::view(s),
         StagePage::Vision => vision::view(s),
+        StagePage::Factorio => factorio::view(s),
         StagePage::ChatPreferences => chat_preferences::view(s),
         StagePage::LocalInference => local_inference::view(s),
         StagePage::RenderOptions => render_options::view(s),

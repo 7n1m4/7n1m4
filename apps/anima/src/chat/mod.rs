@@ -10,6 +10,7 @@ pub(crate) mod provider_hint;
 mod send_key;
 pub(crate) mod session_row;
 mod surfaces;
+mod tools;
 
 use drafts::retry_saves;
 pub(crate) use drafts::{flush_on_hide, pending_saves, unsaved};
@@ -217,6 +218,7 @@ pub(crate) struct Chat {
     rename: session_row::Rename,
     reply: Option<(String, String)>,
     viewer: images::Viewer,
+    describe: images::DescribeImage,
     deletion: Option<delete::Deletion>,
     delete_epoch: u64,
     suggestion_generation: u64,
@@ -226,6 +228,7 @@ pub(crate) struct Chat {
     suggestions: Vec<Suggestion>,
     saves: drafts::Saves,
     pickers: HashSet<String>,
+    tools: tools::Tools,
 }
 
 impl Default for Chat {
@@ -274,6 +277,7 @@ impl Default for Chat {
             rename: session_row::Rename::default(),
             reply: None,
             viewer: images::Viewer::default(),
+            describe: images::DescribeImage::default(),
             deletion: None,
             delete_epoch: 0,
             suggestion_generation: 0,
@@ -283,6 +287,7 @@ impl Default for Chat {
             suggestions: Vec::new(),
             saves: Default::default(),
             pickers: HashSet::new(),
+            tools: tools::Tools::default(),
         }
     }
 }
@@ -385,6 +390,7 @@ impl Chat {
         self.error = None;
         self.reply = None;
         self.viewer.close();
+        self.describe = images::DescribeImage::default();
         self.deletion = None;
         self.follows = true;
         self.add.close();
@@ -524,6 +530,9 @@ pub(crate) fn switch_session(s: &mut State, id: String) {
         return;
     }
     invalidate_filler(s);
+    // A tool grant belongs to the send it was reviewed for, never the next
+    // conversation this composer opens.
+    s.chat.tools = tools::Tools::default();
     s.voice.cancel_dictation();
     let edited = s.chat.draft.observe();
     let outgoing = s.chat.session.clone();
@@ -943,6 +952,7 @@ fn send(s: &mut State, trigger_only: bool) {
         None
     };
     poll(s);
+    let grant = s.chat.tools.grant();
     let request = ChatSendRequest {
         session_id: s.chat.session.clone(),
         content: if trigger_only {
@@ -957,7 +967,7 @@ fn send(s: &mut State, trigger_only: bool) {
         } else {
             s.chat.images.files.clone()
         },
-        tools_enabled: false,
+        tools_enabled: grant.is_some(),
         trigger_only,
         scene_hint: None,
     };
@@ -979,6 +989,11 @@ fn send(s: &mut State, trigger_only: bool) {
         trigger_only,
     };
     let admission = pacing::admission(s, trigger_only);
+    // The grant belongs to this send only; a queued or retried turn never
+    // inherits it. Clearing here also invalidates a held press on the switch.
+    if grant.is_some() {
+        s.chat.tools = tools::Tools::default();
+    }
     s.chat.draft.submitting = Some(PendingSend {
         serial: sent.serial,
         admission: admission.clone(),
@@ -1011,7 +1026,14 @@ fn send(s: &mut State, trigger_only: bool) {
                     target_session.clone_from(&request.session_id);
                 }
                 let reply = runtime
-                    .send_for_character(request, &character, revision, retry_of.as_deref(), &admission)
+                    .send_for_character_with_tools(
+                        request,
+                        &character,
+                        revision,
+                        retry_of.as_deref(),
+                        &admission,
+                        grant,
+                    )
                     .await
                     .map_err(|error| matches!(error, TurnError::Stale))?;
                 let turn = runtime.turn(&reply.session_id).await.ok().flatten();
@@ -1695,7 +1717,18 @@ fn message_actions(s: &State, id: &Arc<str>, actionable: bool, stored: bool) -> 
         return review;
     }
     let t = s.conversation_theme();
-    let mut actions = row().gap(8.0).w_full().min_w(0.0).flex_wrap();
+    // Rune resolves a release by path. An import can reuse every message ID,
+    // so retire the buttons with their history while keeping the list mounted.
+    let mut actions = row()
+        .key(format!(
+            "chat-message-actions-{}-{}-{id}",
+            s.chat.generation,
+            s.chat_navigation()
+        ))
+        .gap(8.0)
+        .w_full()
+        .min_w(0.0)
+        .flex_wrap();
     if actionable {
         let reply = id.clone();
         let copy = id.clone();
@@ -2037,6 +2070,15 @@ impl Notices {
 
 fn composer_notices(s: &State, mut panel: Notices) -> Notices {
     let t = s.conversation_theme();
+    // Mobile opens tools from View; desktop keeps the switch in the header so
+    // the composer's height still belongs to the transcript and the draft.
+    if (s.mobile || s.chat.tools.enabled()) && let Some(notice) = tools::notice(s) {
+        panel = if s.chat.tools.enabled() {
+            panel.action(notice)
+        } else {
+            panel.child(notice)
+        };
+    }
     if let Some(notice) = pacing::notice(s) {
         panel = panel.action(notice);
     }
@@ -2166,27 +2208,62 @@ fn attachment_strip(s: &State) -> El {
             );
         // A release resolves the live handler by path. Retire just the button when
         // another file or another conversation takes over the indexed slot.
-        tiles = tiles.child(
-            el().key(format!("chat-image-{index}"))
-                .size(IMAGE_SIDE, IMAGE_SIDE)
-                .radius(12.0)
-                .fill(t.subtle)
-                .child(preview)
-                .child(
-                    el().key(format!("remove-{generation}-{revision}-{index}"))
-                        .pin(None, Some(0.0), Some(0.0), None)
-                        .child(remove),
-                ),
-        );
+        let describe = el()
+            .key(format!("chat-image-describe-{index}"))
+            .role("button")
+            .label(format!("Describe image {name}, {} of {count}", index + 1))
+            .focusable(true)
+            .press_on_return()
+            .preserve_focus_on_press(true)
+            .disabled(s.chat.busy() || s.chat.describe.pending())
+            .min_h(CONTROL_SIDE)
+            .px(12.0)
+            .radius(12.0)
+            .focus_ring(2.0, 0.0, t.accent)
+            .fill(t.subtle)
+            .hover_fill(t.surface.alpha(0.12))
+            .press_fill(t.surface.alpha(0.24))
+            .on_press(move |s: &mut State, _: &mut Tx| images::describe_image(s, index))
+            .center_y()
+            .child(
+                text("Describe image")
+                    .font(t.kit.ty.small)
+                    .color(t.text)
+                    .a11y_hidden(),
+            );
+        tiles = tiles
+            .child(
+                el().key(format!("chat-image-{index}"))
+                    .size(IMAGE_SIDE, IMAGE_SIDE)
+                    .radius(12.0)
+                    .fill(t.subtle)
+                    .child(preview)
+                    .child(
+                        el().key(format!("remove-{generation}-{revision}-{index}"))
+                            .pin(None, Some(0.0), Some(0.0), None)
+                            .child(remove),
+                    ),
+            )
+            .child(describe);
     }
-    row()
+    let strip = row()
         .key("chat-attachments")
         .w_full()
         .min_w(0.0)
         .h(IMAGE_SIDE)
         .scroll_x()
         .scroll_x_wheel(true)
-        .child(tiles)
+        .child(tiles);
+    let mut column = col()
+        .key("chat-attachments-panel")
+        .w_full()
+        .min_w(0.0)
+        .gap(COMPOSER_GAP)
+        .child(strip);
+    if let Some(preview) = images::describe_preview(s) {
+        column = column.child(preview);
+    }
+    column
 }
 
 fn composer(s: &State, action_height: f32) -> El {
@@ -2431,14 +2508,21 @@ fn conversation_tools(s: &State, mut body: Notices) -> Notices {
         );
     }
     if !s.chat.session.is_empty() && !s.chat.history.is_empty() {
+        let fork = theme::button(t, "chat-fork", "Fork conversation", |s| {
+            create_conversation(s, Some(ForkPoint::All))
+        })
+        .disabled(
+            s.selecting_chat() || s.chat.busy() || s.chat.creation_blocked() || s.chat.loading,
+        )
+        .preserve_focus_on_press(true);
         body = body.action(
-            theme::button(t, "chat-fork", "Fork conversation", |s| {
-                create_conversation(s, Some(ForkPoint::All))
-            })
-            .disabled(
-                s.selecting_chat() || s.chat.busy() || s.chat.creation_blocked() || s.chat.loading,
-            )
-            .preserve_focus_on_press(true),
+            col()
+                .key(format!(
+                    "chat-conversation-actions-{}-{}",
+                    s.chat.generation,
+                    s.chat_navigation()
+                ))
+                .child(fork),
         );
     }
     if let Some(status) = s.chat.created {
@@ -2604,10 +2688,7 @@ fn rail(s: &State) -> El {
                         .px(0.)
                         .size(48.0, 48.0)
                         .radius(24.0)
-                        .border(
-                            if card.id == s.chat_card_id { 2.0 } else { 0.0 },
-                            t.accent,
-                        )
+                        .border(if card.id == s.chat_card_id { 2.0 } else { 0.0 }, t.accent)
                     },
                 ),
         );
@@ -2697,7 +2778,7 @@ fn style_menu(s: &State) -> El {
             },
         ));
     }
-    let options = menu
+    let mut options = menu
         .child(theme::button(
             t,
             "chat-feed",
@@ -2721,13 +2802,16 @@ fn style_menu(s: &State) -> El {
                 "Show timestamps"
             },
             |s| s.chat.details = !s.chat.details,
-        ))
-        .child(theme::button(
-            t,
-            "chat-style-close",
-            "Close view options",
-            |s| s.chat.style_menu = false,
         ));
+    if s.mobile && !s.chat.tools.enabled() {
+        options = options.child(tools::toggle_button(s));
+    }
+    let options = options.child(theme::button(
+        t,
+        "chat-style-close",
+        "Close view options",
+        |s| s.chat.style_menu = false,
+    ));
     let mut panel = col()
         .key("chat-style-menu")
         .role("group")
@@ -2761,7 +2845,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
         } else {
             &s.chat_name
         });
-    let header = row()
+    let mut header = row()
         .key("chat-header")
         .w_full()
         .min_w(0.0)
@@ -2804,10 +2888,13 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 character_flags::retire_surface(s);
             }
             s.chat.style_menu = !s.chat.style_menu;
-        }))
-        .child(theme::button(t, "chat-providers", "Provider", |s| {
-            s.navigate(Screen::Providers)
         }));
+    if !s.mobile && !s.chat.tools.enabled() {
+        header = header.child(tools::toggle_button(s));
+    }
+    let header = header.child(theme::button(t, "chat-providers", "Provider", |s| {
+        s.navigate(Screen::Providers)
+    }));
     let mut chat = col()
         .key("chat-conversation")
         .grow(1.0)

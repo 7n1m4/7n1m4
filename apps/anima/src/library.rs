@@ -239,6 +239,13 @@ impl Library {
         self.busy = false;
     }
 
+    pub(crate) fn retire_held_presses(&mut self) {
+        if self.busy {
+            return;
+        }
+        self.request = self.request.wrapping_add(1);
+    }
+
     pub(crate) fn cancel_session_import(&mut self) -> bool {
         if matches!(
             self.session_import,
@@ -1497,18 +1504,26 @@ fn cancel_import(s: &mut State, request: u64) {
     }
 }
 
-fn confirm_import(s: &mut State, request: u64) {
-    if !current_import(s, request) || s.library.writing_session {
+fn confirm_import(s: &mut State) {
+    if s.screen != Screen::Sessions || s.library.writing_session {
         return;
     }
     let Some(SessionImport::Review(pending)) = s.library.session_import.take() else {
         return;
     };
+    // The picker holds this request busy through review. Retire held presses
+    // (fork, etc.) without re-entering the busy gate, then hand off.
+    s.library.request = s.library.request.wrapping_add(1);
+    let request = s.library.request;
+    s.library.busy = true;
+    s.library.error = None;
+    s.library.status = None;
+    s.library.invalidate_list();
+    s.library.messages.invalidate();
+    s.library.writing_session = true;
     // Keep this request busy across the handoff. Only confirmation owns a
     // shutdown gate; a picker or blocked provider read must not hold Quit.
     s.library.session_import = Some(SessionImport::Applying);
-    s.library.messages.invalidate();
-    s.library.writing_session = true;
     s.task(
         move |runtime| async move { data::apply_import(&runtime, pending).await },
         move |s, result| {
@@ -2300,7 +2315,7 @@ fn import_review(s: &State, cx: &mut Cx<State>, pending: &data::PendingImport) -
         "session-import-confirm",
         "Import this document",
         true,
-        move |s| confirm_import(s, request),
+        move |s| confirm_import(s),
     );
     let dialog = col()
         .key("session-import-review")

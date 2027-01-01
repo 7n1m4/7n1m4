@@ -8,7 +8,7 @@ use super::{Screen, SearchItem, StagePage, State, Target, pick, route_row};
 pub(super) const STUDIO: &str = "Stage & profile";
 
 impl StagePage {
-    pub(super) const ALL: [Self; 13] = [
+    pub(super) const ALL: [Self; 14] = [
         Self::Captions,
         Self::Controls,
         Self::Models,
@@ -22,6 +22,7 @@ impl StagePage {
         Self::ChatPreferences,
         Self::LocalInference,
         Self::RenderOptions,
+        Self::Factorio,
     ];
 
     pub(super) fn destination(self) -> Destination {
@@ -146,6 +147,18 @@ impl StagePage {
                     "model placement",
                 ],
             ),
+            Self::Factorio => entry(
+                "factorio",
+                "Factorio",
+                "Save the Factorio server address, port and username, then check reachability.",
+                &[
+                    "factorio",
+                    "game server",
+                    "multiplayer",
+                    "server port",
+                    "reachability",
+                ],
+            ),
         }
     }
 }
@@ -173,7 +186,7 @@ impl Destination {
             Target::Voice(crate::voice::Panel::Speech) => "Providers (Speech)",
             Target::Voice(crate::voice::Panel::Listening) => "Providers (Hearing)",
             Target::Stage(StagePage::RenderOptions) => "Models",
-            Target::Stage(StagePage::ChatPreferences)
+            Target::Stage(StagePage::ChatPreferences | StagePage::Factorio)
             | Target::Screen(
                 Screen::Providers | Screen::Voice | Screen::Story | Screen::Integrations,
             ) => "Settings for modules",

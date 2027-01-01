@@ -1663,7 +1663,7 @@ mod tests {
             runtime.block_on(async {
                 tokio::time::timeout(
                     Duration::from_secs(5),
-                    chat.send_message_with_options_for_test(Some(&session.id), vec![], false),
+                    chat.send_message_with_options_for_test(Some(&session.id), vec![], None),
                 )
                 .await
                 .expect("scoped chat timed out")
@@ -2268,7 +2268,7 @@ mod tdd_w076_tests {
         let chat = crate::chat::ChatService::new(db);
         let (client, captured) = CaptureClient::scripted(&["Hello"]);
         chat.register_client("mock", Arc::new(client));
-        chat.send_message_with_options_for_test(Some(&session.id), vec![], false)
+        chat.send_message_with_options_for_test(Some(&session.id), vec![], None)
             .await
             .unwrap();
 

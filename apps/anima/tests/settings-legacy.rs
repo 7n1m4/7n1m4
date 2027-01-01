@@ -166,6 +166,12 @@ fn every_hub_row_has_one_readable_label_and_opens_its_own_controls() {
             Screen::Settings,
             "render-spine-scale",
         ),
+        (
+            "factorio",
+            "Factorio",
+            Screen::Settings,
+            "factorio-save",
+        ),
         ("area-card", "Character Cards", Screen::Cards, "card-new"),
         ("area-stage", "Companion Stage", Screen::Stage, "stage-chat"),
         (
@@ -467,6 +473,14 @@ fn phone_search_opens_the_named_preference_and_back_keeps_its_area_without_the_k
             "chat-stream-idle-timeout-ms",
         ),
         (
+            "modules",
+            "factorio",
+            "factorio",
+            "Settings for modules",
+            "Factorio",
+            "factorio-save",
+        ),
+        (
             "providers",
             "llama.cpp",
             "local-inference",
@@ -591,6 +605,7 @@ fn modules_search_keeps_connectors_first_then_audio_and_story_without_artistry()
             "chat-stream-idle-timeout-ms",
             "settings-back",
         ),
+        ("factorio", "Factorio", "factorio-save", "settings-back"),
     ];
     for (id, _, control, back) in modules {
         search(&mut ui, "modules");

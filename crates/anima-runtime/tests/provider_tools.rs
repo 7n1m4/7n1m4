@@ -1878,6 +1878,71 @@ async fn saved_voice_metadata_is_typed_and_never_echoes_nested_credentials() {
 }
 
 #[tokio::test]
+async fn saved_voice_designs_round_trip_and_malformed_rows_stay_untouched() {
+    let (_directory, paths, db) = profile();
+    let settings = SettingsRepo::new(db);
+    settings
+        .set("settings/voices", &json!({"designs": {}, "unknownRow": {"keep": true}}))
+        .unwrap();
+    let runtime = Runtime::open(paths).unwrap();
+    let handle = runtime.handle();
+    let saved = handle
+        .save_voice_design(
+            "kokoro-local",
+            json!({"id":"warm-1","name":"Warm","designPrompt":"a warm voice","vendor":{"tone":2}}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(saved["id"], "warm-1");
+    let catalog = handle.provider_voices("kokoro-local").await.unwrap();
+    let design = catalog
+        .voices
+        .iter()
+        .find(|voice| voice.id == "warm-1")
+        .unwrap();
+    assert_eq!(design.name, "Warm");
+    // Another provider's list never includes this design.
+    let other = handle.provider_voices("ming3-local").await.unwrap();
+    assert!(!other.voices.iter().any(|voice| voice.id == "warm-1"));
+
+    // Unknown id and wrong provider both fail closed without writing anything.
+    assert!(!handle.delete_voice_design("kokoro-local", "absent").await.unwrap());
+    assert!(!handle.delete_voice_design("ming3-local", "warm-1").await.unwrap());
+    assert_eq!(handle.voice_designs("kokoro-local").await.unwrap().len(), 1);
+
+    // Credential-shaped fields never leave the store or the returned record.
+    let masked = handle
+        .save_voice_design(
+            "kokoro-local",
+            json!({"id":"warm-1","name":"Warm","designPrompt":"a warm voice","apiKey":SECRET}),
+        )
+        .await
+        .unwrap();
+    assert!(!format!("{masked:?}").contains(SECRET));
+    let listed = handle.voice_designs("kokoro-local").await.unwrap();
+    assert!(!format!("{listed:?}").contains(SECRET));
+    assert!(!format!("{:?}", handle.provider_voices("kokoro-local").await.unwrap()).contains(SECRET));
+    let stored: Value = settings.get("settings/voices").unwrap().unwrap();
+    assert_eq!(stored["designs"]["kokoro-local"][0]["vendor"]["tone"], 2);
+    assert_eq!(stored["designs"]["kokoro-local"][0]["apiKey"], SECRET);
+    assert_eq!(stored["unknownRow"], json!({"keep": true}));
+
+    // A malformed row is never rewritten: the design operation fails closed.
+    settings
+        .set("settings/voices", &json!({"designs": {"kokoro-local": "not a list"}}))
+        .unwrap();
+    assert!(handle.voice_designs("kokoro-local").await.is_err());
+    assert!(handle
+        .save_voice_design("kokoro-local", json!({"id":"warm-2","name":"W","designPrompt":"p"}))
+        .await
+        .is_err());
+    assert!(!handle.delete_voice_design("kokoro-local", "warm-2").await.unwrap());
+    let preserved: Value = settings.get("settings/voices").unwrap().unwrap();
+    assert_eq!(preserved, json!({"designs": {"kokoro-local": "not a list"}}));
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn reviewed_engine_actions_reject_replacement_and_deletion_before_native_access() {
     let (_directory, paths, db) = profile();
     let repo = ProviderRepo::new(db);

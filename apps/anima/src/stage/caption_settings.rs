@@ -229,6 +229,16 @@ pub(crate) fn committing(s: &State) -> bool {
     s.stage.caption_editor.saving
 }
 
+pub(crate) fn save_failed(s: &State) -> bool {
+    // A failed visibility toggle has already rolled back. Only a rejected
+    // editor submission has a draft for Quit to recover.
+    s.stage
+        .caption_editor
+        .draft
+        .as_ref()
+        .is_some_and(|draft| draft.feedback == Feedback::Rejected)
+}
+
 pub(crate) fn refresh(s: &mut State) {
     if !s.interactive() {
         return;

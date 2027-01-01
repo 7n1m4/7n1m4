@@ -904,6 +904,109 @@ impl crate::RuntimeHandle {
         .await
     }
 
+    /// Saved voice designs for one provider, with credential-shaped fields removed.
+    pub async fn voice_designs(&self, provider: &str) -> Result<Vec<Value>, SettingsError> {
+        let provider = voice_design_provider(provider)?.to_owned();
+        self.read(move |services| {
+            let section = saved_section::<VoiceDesignsSettings>(&services.core.settings())?
+                .unwrap_or_default();
+            Ok(section.designs.get(&provider).cloned().unwrap_or_default())
+        })
+        .await
+    }
+
+    /// Create or replace one saved voice design under its provider. A record
+    /// with the same id keeps its untouched fields, including ones this form
+    /// never edits. Returns the saved record without any private fields.
+    pub async fn save_voice_design(
+        &self,
+        provider: &str,
+        record: Value,
+    ) -> Result<Value, SettingsError> {
+        let provider = voice_design_provider(provider)?.to_owned();
+        let incoming = record.as_object().ok_or(SettingsError::Invalid)?.clone();
+        let id = incoming
+            .get("id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .ok_or(SettingsError::Invalid)?
+            .to_owned();
+        if incoming
+            .get("designPrompt")
+            .and_then(Value::as_str)
+            .is_none()
+        {
+            return Err(SettingsError::Invalid);
+        }
+        self.write(move |services| {
+            let store = services.core.settings();
+            let mut fields = voice_design_fields(&store)?;
+            let designs = voice_design_map(&mut fields)?;
+            let list = match designs.get_mut(&provider) {
+                Some(Value::Array(list)) => list,
+                _ => designs
+                    .entry(provider.clone())
+                    .or_insert_with(|| Value::Array(Vec::new()))
+                    .as_array_mut()
+                    .ok_or(SettingsError::Invalid)?,
+            };
+            let mut saved = incoming.clone();
+            if let Some(existing) = list
+                .iter_mut()
+                .find(|row| row.get("id").and_then(Value::as_str) == Some(id.as_str()))
+            {
+                let mut merged = existing.as_object().cloned().ok_or(SettingsError::Invalid)?;
+                merged.extend(incoming);
+                saved = merged;
+                *existing = Value::Object(saved.clone());
+            } else {
+                list.push(Value::Object(saved.clone()));
+            }
+            store
+                .save(VoiceDesignsSettings::KEY, &Value::Object(fields))
+                .map_err(|_| SettingsError::Storage)?;
+            let mut visible = Value::Object(saved);
+            scrub_options(&mut visible);
+            Ok(visible)
+        })
+        .await
+    }
+
+    /// Delete one saved voice design by exact provider and design id. A row
+    /// the provider does not own is not touched, and reports `false`.
+    pub async fn delete_voice_design(
+        &self,
+        provider: &str,
+        id: &str,
+    ) -> Result<bool, SettingsError> {
+        let provider = voice_design_provider(provider)?.to_owned();
+        let id = id.trim().to_owned();
+        if id.is_empty() {
+            return Err(SettingsError::Invalid);
+        }
+        self.write(move |services| {
+            let store = services.core.settings();
+            let mut fields = voice_design_fields(&store)?;
+            let removed = match voice_design_map(&mut fields)?.get_mut(&provider) {
+                Some(Value::Array(list)) => {
+                    let before = list.len();
+                    list.retain(|row| row.get("id").and_then(Value::as_str) != Some(id.as_str()));
+                    list.len() != before
+                }
+                _ => false,
+            };
+            if !removed {
+                return Ok(false);
+            }
+            store
+                .save(VoiceDesignsSettings::KEY, &Value::Object(fields))
+                .map_err(|_| SettingsError::Storage)?;
+            Ok(true)
+        })
+        .await
+    }
+
     async fn update_checked<S: PublicSection>(
         &self,
         policy: UpdatePolicy,
@@ -1055,6 +1158,42 @@ fn public_or_default<S: PublicSection>(store: &SettingsStore) -> Result<S, Setti
         section.project_authored(&Value::Null);
         section
     }))
+}
+
+fn voice_design_provider(provider: &str) -> Result<&str, SettingsError> {
+    let provider = provider.trim();
+    if provider.is_empty()
+        || provider.contains(|c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+        || anima_core::providers::is_retired_provider_id(provider)
+    {
+        return Err(SettingsError::Invalid);
+    }
+    Ok(provider)
+}
+
+// Voice designs are stored opaque. Their row keeps every extension the views
+// do not own, so it is edited as raw JSON rather than through a typed section.
+fn voice_design_fields(store: &SettingsStore) -> Result<Map<String, Value>, SettingsError> {
+    let stored = store
+        .load_opt::<Value>(VoiceDesignsSettings::KEY)
+        .map_err(|_| SettingsError::Storage)?;
+    match stored {
+        None | Some(Value::Null) => Ok(Map::new()),
+        Some(Value::Object(fields)) => Ok(fields),
+        Some(_) => Err(SettingsError::Invalid),
+    }
+}
+
+fn voice_design_map(
+    fields: &mut Map<String, Value>,
+) -> Result<&mut Map<String, Value>, SettingsError> {
+    if !fields.contains_key("designs") {
+        fields.insert("designs".into(), Value::Object(Map::new()));
+    }
+    fields
+        .get_mut("designs")
+        .and_then(Value::as_object_mut)
+        .ok_or(SettingsError::Invalid)
 }
 
 pub(crate) fn saved_section<S: PublicSection>(

@@ -203,6 +203,36 @@ async fn guarded_rename_preserves_the_exact_inactive_conversation_across_reopen(
 }
 
 #[tokio::test]
+async fn delayed_forks_reject_reimported_history_even_when_the_anchor_survives() {
+    let (_directory, paths) = fixture(|_| {});
+    let runtime = Runtime::open(paths).unwrap();
+    let handle = runtime.handle();
+    let document = |at: i64, text: &str| {
+        let header = json!({"type":"session", "session":{
+            "id":"s", "title":"Same", "created_at":1, "updated_at":at, "metadata":{}
+        }});
+        let row = json!({"type":"message", "message":message("m", "s", "user", text, 2)});
+        format!("{header}\n{row}\n").into_bytes()
+    };
+    handle.import_session(document(3, "reviewed")).await.unwrap();
+    let reviewed = handle.history_revision("s").unwrap();
+    // The import wins the write gate after the user chooses to fork.
+    let whole = handle.fork_session("s", ForkPoint::All);
+    let prefix = handle.fork_session("s", ForkPoint::ThroughMessage("m".into()));
+    handle.import_session(document(4, "replacement")).await.unwrap();
+    let current = handle.history_revision("s").unwrap();
+    assert_ne!(current, reviewed);
+    let mut events = handle.subscribe();
+    assert!(matches!(whole.await, Err(SessionError::Changed)));
+    assert!(matches!(prefix.await, Err(SessionError::Changed)));
+    assert_eq!(handle.sessions().await.unwrap().len(), 1);
+    assert_eq!(changed(&mut events), 0);
+    let fork = handle.fork_session("s", ForkPoint::All).await.unwrap();
+    assert_eq!(handle.history(&fork.id).await.unwrap()[0].content, "replacement");
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn guarded_rename_rejects_deleted_and_replaced_rows_even_before_editor_open() {
     let (_directory, paths) = fixture(|_| {});
     let runtime = Runtime::open(paths).unwrap();

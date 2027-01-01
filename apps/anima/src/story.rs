@@ -27,6 +27,7 @@ enum Tab {
 enum Work {
     Narrative,
     Rebuild,
+    Evaluate,
 }
 
 struct Pending {
@@ -96,6 +97,8 @@ pub struct Story {
     state: Option<StoryState>,
     load_error: Option<LoadFailure>,
     premise: TextEdit,
+    evaluation: TextEdit,
+    evaluation_error: Option<&'static str>,
     pending: Option<Pending>,
     next_work: u64,
     generation_error: Option<&'static str>,
@@ -181,6 +184,8 @@ impl Story {
         self.load_error = None;
         self.character = None;
         self.premise = TextEdit::default();
+        self.evaluation = TextEdit::default();
+        self.evaluation_error = None;
         self.generation_error = None;
         self.failed_action = None;
         self.status = None;
@@ -386,6 +391,7 @@ pub(crate) fn stop(s: &mut State) {
     s.story.events_loading = false;
     s.story.confirmation = None;
     s.story.status = None;
+    s.story.evaluation_error = None;
 }
 
 fn select_character(s: &mut State, id: String) {
@@ -539,6 +545,75 @@ fn retry(s: &mut State) {
     if let Some(action) = s.story.failed_action.clone() {
         advance(s, action);
     }
+}
+
+/// Apply an explicit evaluation payload. The runtime parses, gates intimacy and
+/// replaces metrics in one serialized step, so nothing mutates on invalid input.
+fn evaluate(s: &mut State) {
+    if !s.interactive()
+        || s.screen != Screen::Story
+        || s.story.tab != Tab::Scene
+        || s.story.pending.is_some()
+        || s.story.loading
+    {
+        return;
+    }
+    let Some(state) = s.story.state.as_ref() else {
+        return;
+    };
+    let raw = s.story.evaluation.text.clone();
+    if raw.trim().is_empty() {
+        s.story.evaluation_error = Some("Paste an evaluation payload before applying it.");
+        return;
+    }
+    let character = state.character_id.clone();
+    let revision = state.revision;
+    s.story.next_work = s.story.next_work.wrapping_add(1);
+    let id = s.story.next_work;
+    s.story.pending = Some(Pending {
+        id,
+        kind: Work::Evaluate,
+        cancellation: StoryCancellation::default(),
+        story_changed: false,
+    });
+    s.story.evaluation_error = None;
+    s.story.status = None;
+    s.task(
+        move |handle| async move {
+            let result = handle.evaluate_story(&character, revision, raw).await;
+            (character, id, result)
+        },
+        |s, (character, id, result)| {
+            if !active(s, &character) {
+                return;
+            }
+            let Some(pending) = s.story.pending.take_if(|pending| pending.id == id) else {
+                return;
+            };
+            match result {
+                Ok(state) => {
+                    s.story.state = Some(state);
+                    s.story.evaluation = TextEdit::default();
+                    s.story.evaluation_error = None;
+                    s.story.status = Some("Evaluation applied.".into());
+                }
+                Err(StoryError::Stale) => {
+                    s.story.evaluation_error =
+                        Some("The story changed. This evaluation wasn’t applied.");
+                    refresh(s);
+                }
+                Err(StoryError::InvalidCharacter | StoryError::Cancelled) => refresh(s),
+                Err(_) => {
+                    s.story.evaluation_error = Some(
+                        "This payload couldn’t be evaluated. Use an intimacy, tension, or mood change; nothing has changed.",
+                    );
+                }
+            }
+            if pending.story_changed {
+                refresh(s);
+            }
+        },
+    );
 }
 
 fn cancel_work(s: &mut State, id: u64) {
@@ -973,6 +1048,26 @@ fn scene_view(s: &State) -> El {
         {
             body = body.child(theme::hint(t, &format!("Emotion: {emotion}")));
         }
+        body = body
+            .child(theme::field_changed(
+                t,
+                "story-evaluation",
+                "Evaluation payload",
+                &s.story.evaluation,
+                |s| &mut s.story.evaluation,
+                |s, _| s.story.evaluation_error = None,
+            ))
+            .child(theme::hint(
+                t,
+                "Apply JSON metrics such as an intimacy, tension, or mood change. Intimacy changes follow your story preferences. Evaluating never generates dialogue.",
+            ));
+        if let Some(error) = s.story.evaluation_error {
+            body = body.child(alert(t, "story-evaluation-error", error));
+        }
+        body = body.child(
+            theme::button(t, "story-evaluate", "Evaluate", evaluate)
+                .disabled(s.story.pending.is_some() || s.story.evaluation.text.trim().is_empty()),
+        );
         for (i, line) in state
             .transcript
             .iter()
@@ -1616,6 +1711,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
         let (key, message) = match pending.kind {
             Work::Narrative => ("story-generating", "Creating the next scene…"),
             Work::Rebuild => ("story-rebuilding", "Rebuilding daily summaries…"),
+            Work::Evaluate => ("story-evaluating", "Applying the evaluation…"),
         };
         let id = pending.id;
         header = header.child(

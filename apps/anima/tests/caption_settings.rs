@@ -267,7 +267,11 @@ fn caption_edits_preview_without_writing_then_survive_quit_and_reopen() {
     assert!(state(&tree, "caption-dock-top", "selected"));
     assert!(state(&tree, "caption-layout-multi", "selected"));
     assert_eq!(input(&tree, "caption-y"), Some("-32"));
-    assert!(tree.to_string().contains("No head tracking"));
+    assert!(state(&tree, "caption-tether", "checked"));
+    assert_eq!(input(&tree, "caption-strength"), Some("65"));
+    let guidance = tree.to_string();
+    assert!(guidance.contains("On supported VRM models"));
+    assert!(guidance.contains("when no head is available, they stay at the top centre"));
     let row = raw(&paths, CaptionsSettings::KEY);
     assert_eq!(row["futureKey"], "keep-me");
     assert_eq!(row["headTetheredCaptionOffset"]["anchor"], "left");
@@ -653,6 +657,41 @@ fn unreadable_captions_offer_retry_not_a_writable_default() {
         assert!(state(&tree, "caption-dock-top", "selected"));
         assert_eq!(raw(&paths, CaptionsSettings::KEY), repaired);
     }
+}
+
+#[test]
+fn quit_recovers_a_rejected_caption_save_after_back_and_allows_retry() {
+    let (_dir, paths, runtime) = seed(json!({"fontSize": 100}), true);
+    let mut ui = app("settings", runtime);
+    edit(&mut ui);
+    replace(&mut ui, "caption-font", "145");
+    let db = rusqlite::Connection::open(paths.data.join("airi.sqlite")).unwrap();
+    db.execute_batch("BEGIN IMMEDIATE").unwrap();
+    press(&mut ui, "caption-save");
+    press(&mut ui, "settings-back");
+    assert!(ui.find(ROUTE).is_some());
+    ui.request_quit(rune::QuitReason::User);
+    ui.frame(DT);
+    assert!(ui.state.runtime_handle().is_some());
+    db.execute_batch("COMMIT").unwrap();
+    until_view(&mut ui, |ui| {
+        assert!(ui.state.runtime_handle().is_some(), "lost rejected caption save on quit");
+        let tree = ui.accessibility_json();
+        node(&tree, "caption-error").is_some() && !state(&tree, "caption-save", "disabled")
+    });
+    ui.request_quit(rune::QuitReason::User);
+    ui.frame(DT);
+    let tree = ui.accessibility_json();
+    assert_eq!(input(&tree, "caption-font"), Some("145"));
+    assert!(!tree.to_string().contains("private write diagnostic"));
+    assert_eq!(stored(&ui).font_size, 100.);
+    db.execute_batch("DROP TRIGGER deny_caption; DROP TRIGGER deny_caption_update;")
+        .unwrap();
+    drop(db);
+    save(&mut ui);
+    assert_eq!(stored(&ui).font_size, 145.);
+    ui.request_quit(rune::QuitReason::User);
+    until_view(&mut ui, |ui| ui.state.runtime_handle().is_none());
 }
 
 #[test]

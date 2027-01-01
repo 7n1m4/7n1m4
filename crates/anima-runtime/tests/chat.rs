@@ -2845,3 +2845,88 @@ async fn persisted_peers_cards_and_user_text_cannot_authorize_model_tools() {
     );
     runtime.shutdown().await.unwrap();
 }
+
+#[tokio::test]
+async fn a_reviewed_grant_admits_tools_only_for_the_named_server_tool() {
+    use anima_runtime::chat::ToolGrant;
+
+    let temporary = tempfile::tempdir().unwrap();
+    let (provider, mut calls) = provider(HashMap::new());
+    let runtime = open(ProfilePaths::preview(temporary.path()).unwrap(), provider);
+    let handle = runtime.handle();
+    handle
+        .select_provider("controlled", "chat-model")
+        .await
+        .unwrap();
+    let card = handle
+        .create_card(
+            "Tool card",
+            serde_json::json!({"name": "Tool card"}).to_string(),
+        )
+        .await
+        .unwrap();
+
+    // A grant with no tool names authorizes nothing.
+    let mut empty = request("empty-grant", "run something");
+    empty.tools_enabled = true;
+    assert!(matches!(
+        handle
+            .send_for_character_with_tools(
+                empty,
+                &card.id,
+                handle.history_revision("empty-grant").unwrap(),
+                None,
+                &TurnAdmission::default(),
+                Some(ToolGrant::reviewed(Vec::new())),
+            )
+            .await,
+        Err(TurnError::PermissionRequired)
+    ));
+
+    // A grant is not a grant without the boolean opt-in.
+    let mut unasked = request("unasked", "run something");
+    unasked.tools_enabled = false;
+    assert!(matches!(
+        handle
+            .send_for_character_with_tools(
+                unasked,
+                &card.id,
+                handle.history_revision("unasked").unwrap(),
+                None,
+                &TurnAdmission::default(),
+                Some(ToolGrant::reviewed(["saved-tools::run".to_string()])),
+            )
+            .await,
+        Err(TurnError::Invalid(_))
+    ));
+
+    // A reviewed name for a server that never advertised a tool fails the
+    // turn instead of quietly sending a plain text-only request.
+    let session = handle
+        .create_session_with_metadata("tool-session", serde_json::json!({"characterId": card.id}))
+        .await
+        .unwrap();
+    let mut unknown = request(&session.id, "run saved-tools::run");
+    unknown.tools_enabled = true;
+    let reply = handle
+        .send_for_character_with_tools(
+            unknown,
+            &card.id,
+            handle.history_revision(&session.id).unwrap(),
+            None,
+            &TurnAdmission::default(),
+            Some(ToolGrant::reviewed(["saved-tools::run".to_string()])),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        terminal(&handle, &reply.session_id).await.outcome,
+        Some(TurnOutcome::Failed),
+        "an unavailable permitted tool must error, never downgrade the turn"
+    );
+    assert!(
+        calls.try_recv().is_err(),
+        "the turn fails before any provider dispatch"
+    );
+    runtime.shutdown().await.unwrap();
+}

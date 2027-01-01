@@ -786,6 +786,13 @@ fn assert_scene_row(ui: &mut Runtime<anima_app::State>, key: &str, name: &str, s
             && e.text.as_deref() == Some("Selected")
     });
     assert_eq!(marker.is_some(), selected, "wrong selection for {name}");
+    let tree = ui.accessibility_json();
+    let choice = keyed(&tree, key).expect("background choice must be accessible");
+    let announced = choice
+        .get("states")
+        .and_then(Value::as_array)
+        .is_some_and(|states| states.iter().any(|s| s.as_str() == Some("selected")));
+    assert_eq!(announced, selected, "wrong accessible selection for {name}");
     if let Some(marker) = marker {
         let [w, h] = marker.text_size.unwrap();
         assert!(
@@ -877,6 +884,7 @@ fn scene_names_and_actions_fit_beside_selection_on_narrow_and_desktop_stages() {
             panel,
             &format!("{prefix}-long-name"),
         );
+        assert_scene_row(&mut ui, "stage-scene-builtin:cozy-tea-corner", cozy, false);
         reveal_scene_action(&mut ui, "stage-clear-background");
         let elements = ui.elements();
         let field = scene_element(&elements, "stage-tint-field");

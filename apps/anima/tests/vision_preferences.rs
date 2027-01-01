@@ -142,9 +142,13 @@ impl Editor {
     }
 
     fn replace(&mut self, text: &str) {
+        self.replace_field(FIELD, text);
+    }
+
+    fn replace_field(&mut self, key: &str, text: &str) {
         self.ui.update(|_, tx| {
-            tx.scroll_into_view(FIELD);
-            tx.focus(FIELD, true);
+            tx.scroll_into_view(key);
+            tx.focus(key, true);
         });
         self.ui.frame(DT);
         self.ui.key(KeyEvent {
@@ -159,9 +163,45 @@ impl Editor {
         self.ui.paste(text);
         self.ui.frame(DT);
         let tree = self.ui.accessibility_json();
-        assert_eq!(value(node(&tree, FIELD).unwrap()), Some(text));
+        assert_eq!(value(node(&tree, key).unwrap()), Some(text));
         assert_eq!(number_errors(&tree), 0, "editing must clear prior feedback");
     }
+}
+
+#[test]
+fn vision_provider_model_and_context_window_save_without_a_temperature_edit() {
+    let row = json!({
+        "activeProvider": "openai", "activeModel": "image",
+        "activeAdvanced": {"temperature": 0.2, "token": PRIVATE}
+    });
+    let mut app = Editor::new(&row);
+    let tree = app.open();
+    assert_eq!(value(node(&tree, "vision-provider").unwrap()), Some("openai"));
+    assert_eq!(value(node(&tree, "vision-model").unwrap()), Some("image"));
+    assert_eq!(
+        value(node(&tree, "vision-context-window").unwrap()),
+        Some("1")
+    );
+    app.replace_field("vision-provider", "openai:work");
+    app.replace_field("vision-model", "vision-v2");
+    app.replace_field("vision-context-window", "3");
+    app.press("vision-save");
+    app.wait_for("vision-saved");
+    let (writes, saved): (i64, Json) = app
+        .db
+        .query_row(
+            "select (select count(*) from vision_writes), value from settings where key = ?1",
+            [VisionSettings::KEY],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .map(|(writes, raw): (i64, String)| (writes, serde_json::from_str(&raw).unwrap()))
+        .unwrap();
+    assert_eq!(writes, 1);
+    assert_eq!(saved["activeProvider"], json!("openai:work"));
+    assert_eq!(saved["activeModel"], json!("vision-v2"));
+    assert_eq!(saved["contextWindow"], json!(3));
+    assert_eq!(saved["activeAdvanced"]["temperature"], json!(0.2));
+    assert_eq!(saved["activeAdvanced"]["token"], json!(PRIVATE));
 }
 
 #[test]

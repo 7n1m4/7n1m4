@@ -5,6 +5,7 @@
 //! bound to their originating runtime (and, for history, conversation); they
 //! are not serialized transport objects. Manual snapshots belong to transfer.
 
+use std::future::Future;
 use std::sync::Weak;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -15,8 +16,10 @@ use serde_json::{json, Value};
 use crate::{AppEvent, RuntimeError, RuntimeHandle};
 
 mod images;
+mod preview;
 mod search;
 
+pub use preview::SessionPreview;
 pub use search::{SessionSearch, SessionSearchCancellation, SessionSearchHit};
 
 const CHAT_SETTINGS: &str = "settings/chat";
@@ -176,6 +179,9 @@ pub enum SessionError {
     /// An accepted turn still owns this conversation.
     #[error("retry deletion when the current turn has finished")]
     Busy,
+    /// More than 200 session identifiers were requested in one call.
+    #[error("Too many conversations requested at once.")]
+    TooManySessions,
 }
 
 impl From<anyhow::Error> for SessionError {
@@ -572,14 +578,22 @@ impl RuntimeHandle {
     ///
     /// Source title, metadata and ordered message payloads are unchanged. A
     /// selected message belongs to the source, not to a visible page's index.
-    pub async fn fork_session(
+    pub fn fork_session(
         &self,
         session_id: &str,
         point: ForkPoint,
-    ) -> Result<StoredSession, SessionError> {
+    ) -> impl Future<Output = Result<StoredSession, SessionError>> + Send + '_ {
+        // Sample the reviewed history revision now, before any await, so an
+        // interleaved import, deletion or scrub is rejected under the gate.
+        let reviewed = self.history_revision(session_id);
         let session_id = session_id.to_owned();
+        async move {
+        let reviewed = reviewed?;
         self.write(move |services| {
             valid_id(&session_id)?;
+            if services.turns.history_revision(&session_id) != reviewed {
+                return Err(SessionError::Changed);
+            }
             let fork = services.core.db.with_connection(|connection| {
                 let transaction = connection.unchecked_transaction()?;
                 let source = load_session(connection, &session_id)?.ok_or(SessionError::NotFound)?;
@@ -637,6 +651,7 @@ impl RuntimeHandle {
             services.publish(AppEvent::SessionsChanged);
             Ok(fork)
         }).await
+        }
     }
 
     /// Read the persisted active session, treating a blank or orphaned choice as absent.

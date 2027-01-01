@@ -31,6 +31,7 @@ use rune::{
 use serde_json::Value;
 
 use crate::settings::{self, StagePage, discover};
+use crate::theme::Selected;
 use crate::{Screen, State, theme};
 
 const MISSING_FILE: &str = "The model file does not exist on this device.";
@@ -1806,6 +1807,7 @@ pub(crate) fn scene_controls(s: &State) -> El {
                     false,
                     move |s| select_scene(s, Some(id.clone())),
                 )
+                .selected(selected)
                 .disabled(busy)
                 .grow(1.0),
             );

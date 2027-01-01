@@ -78,6 +78,38 @@ pub enum TurnError {
     Runtime(#[from] RuntimeError),
 }
 
+/// Single-use local permission for model tool use on one turn.
+///
+/// Only a reviewed `server::tool` name reaches the core allowlist. The value is
+/// not cloneable, serializable or storable, so no saved boolean, peer, card or
+/// earlier turn can reuse or outlive it.
+pub struct ToolGrant(Vec<String>);
+
+impl ToolGrant {
+    /// Build a grant from explicitly reviewed `server::tool` names.
+    ///
+    /// Call this only from an explicit local user action; a saved boolean,
+    /// peer, card field or model output must never reach it. Malformed names
+    /// are dropped, and a grant naming nothing grants nothing.
+    pub fn reviewed(names: impl IntoIterator<Item = String>) -> Self {
+        Self(
+            names
+                .into_iter()
+                .filter(|name| match name.split_once(anima_mcp::TOOL_NAME_SEPARATOR) {
+                    Some((server, tool)) => !server.is_empty() && !tool.is_empty(),
+                    None => false,
+                })
+                .collect(),
+        )
+    }
+}
+
+impl Accepted {
+    fn tool_names(&self) -> Option<&[String]> {
+        (!self.tools.is_empty()).then_some(self.tools.as_slice())
+    }
+}
+
 /// One composer's submission, shared with its Stop action until the receipt
 /// arrives. Use a fresh admission for every send, including retries.
 #[derive(Clone, Default)]
@@ -517,6 +549,8 @@ struct Accepted {
     provider: Option<(String, ProviderConfig, String)>,
     persona: String,
     chat: anima_core::ChatService,
+    // The turn's reviewed allowlist; empty means no tool grant was given.
+    tools: Vec<String>,
 }
 
 fn optional_text(text: &str) -> Option<String> {
@@ -643,6 +677,7 @@ fn accept(
     services: &Services,
     mut request: ChatSendRequest,
     selection: Option<Selection>,
+    tools: Vec<String>,
 ) -> Result<Accepted, TurnError> {
     let session_id = (!request.session_id.is_empty()).then_some(request.session_id.as_str());
     if selection
@@ -794,6 +829,7 @@ fn accept(
         provider,
         persona,
         chat,
+        tools,
     })
 }
 
@@ -835,7 +871,7 @@ async fn generate(services: &Services, accepted: &Accepted) -> TurnOutcome {
         accepted.user_id.as_deref(),
         turn.cancel.clone(),
         request.gen_ui,
-        request.tools_enabled,
+        accepted.tool_names(),
         &request.attachments,
         request.trigger_only,
         request.scene_hint.as_deref(),
@@ -897,9 +933,10 @@ impl RuntimeHandle {
     /// With no explicit persona, the session's saved character supplies it;
     /// only unscoped sessions inherit the stage's active card. Character,
     /// profile and grounding context are captured before any capacity await.
-    /// A model-tool boolean is not local authority and is rejected.
+    /// A model-tool boolean is not local authority: without an explicit
+    /// reviewed [`ToolGrant`] the request is rejected before persistence.
     pub async fn send(&self, request: ChatSendRequest) -> Result<ChatSendReply, TurnError> {
-        self.submit(request, None).await
+        self.submit(request, None, None).await
     }
 
     /// Admit only against the conversation and speaker seen by the composer.
@@ -913,6 +950,21 @@ impl RuntimeHandle {
         revision: u64,
         retry_of: Option<&str>,
         admission: &TurnAdmission,
+    ) -> Result<ChatSendReply, TurnError> {
+        self.send_for_character_with_tools(request, character, revision, retry_of, admission, None)
+            .await
+    }
+
+    /// Like [`Self::send_for_character`], with the turn's explicit reviewed
+    /// [`ToolGrant`]. Only this entry admits model tool use.
+    pub async fn send_for_character_with_tools(
+        &self,
+        request: ChatSendRequest,
+        character: &str,
+        revision: u64,
+        retry_of: Option<&str>,
+        admission: &TurnAdmission,
+        tools: Option<ToolGrant>,
     ) -> Result<ChatSendReply, TurnError> {
         if retry_of.is_some()
             && (!request.trigger_only
@@ -929,7 +981,7 @@ impl RuntimeHandle {
             retry_of: retry_of.map(str::to_owned),
             admission: admission.clone(),
         };
-        self.submit(request, Some(selection)).await
+        self.submit(request, Some(selection), tools).await
     }
 
     /// Cached generation of the stored conversation, independent of streaming
@@ -942,17 +994,29 @@ impl RuntimeHandle {
         &self,
         request: ChatSendRequest,
         selection: Option<Selection>,
+        tools: Option<ToolGrant>,
     ) -> Result<ChatSendReply, TurnError> {
         request.validate().map_err(TurnError::Invalid)?;
-        // StartConsent only authorizes an explicitly named local peer start.
-        // It is not model authority; no per-turn tool grant exists here.
-        if request.tools_enabled {
-            return Err(TurnError::PermissionRequired);
-        }
+        // A saved boolean, peer or card field is not local authority. Only an
+        // explicit reviewed grant admits a tool-using turn, and only the names
+        // it lists reach the core allowlist.
+        let allowlist = match (request.tools_enabled, tools) {
+            (false, None) => Vec::new(),
+            (false, Some(_)) => {
+                return Err(TurnError::Invalid(
+                    "a tool grant requires opting this turn into tools",
+                ));
+            }
+            (true, None) => return Err(TurnError::PermissionRequired),
+            (true, Some(grant)) if grant.0.is_empty() => {
+                return Err(TurnError::PermissionRequired);
+            }
+            (true, Some(grant)) => grant.0,
+        };
         let permit = self.acquire()?;
         let executor = tokio::runtime::Handle::try_current().map_err(|_| RuntimeError::Worker)?;
         self.write(move |services| {
-            let accepted = accept(services, request, selection)?;
+            let accepted = accept(services, request, selection, allowlist)?;
             let reply = ChatSendReply {
                 session_id: accepted.turn.session_id.clone(),
                 message_id: accepted.turn.message_id.clone(),

@@ -26,6 +26,7 @@ use anima_core::{
     settings::{AudioDeviceSettings, HearingDetectionMode, HearingSettings, SpeechSettings},
 };
 use anima_runtime::{
+    engines::{TranscriptionDestination, is_safe_recording_label},
     settings::SettingsError,
     voice::{Pcm, VoiceError, VoiceRoute, is_virtual_provider},
 };
@@ -139,6 +140,24 @@ impl DraftTarget {
 struct MicRequest {
     id: u64,
     target: DraftTarget,
+    review: Option<RecordingReview>,
+}
+
+#[derive(PartialEq, Eq)]
+struct RecordingReview {
+    input: String,
+    destination: TranscriptionDestination,
+}
+
+impl RecordingReview {
+    fn disclosure(&self) -> String {
+        let input = if self.input.is_empty() { "No microphone selected" } else { &self.input };
+        let destination = match &self.destination {
+            TranscriptionDestination::LocalWhisper => "Whisper on this device. Audio stays on this device.".to_owned(),
+            TranscriptionDestination::Remote { selector } => format!("Audio goes to remote account {selector} for transcription."),
+        };
+        format!("Saved input · {input}\n{destination}")
+    }
 }
 
 struct Capture {
@@ -227,6 +246,7 @@ pub struct VoiceView {
     device_saved: bool,
     device_visit: u64,
     input_route: Option<VoiceRoute>,
+    destination: Option<TranscriptionDestination>,
     dirty: [u8; 3],
     edits: [u64; 3],
     saving: [bool; 3],
@@ -261,6 +281,14 @@ impl VoiceView {
     fn select_panel(&mut self, panel: Panel) {
         self.reveal_hearing_provider = false;
         if self.panel != panel {
+            if self.panel == Panel::Playground && self.picking.is_some() {
+                self.picking = None;
+                // Opening the picker leaves the last completed transcript and
+                // its name visible until a new recording is actually chosen.
+                if self.picked_transcript.is_none() {
+                    self.picked_name = None;
+                }
+            }
             self.cancel_preview();
             self.mic_test.cancel();
             self.device_visit = self.device_visit.wrapping_add(1);
@@ -437,23 +465,47 @@ impl VoiceView {
         false
     }
 
+    fn recording_review(&self) -> Result<RecordingReview, &'static str> {
+        if self.load_errors[1] || self.load_errors[2] {
+            return Err("Reload your listening and device settings before trying again.");
+        }
+        let audio = self.audio.as_ref().ok_or("Load audio settings before listening.")?;
+        let input = &audio.selected_input_device;
+        if !input.is_empty() && (!is_safe_recording_label(input) || ambiguous(&self.input_devices, input)) {
+            return Err("Choose a uniquely named microphone with a readable name in Listening and save it.");
+        }
+        let destination = self.destination.clone().ok_or("Cannot verify the saved transcription account. Check the account and model in Listening before recording.")?;
+        Ok(RecordingReview { input: input.clone(), destination })
+    }
+
     fn request_mic(&mut self, target: DraftTarget) {
         if self.loading.is_none() && self.reject_retired_input() {
             return;
         }
+        self.error = None;
+        let review = if self.loading.is_some() {
+            None
+        } else {
+            match self.recording_review() {
+                Ok(review) => Some(review),
+                Err(message) => {
+                    self.error = Some(message);
+                    None
+                }
+            }
+        };
         self.serial = self.serial.wrapping_add(1);
         self.pending_mic = Some(MicRequest {
             id: self.serial,
             target,
+            review,
         });
-        self.error = None;
     }
 
     // A queued Allow or Cancel belongs only to the prompt that rendered it.
-    fn take_mic_request(&mut self, id: u64) -> Option<DraftTarget> {
+    fn take_mic_request(&mut self, id: u64) -> Option<MicRequest> {
         self.pending_mic
             .take_if(|request| request.id == id)
-            .map(|request| request.target)
     }
 
     fn playground_input_busy(&self) -> bool {
@@ -619,6 +671,7 @@ pub(crate) fn refresh(s: &mut State) {
         s.voice.error = Some(INPUT_CHANGED);
     }
     let route = s.runtime_handle().and_then(|h| h.voice_route().ok());
+    let review_route = route.clone();
     let work = Work::new(&mut s.voice.serial);
     let ticket = work.ticket.clone();
     s.voice.loading = Some(work);
@@ -628,15 +681,16 @@ pub(crate) fn refresh(s: &mut State) {
             if ticket.cancelled() {
                 return None;
             }
-            let (hearing, audio, accounts) = tokio::join!(
+            let (hearing, audio, accounts, destination) = tokio::join!(
                 runtime.settings::<HearingSettings>(),
                 runtime.settings::<AudioDeviceSettings>(),
                 runtime.audition_accounts(),
+                async { review_route.as_ref()?.transcription_destination().await.ok() },
             );
-            Some((ticket, hearing, audio, accounts))
+            Some((ticket, hearing, audio, accounts, destination))
         },
         |s, result| {
-            let Some((ticket, hearing, audio, accounts)) = result else {
+            let Some((ticket, hearing, audio, accounts, destination)) = result else {
                 return;
             };
             if ticket.cancelled() {
@@ -646,6 +700,7 @@ pub(crate) fn refresh(s: &mut State) {
             v.loading = None;
             v.audition.install(accounts);
             v.input_route = route;
+            v.destination = destination;
             v.load_errors[1] = hearing.is_err();
             v.load_errors[2] = audio.is_err();
             let reset = std::mem::take(&mut v.resetting_hearing);
@@ -657,6 +712,11 @@ pub(crate) fn refresh(s: &mut State) {
             }
             if let Ok(value) = audio {
                 v.install_audio(value);
+            }
+            // Chat can ask before the first load. Give the resolved prompt a
+            // fresh path so a press begun while loading cannot approve it.
+            if let Some(request) = v.pending_mic.take() {
+                v.request_mic(request.target);
             }
         },
     );
@@ -1103,12 +1163,17 @@ pub(crate) fn listen(s: &mut State) {
 }
 
 fn allow_mic(s: &mut State, id: u64) {
-    let Some(target) = s.voice.take_mic_request(id) else {
+    let Some(request) = s.voice.take_mic_request(id) else {
         return;
     };
     let Some(route) = s.voice.authorized_input() else {
         return;
     };
+    if request.review.is_none() || request.review != s.voice.recording_review().ok() {
+        s.voice.error = Some(INPUT_CHANGED);
+        return;
+    }
+    let target = request.target;
     let Some(audio) = s.voice.audio.as_ref() else {
         s.voice.error = Some("Load audio settings before listening.");
         return;
@@ -1194,7 +1259,11 @@ fn finish_dictation(s: &mut State, ticket: &Ticket, result: Result<String, Voice
         return;
     }
     let value = match result {
-        Ok(value) if value.trim().is_empty() => return,
+        Ok(value) if value.trim().is_empty() => {
+            s.voice.error =
+                Some("No words were recognized. Speak closer to the microphone and try again.");
+            return;
+        }
         Ok(value) => value,
         Err(error) => {
             s.voice.error = Some(audio_error(&error));
@@ -1460,7 +1529,11 @@ async fn picked_audio(
 }
 
 fn pick_wav(s: &mut State, tx: &mut Tx) {
-    if !s.ready() || s.voice.playground_input_busy() {
+    if !s.ready()
+        || s.screen != crate::Screen::Voice
+        || s.voice.panel != Panel::Playground
+        || s.voice.playground_input_busy()
+    {
         return;
     }
     let Some(route) = s.voice.authorized_input() else {
@@ -1537,6 +1610,9 @@ fn pick_wav(s: &mut State, tx: &mut Tx) {
                     return;
                 }
                 match result {
+                    Ok((_, transcript)) if transcript.trim().is_empty() => {
+                        s.voice.error = Some("No words were recognized. Choose a recording with clear speech and try again.");
+                    }
                     Ok((name, transcript)) => {
                         s.voice.picked_name = Some(name);
                         s.voice.picked_transcript = Some(transcript);
@@ -1998,22 +2074,32 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
             let id = request.id;
             // Rune resolves a held press by path at release, before the handler
             // can check its request ID. A new prompt must have a new path.
-            let actions = col()
+            let mut actions = col()
                 .key(format!("voice-mic-request-{id}"))
                 .w_full()
-                .gap(16.0)
-                .child(theme::primary(
+                .gap(16.0);
+            if request.review.is_some() || v.loading.is_some() {
+                actions = actions.child(theme::primary(
                     t,
                     "voice-mic-allow",
                     "Allow and listen",
                     move |s| allow_mic(s, id),
-                ))
-                .child(theme::button(t, "voice-mic-cancel", "Not now", move |s| {
+                ).disabled(v.loading.is_some() || request.review.is_none()));
+            }
+            actions = actions.child(theme::button(t, "voice-mic-cancel", "Not now", move |s| {
                     s.voice.take_mic_request(id);
                 }));
+            let disclosure = if v.loading.is_some() {
+                "Checking your saved microphone and transcription account…".to_owned()
+            } else if let Some(review) = &request.review {
+                review.disclosure()
+            } else {
+                "Check your saved microphone and transcription settings in Listening.".to_owned()
+            };
             body = body.child(col().key("voice-mic-consent").w_full().gap(16.0).padding(16.0).fill(t.surface).radius(16.0)
-                .child(theme::title(t, "Allow dictation with your saved transcription provider?"))
-                .child(theme::hint(t, "Only your saved, explicitly selected input is used, for up to 30 seconds. Leaving this page, pausing, or Stop ends capture. Nothing starts again automatically."))
+                .child(theme::title(t, "Allow dictation for one recording?"))
+                .child(theme::hint(t, &disclosure))
+                .child(theme::hint(t, "Record for up to 30 seconds. Leaving this page, pausing, or Stop ends capture. Nothing starts again automatically."))
                 .child(actions));
         }
         if let Some(capture) = &v.capture {
@@ -2374,6 +2460,57 @@ mod tests {
             capturing: true,
             finishing: false,
         });
+    }
+
+    #[cfg(feature = "ui-test")]
+    #[test]
+    fn empty_dictation_offers_recovery_and_preserves_the_draft() {
+        // Let the real consent and Finish buttons own each capture, but never
+        // drive a hardware task. Deliver only the external recognition result.
+        let parked = queued();
+        let mut ui = ready_voice();
+        ui.update(|s, _| {
+            s.executor = parked.handle().clone();
+            let audio = s.voice.audio.as_mut().unwrap();
+            audio.selected_input_device = "Studio mic".into();
+            audio.input_enabled = true;
+            s.voice.hearing.as_mut().unwrap().active_provider = "whisper-local".into();
+            crate::chat::dictated(s, "Unsent draft".into());
+        });
+        ui.frame(0.);
+        let before = crate::chat::persist(&ui.state).unwrap();
+        assert_eq!(before.1, "Unsent draft");
+        for words in [" \n\t", "on retry"] {
+            ui.click("voice-listen");
+            assert!(ui.find("voice-mic-consent").is_some());
+            ui.click("voice-mic-allow");
+            ui.click("voice-mic-finish");
+            ui.update(|s, _| {
+                let capture = s.voice.capture.as_ref().unwrap();
+                assert!(capture.finishing);
+                let ticket = capture.work.ticket.clone();
+                finish_dictation(s, &ticket, Ok(words.into()));
+            });
+            ui.frame(0.);
+            assert!(ui.find("voice-mic-finish").is_none());
+            if words.trim().is_empty() {
+                assert_eq!(crate::chat::persist(&ui.state).as_ref(), Some(&before));
+                assert!(ui.find("voice-dictation-final-0").is_none());
+                let tree = ui.accessibility_json().to_string();
+                assert!(
+                    ui.find("voice-error").is_some()
+                        && tree.contains("No words were recognized")
+                        && tree.contains("try again")
+                );
+            }
+        }
+        assert!(ui.find("voice-error").is_none());
+        assert!(ui.find("voice-dictation-final-0").is_some());
+        assert!(ui.find("voice-dictation-final-1").is_none());
+        assert_eq!(
+            crate::chat::persist(&ui.state),
+            Some((before.0, "Unsent draft on retry".into()))
+        );
     }
 
     #[cfg(feature = "ui-test")]

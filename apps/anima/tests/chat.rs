@@ -1943,7 +1943,7 @@ const DELETE_CANCEL: &str = "chat-delete-cancel";
 // An imported ID can be the same word as a confirmation action.
 const DELETE_TARGET: &str = "chat-delete-open-confirm";
 
-async fn import_delete_rows(
+async fn import_chat_rows(
     handle: &anima_runtime::RuntimeHandle,
     session: &str,
     rows: &[(&str, &str)],
@@ -1995,7 +1995,7 @@ fn open_delete_review(rt: &mut Runtime<State>, key: &'static str) {
 #[test]
 fn message_delete_keeps_duplicate_reply_draft_and_attachment_until_its_own_confirm() {
     let (_root, executor, mut rt, handle, session, _) = fixture(ChatSendMode::Enter);
-    executor.block_on(import_delete_rows(
+    executor.block_on(import_chat_rows(
         &handle,
         &session,
         &[("kept", "Again"), ("confirm", "Again")],
@@ -2072,7 +2072,7 @@ fn message_delete_keeps_duplicate_reply_draft_and_attachment_until_its_own_confi
 fn message_delete_blocks_new_chat_and_recovers_from_a_failed_write() {
     let (root, executor, mut rt, handle, session, _) =
         fixture_scene("legacy", ChatSendMode::Enter, None);
-    executor.block_on(import_delete_rows(
+    executor.block_on(import_chat_rows(
         &handle,
         &session,
         &[("confirm", "Quote me")],
@@ -2152,7 +2152,7 @@ fn message_delete_phone_rejects_held_review_and_same_id_replacement() {
     rt.set_viewport((390., 844.), 1.);
     rt.set_safe_area([47., 0., 34., 0.]);
     let import =
-        |body: &str| executor.block_on(import_delete_rows(&handle, &session, &[("confirm", body)]));
+        |body: &str| executor.block_on(import_chat_rows(&handle, &session, &[("confirm", body)]));
     let history = || executor.block_on(handle.history(&session)).unwrap();
     import("Old message");
     wait_for(&mut rt, |tree| {
@@ -2215,6 +2215,183 @@ fn message_delete_phone_rejects_held_review_and_same_id_replacement() {
         node(tree, "chat-empty").is_some() && composer_ready(tree)
     });
     assert!(history().is_empty());
+}
+
+#[test]
+fn held_message_reply_rejects_same_id_replacement() {
+    let (_dir, executor, mut rt, handle, source, _) = fixture(ChatSendMode::Enter);
+    hold_across_import(&mut rt, &executor, &handle, &source, "reply-anchor");
+    rt.click("reply-anchor");
+    rt.frame(DT);
+    assert_fresh_quote(&rt);
+}
+
+#[test]
+fn held_message_copy_source_rejects_same_id_replacement() {
+    let (_dir, executor, mut rt, handle, source, _) = fixture(ChatSendMode::Enter);
+    hold_across_import(&mut rt, &executor, &handle, &source, "chat-copy-anchor");
+    rt.click("chat-copy-anchor");
+    assert_eq!(rt.take_copy_request().as_deref(), Some("New message"));
+    assert_eq!(editor(&rt), "Still writing");
+}
+
+#[test]
+fn held_message_fork_rejects_same_id_replacement() {
+    fork_after_import("chat-fork-anchor", &["New message"]);
+}
+
+#[test]
+fn held_conversation_fork_rejects_same_id_replacement() {
+    fork_after_import("chat-fork", &["New message", "Later message"]);
+}
+
+fn fork_after_import(key: &'static str, expected: &[&str]) {
+    let (_dir, executor, mut rt, handle, source, _) = fixture(ChatSendMode::Enter);
+    let before = executor.block_on(handle.sessions()).unwrap().len();
+    hold_across_import(&mut rt, &executor, &handle, &source, key);
+    assert_eq!(executor.block_on(handle.sessions()).unwrap().len(), before);
+    assert_eq!(
+        executor
+            .block_on(handle.active_session())
+            .unwrap()
+            .unwrap()
+            .id,
+        source
+    );
+
+    rt.click(key);
+    wait_for(&mut rt, |tree| {
+        composer_ready(tree)
+            && node(tree, "chat-created").is_some()
+            && text_in(tree, "New message")
+            && executor
+                .block_on(handle.active_session())
+                .unwrap()
+                .is_some_and(|row| row.id != source)
+    });
+    let fork = executor.block_on(handle.active_session()).unwrap().unwrap();
+    assert_eq!(
+        executor.block_on(handle.sessions()).unwrap().len(),
+        before + 1
+    );
+    let rows = executor.block_on(handle.history(&fork.id)).unwrap();
+    assert_eq!(
+        rows.iter()
+            .map(|row| row.content.as_str())
+            .collect::<Vec<_>>(),
+        expected
+    );
+    assert!(editor(&rt).is_empty());
+}
+
+fn hold_across_import(
+    rt: &mut Runtime<State>,
+    executor: &tokio::runtime::Runtime,
+    handle: &anima_runtime::RuntimeHandle,
+    source: &str,
+    key: &'static str,
+) {
+    rt.set_viewport((1000., 900.), 1.);
+    let replace = |rt: &mut Runtime<State>, body: &str| {
+        executor.block_on(import_chat_rows(
+            handle,
+            source,
+            &[("anchor", body), ("tail", "Later message")],
+        ));
+        wait_for(rt, |tree| {
+            composer_ready(tree)
+                && node(tree, "message-anchor").is_some_and(|row| text_in(row, body))
+                && node(tree, key).is_some()
+                && !is_disabled(tree, key)
+        });
+    };
+    replace(rt, "Old message");
+    replace_draft(rt, "Still writing");
+    reveal_phone_action(rt, key);
+    let (x, y) = rt.find(key).unwrap();
+    rt.pointer_move(x, y);
+    rt.pointer_down(x, y);
+    rt.frame(DT);
+    assert!(rt.pressing());
+    replace(rt, "New message");
+    rt.settle_all();
+    rt.frame(0.);
+    assert_eq!(rt.find(key), Some((x, y)));
+
+    // A stale fork can finish before we inspect its pending state. Keep the
+    // writer parked across release so an admitted fork must disable the action.
+    let parked = key
+        .starts_with("chat-fork")
+        .then(|| park_writer(executor, handle));
+    rt.pointer_up(x, y);
+    rt.frame(DT);
+    let tree = rt.accessibility_json();
+    if let Some(release) = parked {
+        release.send(()).unwrap();
+        assert!(
+            node(&tree, key).is_some() && !is_disabled(&tree, key),
+            "stale {key} was admitted"
+        );
+    }
+    assert!(rt.take_copy_request().is_none());
+    assert_eq!(editor(rt), "Still writing");
+    assert!(node(&tree, "chat-reply-preview").is_none());
+}
+
+fn assert_fresh_quote(rt: &Runtime<State>) {
+    let draft = editor(rt);
+    assert!(draft.contains("Still writing") && draft.contains("> New message\n\n"));
+    assert!(!draft.contains("Old message"));
+    let tree = rt.accessibility_json();
+    assert!(text_in(
+        node(&tree, "chat-reply-preview").unwrap(),
+        "New message"
+    ));
+}
+
+#[test]
+fn held_swipe_reply_rejects_same_id_replacement() {
+    let (_dir, executor, mut rt, handle, source, _) =
+        fixture_scene("phone", ChatSendMode::Enter, None);
+    rt.set_viewport((390., 844.), 1.);
+    rt.set_safe_area([47., 0., 34., 0.]);
+    let replace = |rt: &mut Runtime<State>, body: &str| {
+        executor.block_on(import_chat_rows(&handle, &source, &[("anchor", body)]));
+        wait_for(rt, |tree| {
+            composer_ready(tree)
+                && node(tree, "message-anchor").is_some_and(|row| text_in(row, body))
+        });
+    };
+    replace(&mut rt, "Old message");
+    replace_draft(&mut rt, "Still writing");
+    assert!(rt.back_gesture(rune::BackGestureEvent::Committed));
+    rt.frame(DT);
+    assert!(!phone_element(&rt.elements(), "composer").focused);
+    let swipe_origin = |rt: &mut Runtime<State>| {
+        rt.settle_all();
+        rt.frame(0.);
+        let [x, y, w, h] = phone_element(&rt.elements(), "message-anchor").visible;
+        assert!(w > 160. && h > 0.);
+        (x + w - 8., y + h * 0.5)
+    };
+    let (x, y) = swipe_origin(&mut rt);
+    rt.touch(1, rune::TouchPhase::Started, x, y, 1.);
+    rt.touch(1, rune::TouchPhase::Moved, x - 80., y, 1.05);
+    rt.frame(DT);
+    replace(&mut rt, "New message");
+    assert_eq!(swipe_origin(&mut rt), (x, y));
+    rt.touch(1, rune::TouchPhase::Ended, x - 80., y, 1.1);
+    rt.frame(DT);
+    assert_eq!(editor(&rt), "Still writing");
+    assert!(rt.find("chat-reply-preview").is_none());
+    assert!(!phone_element(&rt.elements(), "composer").focused);
+
+    rt.touch(2, rune::TouchPhase::Started, x, y, 2.);
+    rt.touch(2, rune::TouchPhase::Moved, x - 80., y, 2.05);
+    rt.touch(2, rune::TouchPhase::Ended, x - 80., y, 2.1);
+    rt.frame(DT);
+    assert_fresh_quote(&rt);
+    assert!(phone_element(&rt.elements(), "composer").focused);
 }
 
 #[test]
@@ -3981,6 +4158,97 @@ fn switching_sessions_during_a_pending_save_preserves_both_drafts() {
     );
 }
 
+struct DescribeProvider {
+    requests: Mutex<Vec<ChatRequest>>,
+    outcome: Result<&'static str, &'static str>,
+}
+
+#[async_trait::async_trait]
+impl ChatProvider for DescribeProvider {
+    fn id(&self) -> &str {
+        "describe"
+    }
+    async fn models(&self) -> Result<Vec<ModelInfo>, LlmError> {
+        Ok(Vec::new())
+    }
+    async fn stream(&self, request: ChatRequest) -> Result<ChatStream, LlmError> {
+        self.requests.lock().unwrap().push(request);
+        match self.outcome {
+            Ok(text) => Ok(Box::pin(futures_util::stream::iter([
+                Ok(ChatChunk::text(text)),
+                Ok(ChatChunk::finish("stop")),
+            ]))),
+            Err(message) => Err(LlmError::Provider(message.into())),
+        }
+    }
+}
+
+#[test]
+fn describe_image_shows_caption_without_touching_the_draft_or_history() {
+    let provider = Arc::new(DescribeProvider {
+        requests: Mutex::new(Vec::new()),
+        outcome: Ok("a red square on white"),
+    });
+    let (_directory, executor, mut rt, handle, id, _) =
+        fixture_with_provider(ChatSendMode::Enter, Some(provider.clone()));
+    executor
+        .block_on(handle.update::<anima_core::settings::VisionSettings>(|vision| {
+            vision.active_provider = "openai-compatible".into();
+            vision.active_model = "controlled".into();
+        }))
+        .unwrap();
+    rt.click("composer");
+    type_text(&mut rt, "keep my draft");
+    pick_chat_images(
+        &mut rt,
+        vec![FileHandle::from_bytes("swatch.png", tiny_png(RED))],
+    );
+    rt.click("chat-image-describe-0");
+    wait_for(&mut rt, |tree| node(tree, "chat-image-description").is_some());
+    let tree = rt.accessibility_json();
+    assert!(text_in(&tree, "a red square on white"));
+    assert_eq!(editor(&rt), "keep my draft");
+    assert!(node(&tree, "chat-image-0").is_some());
+    assert!(executor.block_on(handle.history(&id)).unwrap().is_empty());
+    let requests = provider.requests.lock().unwrap();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].messages[0].images.len(), 1);
+    assert_eq!(requests[0].model, "controlled");
+}
+
+#[test]
+fn describe_image_failure_shows_safe_text_and_keeps_the_selected_image() {
+    let provider = Arc::new(DescribeProvider {
+        requests: Mutex::new(Vec::new()),
+        outcome: Err("sk-live-secret rejected the request"),
+    });
+    let (_directory, executor, mut rt, handle, id, _) =
+        fixture_with_provider(ChatSendMode::Enter, Some(provider.clone()));
+    executor
+        .block_on(handle.update::<anima_core::settings::VisionSettings>(|vision| {
+            vision.active_provider = "openai-compatible".into();
+            vision.active_model = "controlled".into();
+        }))
+        .unwrap();
+    rt.click("composer");
+    type_text(&mut rt, "keep my draft");
+    pick_chat_images(
+        &mut rt,
+        vec![FileHandle::from_bytes("swatch.png", tiny_png(RED))],
+    );
+    rt.click("chat-image-describe-0");
+    wait_for(&mut rt, |tree| {
+        node(tree, "chat-image-describe-error").is_some()
+    });
+    let tree = rt.accessibility_json();
+    assert!(text_in(&tree, "Could not describe this image. Try again."));
+    assert!(!text_in(&tree, "sk-live-secret"));
+    assert_eq!(editor(&rt), "keep my draft");
+    assert!(node(&tree, "chat-image-0").is_some());
+    assert!(node(&tree, "chat-image-description").is_none());
+    assert!(executor.block_on(handle.history(&id)).unwrap().is_empty());
+}
+
 const RED: [u8; 4] = [255, 0, 0, 255];
 const BLUE: [u8; 4] = [0, 0, 255, 255];
 
@@ -5073,6 +5341,108 @@ fn settings_refresh_preserves_new_draft_edits() {
     rt.update(|state, _| state.refresh());
     wait_for(&mut rt, |tree| field_value(tree, "composer") == "new draft");
     assert_eq!(editor(&rt), "new draft");
+}
+
+// The test executable doubles as a disposable stdio MCP peer.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn chat_tools_peer() {
+    use std::io::{BufRead, Write};
+    const PREFIX: &str = "ANIMA_CHAT_TOOLS_PEER";
+    if std::env::var_os(PREFIX).is_none() {
+        return;
+    }
+    let mut out = std::io::stdout().lock();
+    writeln!(out).unwrap();
+    for line in std::io::stdin().lock().lines() {
+        let Ok(line) = line else { break };
+        let Ok(request) = serde_json::from_str::<serde_json::Value>(&line) else {
+            continue;
+        };
+        let Some(id) = request.get("id") else { continue };
+        let mut reply = match request["method"].as_str().unwrap_or_default() {
+            "initialize" => serde_json::json!({"result": {
+                "protocolVersion": "2024-11-05", "capabilities": {"tools": {}},
+                "serverInfo": {"name": "chat-peer", "version": "1"}
+            }}),
+            "tools/list" => serde_json::json!({"result": {"tools": [
+                {"name": "echo", "description": "Echo", "inputSchema": {"type": "object"}}
+            ]}}),
+            _ => serde_json::json!({"error": {"code": -32601, "message": "unsupported"}}),
+        };
+        reply["id"] = id.clone();
+        reply["jsonrpc"] = serde_json::json!("2.0");
+        writeln!(out, "{reply}").unwrap();
+        out.flush().unwrap();
+    }
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[test]
+fn chat_tool_permission_is_per_turn_and_cleared_by_revoke_or_switch() {
+    use anima_runtime::integrations::{IntegrationKind, McpEdit, SecretUpdate};
+
+    if std::env::var_os("ANIMA_CHAT_TOOLS_PEER").is_some() {
+        chat_tools_peer();
+        return;
+    }
+    let (_directory, executor, mut rt, handle, first, second) = fixture(ChatSendMode::Enter);
+    executor
+        .block_on(handle.save_mcp(McpEdit {
+            name: "peer".into(),
+            enabled: true,
+            command: SecretUpdate::Set(std::env::current_exe().unwrap().to_str().unwrap().into()),
+            args: Some(vec![
+                "--exact".into(),
+                "chat_tool_permission_is_per_turn_and_cleared_by_revoke_or_switch".into(),
+                "--quiet".into(),
+                "--nocapture".into(),
+            ]),
+            env: Some(
+                [("ANIMA_CHAT_TOOLS_PEER".to_string(), "1".to_string())]
+                    .into_iter()
+                    .collect(),
+            ),
+            ..McpEdit::default()
+        }))
+        .unwrap();
+    let consent = handle
+        .confirm_integration_start(IntegrationKind::Mcp, "peer")
+        .unwrap();
+    executor.block_on(handle.mcp_start("peer", consent)).unwrap();
+
+    let tree = rt.accessibility_json();
+    assert!(
+        node(&tree, "chat-tools-toggle").is_some() && !has_state(&tree, "chat-tools-toggle", "checked"),
+        "tools start off"
+    );
+    rt.click("chat-tools-toggle");
+    wait_for(&mut rt, |tree| node(tree, "chat-tool-peer::echo").is_some());
+    rt.click("chat-tool-peer::echo");
+    rt.frame(DT);
+    assert!(has_state(&rt.accessibility_json(), "chat-tool-peer::echo", "checked"));
+
+    // Switching conversations drops the grant.
+    rt.update(|state, _| state.open_session(second.clone()));
+    wait_for(&mut rt, |tree| {
+        node(tree, "chat-tools-toggle").is_some()
+            && !has_state(tree, "chat-tools-toggle", "checked")
+    });
+
+    // Opting in again and sending consumes the grant: the next turn is off.
+    rt.click("chat-tools-toggle");
+    wait_for(&mut rt, |tree| node(tree, "chat-tool-peer::echo").is_some());
+    rt.click("chat-tool-peer::echo");
+    rt.frame(DT);
+    rt.click("composer");
+    type_text(&mut rt, "use the tool");
+    rt.click("send");
+    wait_for(&mut rt, |tree| {
+        !has_state(tree, "chat-tools-toggle", "checked")
+            && node(tree, "chat-tool-peer::echo").is_none()
+    });
+    assert!(node(&rt.accessibility_json(), "chat-tools-toggle").is_some());
+    executor.block_on(handle.mcp_stop("peer")).unwrap();
+    let _ = first;
 }
 
 #[test]

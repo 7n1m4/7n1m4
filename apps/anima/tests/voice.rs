@@ -1111,6 +1111,87 @@ fn stale_listening_model_is_rejected_before_refresh_and_discard_keeps_the_vad_ed
 }
 
 #[test]
+fn microphone_consent_reviews_the_saved_input_and_exact_destination_for_both_actions() {
+    let mut ui = app();
+    let handle = ui.state.runtime_handle().unwrap();
+    run(handle.update::<AudioDeviceSettings>(|audio| {
+        audio.selected_input_device = "Studio USB".into();
+        audio.input_enabled = true;
+    })).unwrap();
+    for instance in ["", "studio"] {
+        run(handle.save_provider(ProviderEdit {
+            id: TRANSCRIPTION.into(),
+            instance_id: instance.into(),
+            enabled: true,
+            primary: instance == "studio",
+            base_url: Some("https://example.invalid/v1".into()),
+            api_key: Some("fixture-secret".into()),
+            model: "test-model".into(),
+            ..Default::default()
+        })).unwrap();
+    }
+    for (selection, destination) in [
+        ("whisper-local".into(), "Whisper on this device".to_owned()),
+        (TRANSCRIPTION.into(), format!("{TRANSCRIPTION}:studio")),
+        (format!("{TRANSCRIPTION}:*"), format!("{TRANSCRIPTION}:*")),
+    ] {
+        run(handle.update::<HearingSettings>(move |s| s.active_provider = selection)).unwrap();
+        press(&mut ui, "voice-refresh");
+        pump_until(&mut ui, |ui| ui.find("voice-loading").is_none());
+        press(&mut ui, "voice-tab-listening");
+        type_into(&mut ui, "voice-input", "Unsaved microphone");
+        press(&mut ui, "voice-tab-playground");
+        for (start, prompt, cancel) in [
+            ("voice-listen", "voice-mic-consent", "voice-mic-cancel"),
+            ("voice-test-mic", "voice-test-consent", "voice-test-cancel"),
+        ] {
+            press(&mut ui, start);
+            let tree = ui.accessibility_json();
+            let review = node(&tree, prompt).unwrap().to_string();
+            assert!(review.contains("Studio USB") && review.contains(&destination));
+            assert_eq!(review.contains("remote account"), destination.starts_with(TRANSCRIPTION));
+            assert!(!review.contains("Unsaved microphone"));
+            assert!(!review.contains("fixture-secret") && !review.contains("example.invalid"));
+            assert!(ui.find("voice-mic-opening").is_none() && ui.find("voice-test-status").is_none());
+            if destination.ends_with(":studio") {
+                ui.update(|_, tx| tx.scroll_into_view(prompt));
+                ui.frame(DT);
+                capture::save(&mut ui, "ANIMA_CT_MIC_CAPTURE_DIR", "voice-scroll", prompt);
+            }
+            press(&mut ui, cancel);
+        }
+    }
+}
+
+#[test]
+fn microphone_consent_blocks_unreviewable_input_or_destination_before_capture() {
+    for (input, provider) in [
+        ("sk-do-not-disclose", "whisper-local"),
+        ("Studio USB", "openai-audio-transcription:missing"),
+    ] {
+        let mut page = Devices::open(|db| {
+            set_row(db, AudioDeviceSettings::KEY, audio(input, "", true));
+            set_row(db, HearingSettings::KEY, json!({"activeProvider":provider}));
+        });
+        let ui = &mut page.ui;
+        press(ui, "voice-tab-playground");
+        for (start, allow, error) in [
+            ("voice-listen", "voice-mic-allow", "voice-error"),
+            ("voice-test-mic", "voice-test-allow", "voice-test-error"),
+        ] {
+            press(ui, start);
+            assert!(ui.find(allow).is_none());
+            assert!(ui.find(error).is_some());
+            assert!(!ui.accessibility_json().to_string().contains("sk-do-not-disclose"));
+            assert!(ui.find("voice-mic-opening").is_none() && ui.find("voice-test-status").is_none());
+            if start == "voice-listen" {
+                press(ui, "voice-mic-cancel");
+            }
+        }
+    }
+}
+
+#[test]
 fn microphone_requires_explicit_consent_and_an_input_choice_even_when_start_is_requested() {
     let mut rt = app();
     rt.click("voice-listen");
@@ -1261,6 +1342,9 @@ fn retired_transcription_account_blocks_recording_and_dictation_without_switchin
     assert_eq!(stored_hearing(&page), saved);
 }
 
+// Mono 16 kHz s16 WAVE with two signed samples.
+const RECORDING: &[u8] = b"RIFF\x28\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x80\x3e\0\0\0\x7d\0\0\x02\0\x10\0data\x04\0\0\0\x00\x40\x00\xc0";
+
 struct HeldRecording {
     started: std::sync::mpsc::Sender<()>,
     release: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
@@ -1268,7 +1352,7 @@ struct HeldRecording {
 
 impl rune::FileHandleProvider for HeldRecording {
     fn size(&self) -> Option<u64> {
-        Some(48)
+        Some(RECORDING.len() as u64)
     }
 
     fn reader(&self) -> std::io::Result<Box<dyn std::io::Read + Send>> {
@@ -1278,16 +1362,13 @@ impl rune::FileHandleProvider for HeldRecording {
             .unwrap()
             .recv_timeout(Duration::from_secs(3))
             .map_err(std::io::Error::other)?;
-        // Valid mono 16 kHz s16 WAVE with two signed samples.
-        let bytes = b"RIFF\x28\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x80\x3e\0\0\0\x7d\0\0\x02\0\x10\0data\x04\0\0\0\x00\x40\x00\xc0";
-        Ok(Box::new(std::io::Cursor::new(bytes.as_slice())))
+        Ok(Box::new(std::io::Cursor::new(RECORDING)))
     }
 }
 
-#[test]
-fn recording_held_across_an_external_hearing_change_is_cancelled_before_dispatch() {
-    let mut rt = app();
-    let handle = rt.state.runtime_handle().unwrap();
+fn hold_recording(
+    rt: &mut Runtime<State>,
+) -> (std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>) {
     let (started, reading) = std::sync::mpsc::channel();
     let (release, held) = std::sync::mpsc::channel();
     rt.click("voice-pick-wav");
@@ -1301,6 +1382,189 @@ fn recording_held_across_an_external_hearing_change_is_cancelled_before_dispatch
     .unwrap();
     rt.frame(DT);
     reading.recv_timeout(Duration::from_secs(3)).unwrap();
+    (release, reading)
+}
+
+// Only the external recognition service is synthetic. Exercise the real file
+// selection, decoder, route, provider request and completion in the app.
+fn transcription_playground() -> (Runtime<State>, std::net::TcpListener) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let mut ui = app();
+    let handle = ui.state.runtime_handle().unwrap();
+    run(handle.save_provider(ProviderEdit {
+        id: TRANSCRIPTION.into(),
+        instance_id: "test".into(),
+        enabled: true,
+        base_url: Some(format!("http://{}/v1", listener.local_addr().unwrap())),
+        ..Default::default()
+    }))
+    .unwrap();
+    run(handle.update::<HearingSettings>(|hearing| {
+        hearing.active_provider = format!("{TRANSCRIPTION}:test");
+        hearing.active_model = "whisper-1".into();
+    }))
+    .unwrap();
+    press(&mut ui, "voice-refresh");
+    pump_until(&mut ui, |ui| ui.find("voice-loading").is_none());
+    (ui, listener)
+}
+
+fn answer_transcription(listener: &std::net::TcpListener, expected_wav: &[u8], text: &str) {
+    use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
+
+    let timeout = Duration::from_secs(3);
+    let deadline = Instant::now() + timeout;
+    let mut stream = loop {
+        match listener.accept() {
+            Ok((stream, _)) => break stream,
+            Err(err) if err.kind() == ErrorKind::WouldBlock => {
+                assert!(Instant::now() < deadline, "no transcription request");
+                std::thread::yield_now();
+            }
+            Err(err) => panic!("accept transcription: {err}"),
+        }
+    };
+    stream.set_nonblocking(false).unwrap();
+    stream.set_read_timeout(Some(timeout)).unwrap();
+    stream.set_write_timeout(Some(timeout)).unwrap();
+    let mut reader = BufReader::new((&stream).take(16 * 1024));
+    let mut headers = String::new();
+    while !headers.ends_with("\r\n\r\n") {
+        assert_ne!(reader.read_line(&mut headers).unwrap(), 0);
+    }
+    assert!(headers.starts_with("POST /v1/audio/transcriptions "));
+    let length = headers
+        .lines()
+        .find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            name.eq_ignore_ascii_case("content-length")
+                .then(|| value.trim().parse::<usize>().unwrap())
+        })
+        .unwrap();
+    assert!(length <= 16 * 1024);
+    let mut body = vec![0; length];
+    reader.read_exact(&mut body).unwrap();
+    assert!(
+        body.windows(expected_wav.len())
+            .any(|wav| wav == expected_wav),
+        "unexpected recording reached transcription"
+    );
+    let reply = json!({"text": text}).to_string();
+    write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}", reply.len()).unwrap();
+}
+
+fn complete_wav(
+    ui: &mut Runtime<State>,
+    listener: &std::net::TcpListener,
+    wav: &[u8],
+    words: &str,
+) {
+    ui.resolve_file_dialog_handle(Some(rune::FileHandle::from_bytes("fresh.wav", wav)))
+        .unwrap();
+    ui.frame(DT);
+    answer_transcription(listener, wav, words);
+    pump_until(ui, |ui| {
+        ui.find("voice-error").is_some() || ui.find("voice-picked-transcript").is_some()
+    });
+}
+
+fn assert_recording_words(ui: &Runtime<State>, words: &str) {
+    assert!(ui.find("voice-error").is_none());
+    assert!(ui.elements().iter().any(|e| !e.exiting
+        && !e.flying
+        && e.key.as_deref() == Some("voice-picked-transcript")
+        && e.text.as_deref() == Some(words)));
+}
+
+#[test]
+fn wav_choice_after_a_tab_round_trip_is_ignored() {
+    let mut ui = app();
+    press(&mut ui, "voice-pick-wav");
+    assert!(ui.file_dialog().is_some());
+    press(&mut ui, "voice-tab-listening");
+    press(&mut ui, "voice-tab-playground");
+    ui.resolve_file_dialog_handle(Some(rune::FileHandle::from_bytes("private.wav", RECORDING)))
+        .unwrap();
+    ui.frame(DT);
+    let tree = ui.accessibility_json();
+    assert!(!tree.to_string().contains("private.wav"));
+    assert!(node(&tree, "voice-picked-transcript").is_none());
+    assert!(node(&tree, "voice-error").is_none());
+    press(&mut ui, "voice-pick-wav");
+    assert!(ui.file_dialog().is_some());
+    ui.resolve_file_dialog_handle(None).unwrap();
+    ui.frame(DT);
+}
+
+#[test]
+fn wav_read_is_retired_when_leaving_playground() {
+    let (mut ui, listener) = transcription_playground();
+    let route = ui.state.runtime_handle().unwrap().voice_route().unwrap();
+    type_into(&mut ui, "voice-test-text", "Unplayed voice sample");
+    let (release, reading) = hold_recording(&mut ui);
+    assert!(
+        ui.accessibility_json()
+            .to_string()
+            .contains("recording.wav")
+    );
+    press(&mut ui, "voice-tab-listening");
+    press(&mut ui, "voice-tab-playground");
+    assert!(
+        !route.input_changed() && !route.output_changed(),
+        "tab exit must not stop all audio"
+    );
+    assert_eq!(value(&ui, "voice-test-text"), "Unplayed voice sample");
+    assert!(
+        ui.find("voice-picked-name").is_none(),
+        "abandoned recording is still selected"
+    );
+    press(&mut ui, "voice-pick-wav");
+    assert!(
+        ui.file_dialog().is_some(),
+        "a fresh choice must be possible before the old read returns"
+    );
+    release.send(()).unwrap();
+    // The provider owns the last sender until the blocking read has returned.
+    assert_eq!(
+        reading.recv_timeout(Duration::from_secs(3)),
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
+    );
+    ui.frame(DT);
+    assert!(ui.find("voice-picked-name").is_none());
+    assert!(ui.find("voice-picked-transcript").is_none());
+    assert!(ui.find("voice-error").is_none());
+    let mut fresh = RECORDING.to_vec();
+    fresh[45] = 0x20; // Distinguish the fresh PCM from the abandoned recording.
+    complete_wav(&mut ui, &listener, &fresh, "New selection");
+    assert_recording_words(&ui, "New selection");
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+}
+
+#[test]
+fn empty_wav_transcription_offers_recovery_without_inserting_a_transcript() {
+    let (mut ui, listener) = transcription_playground();
+    press(&mut ui, "voice-pick-wav");
+    complete_wav(&mut ui, &listener, RECORDING, " \n\t");
+    let tree = ui.accessibility_json();
+    let error = node(&tree, "voice-error")
+        .expect("silence needs feedback")
+        .to_string();
+    assert!(error.contains("No words were recognized") && error.contains("recording"));
+    assert!(node(&tree, "voice-picked-transcript").is_none());
+    press(&mut ui, "voice-pick-wav");
+    complete_wav(&mut ui, &listener, RECORDING, "Words on retry");
+    assert_recording_words(&ui, "Words on retry");
+}
+
+#[test]
+fn recording_held_across_an_external_hearing_change_is_cancelled_before_dispatch() {
+    let mut rt = app();
+    let handle = rt.state.runtime_handle().unwrap();
+    let (release, _) = hold_recording(&mut rt);
     run(handle.update::<HearingSettings>(|s| {
         s.active_provider = "openai-audio-transcription:missing".into()
     }))
@@ -1365,19 +1629,7 @@ fn stop_all_revokes_a_held_recording_and_a_fresh_choice_survives() {
     let mut rt = app();
     let handle = rt.state.runtime_handle().unwrap();
     let before = handle.voice_route().unwrap();
-    let (started, reading) = std::sync::mpsc::channel();
-    let (release, held) = std::sync::mpsc::channel();
-    rt.click("voice-pick-wav");
-    rt.resolve_file_dialog_handle(Some(rune::FileHandle::from_provider(
-        "recording.wav",
-        HeldRecording {
-            started,
-            release: std::sync::Mutex::new(held),
-        },
-    )))
-    .unwrap();
-    rt.frame(DT);
-    reading.recv_timeout(Duration::from_secs(3)).unwrap();
+    let (release, _) = hold_recording(&mut rt);
     assert!(rt.file_dialog().is_none());
     assert!(
         rt.elements()
