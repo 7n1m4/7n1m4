@@ -29,8 +29,12 @@ tracing = { workspace = true }
 ort = { workspace = true, optional = true }
 
 [dev-dependencies]
+rune-audio = { workspace = true }
 tempfile = { workspace = true }
 tokio = { workspace = true, features = [
   "macros",
-  "rt-multi-thread"
+  "rt-multi-thread",
+  "net",
+  "io-util",
+  "time"
 ] }

@@ -7,13 +7,22 @@
 //! not re-exported, so WAV/PCM conversion is exercised via the `speech-noop`
 //! synthesizer, which wraps raw PCM16 into a 44-byte RIFF/PCM WAV header
 //! (`wav_from_pcm16(&[], 24_000, 1)`). Corrupt and empty audio are rejected at
-//! the config/synthesize boundary; no live network is used.
+//! the config/synthesize boundary and by the `rune_audio` WAV decoder. Network
+//! use is confined to a `127.0.0.1:0` loopback server.
+
+use std::net::SocketAddr;
+use std::sync::{Arc, Mutex};
 
 use anima_speech::{
-    build_tts_client, AudioFormat, SynthesizeOptions, TtsProviderConfig, TtsProviderKind,
+    build_tts_client, AudioFormat, SpeechError, SpeechSynthesizer, SynthesizeOptions,
+    TtsProviderConfig, TtsProviderKind,
 };
 use bytes::Bytes;
-use futures_util::{stream, StreamExt as _};
+use futures_util::StreamExt as _;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::oneshot;
+use tokio::task::JoinHandle;
 
 const NOOP_SAMPLE_RATE: u32 = 24_000;
 const NOOP_CHANNELS: u16 = 1;
@@ -78,6 +87,10 @@ async fn wav_via_noop_is_valid_empty_riff_pcm() {
     assert_riff_pcm_header(&wav, 0, NOOP_SAMPLE_RATE, NOOP_CHANNELS);
     assert_eq!(wav.len(), WAV_HEADER_LEN);
     assert!(wav[WAV_HEADER_LEN..].is_empty());
+    // Empty PCM: the data chunk carries no samples and the RIFF size covers
+    // the header alone (36 + 0).
+    assert_eq!(u32_le(&wav, 40), 0, "data chunk size = 0 for empty PCM");
+    assert_eq!(u32_le(&wav, 4), 36, "RIFF size = 36 + 0");
 }
 
 #[tokio::test]
@@ -95,14 +108,6 @@ async fn wav_via_noop_single_chunk_then_stream_terminates() {
         .flat_map(|c| c.unwrap().to_vec())
         .collect();
     assert_eq!(wav.len(), WAV_HEADER_LEN);
-}
-
-#[tokio::test]
-async fn wav_via_noop_empty_pcm_zero_data_chunk() {
-    // Empty PCM input wraps to a valid WAV whose data chunk carries no samples.
-    let wav = collect_noop_wav().await;
-    assert_eq!(u32_le(&wav, 40), 0, "data chunk size = 0 for empty PCM");
-    assert_eq!(u32_le(&wav, 4), 36, "RIFF size = 36 + 0");
 }
 
 #[tokio::test]
@@ -137,37 +142,40 @@ async fn wav_header_magic_and_chunk_ids_at_expected_offsets() {
 
 #[tokio::test]
 async fn wav_corrupt_magic_is_detectable_at_known_offsets() {
-    // Corrupting either container magic invalidates the header; detectable at
-    // fixed offsets without a full decoder.
+    // Corrupting any container marker must be refused by the WAV decoder, not
+    // merely visible as different bytes at a known offset.
     let wav = collect_noop_wav().await;
+    assert!(
+        rune_audio::decode_wav(&wav).is_ok(),
+        "uncorrupted noop WAV must decode"
+    );
 
-    let mut bad_riff = wav.clone();
-    bad_riff[0..4].copy_from_slice(b"NOPE");
-    assert_ne!(&bad_riff[0..4], b"RIFF");
-
-    let mut bad_wave = wav.clone();
-    bad_wave[8..12].copy_from_slice(b"NOPE");
-    assert_ne!(&bad_wave[8..12], b"WAVE");
-
-    let mut bad_fmt = wav.clone();
-    bad_fmt[12..16].copy_from_slice(b"NOPE");
-    assert_ne!(&bad_fmt[12..16], b"fmt ");
-
-    let mut bad_data = wav.clone();
-    bad_data[36..40].copy_from_slice(b"NOPE");
-    assert_ne!(&bad_data[36..40], b"data");
+    for (label, offset) in [("RIFF", 0), ("WAVE", 8), ("fmt ", 12), ("data", 36)] {
+        let mut bad = wav.clone();
+        bad[offset..offset + 4].copy_from_slice(b"NOPE");
+        assert!(
+            rune_audio::decode_wav(&bad).is_err(),
+            "corrupted {label} chunk must be rejected by the decoder"
+        );
+    }
 }
 
 #[tokio::test]
 async fn wav_truncated_below_header_is_rejected() {
-    // A WAV shorter than 44 bytes cannot carry a complete RIFF/PCM header.
+    // A WAV shorter than 44 bytes cannot carry a complete RIFF/PCM header, and
+    // the decoder must refuse every such length instead of guessing.
     let wav = collect_noop_wav().await;
+    assert!(rune_audio::decode_wav(&wav).is_ok(), "full header decodes");
     for len in [0, 1, 20, 43] {
         let truncated = &wav[..len];
         assert!(truncated.len() < WAV_HEADER_LEN);
         assert!(
             truncated.get(40..44).is_none(),
             "data chunk size absent at {len}"
+        );
+        assert!(
+            rune_audio::decode_wav(truncated).is_err(),
+            "a {len}-byte WAV must be rejected"
         );
     }
 }
@@ -219,8 +227,8 @@ fn audio_format_serde_round_trip_all_variants() {
     assert_eq!(AudioFormat::parse("pcm16"), Some(AudioFormat::Pcm));
 }
 
-#[test]
-fn synthesize_options_default_is_empty() {
+#[tokio::test]
+async fn synthesize_options_default_is_empty() {
     // Synthesis options default to all-none with an empty pass-through map.
     let opts = SynthesizeOptions::default();
     assert_eq!(opts.model, None);
@@ -231,34 +239,75 @@ fn synthesize_options_default_is_empty() {
     assert_eq!(opts.volume, None);
     assert!(opts.extra.is_empty());
     assert!(opts.clone().extra.is_empty());
+
+    // Options change the provider payload and extra fields survive the merge.
+    let server = LoopbackServer::start(vec![b"default".to_vec(), b"payload".to_vec()]).await;
+    let client = loopback_client(&server);
+    collect(
+        client
+            .synthesize("hello", "nova", &SynthesizeOptions::default())
+            .await
+            .expect("default synth"),
+    )
+    .await;
+    let default_body: serde_json::Value =
+        serde_json::from_slice(&server.requests()[0]).expect("default request body must be JSON");
+    assert_eq!(default_body.get("speed"), None);
+    assert_eq!(default_body.get("response_format"), None);
+
+    let mut extra = serde_json::Map::new();
+    extra.insert("seed".into(), serde_json::json!(7));
+    extra.insert("tag".into(), serde_json::json!("stereo"));
+    let opts = SynthesizeOptions {
+        model: Some("tts-1-hd".to_string()),
+        speed: Some(1.5),
+        response_format: Some(AudioFormat::Wav),
+        extra,
+        ..Default::default()
+    };
+    collect(
+        client
+            .synthesize("hello", "nova", &opts)
+            .await
+            .expect("custom synth"),
+    )
+    .await;
+    let custom_body: serde_json::Value =
+        serde_json::from_slice(&server.requests()[1]).expect("custom request body must be JSON");
+    assert_eq!(custom_body["model"], "tts-1-hd");
+    assert_eq!(custom_body["speed"], 1.5);
+    assert_eq!(custom_body["response_format"], "wav");
+    assert_eq!(custom_body["seed"], serde_json::json!(7));
+    assert_eq!(custom_body["tag"], serde_json::json!("stereo"));
+    assert_eq!(custom_body["input"], "hello");
 }
 
 #[tokio::test]
 async fn empty_text_rejected_before_network() {
-    // Empty/whitespace text is rejected at synthesize time with no request sent.
-    // speech-noop accepts any text, so use openai-compatible which validates.
-    let openai = TtsProviderConfig {
-        id: "openai-audio-speech".to_string(),
-        api_key: Some("sk-test".to_string()),
-        base_url: Some("http://127.0.0.1:9/v1/".to_string()),
-        ..Default::default()
-    };
-    let client = build_tts_client(openai).expect("build openai client");
+    // Empty/whitespace text is rejected at synthesize time before any request
+    // reaches the provider.
+    let server = LoopbackServer::start(vec![]).await;
+    let client = loopback_client(&server);
     for text in ["", "   ", "\t\n"] {
-        match client
+        let err = client
             .synthesize(text, "", &SynthesizeOptions::default())
             .await
-        {
-            Ok(_) => panic!("expected error for empty text {text:?}, got Ok"),
-            Err(err) => {
-                let msg = err.to_string();
-                assert!(
-                    msg.contains("empty text"),
-                    "unexpected error for {text:?}: {msg}"
-                );
-            }
-        }
+            .err()
+            .unwrap_or_else(|| panic!("expected error for empty text {text:?}, got Ok"));
+        assert!(
+            matches!(err, SpeechError::InvalidConfig(_)),
+            "{text:?} should fail validation before network, got {err:?}"
+        );
+        let msg = err.to_string();
+        assert!(
+            msg.contains("empty text"),
+            "unexpected error for {text:?}: {msg}"
+        );
     }
+    assert!(
+        server.requests().is_empty(),
+        "whitespace text must not reach the loopback provider"
+    );
 }
 
 #[test]
@@ -285,28 +334,170 @@ async fn unsupported_provider_rejected_unsupported_provider() {
         ..Default::default()
     };
     match build_tts_client(cfg) {
-        Err(err) => {
-            let msg = err.to_string();
+        Err(SpeechError::UnsupportedProvider(msg)) => {
             assert!(msg.contains("moss-nano-local"), "{msg}");
             assert!(msg.contains("In-process adapter"), "{msg}");
         }
+        Err(other) => panic!("expected UnsupportedProvider, got {other:?}"),
         Ok(_) => panic!("expected UnsupportedProvider, got Ok"),
     }
 }
 
 #[tokio::test]
 async fn multi_chunk_stream_concatenates_in_order() {
-    // Chunking: a multi-chunk `AudioStream` collects in order into one buffer.
-    let stream = Box::pin(stream::iter([
-        Ok::<Bytes, std::io::Error>(Bytes::from_static(b"chunk-one")),
-        Ok::<Bytes, std::io::Error>(Bytes::from_static(b"chunk-two")),
-        Ok::<Bytes, std::io::Error>(Bytes::from_static(b"chunk-three")),
-    ]));
-    let chunks: Vec<Result<Bytes, std::io::Error>> = stream.collect().await;
-    let collected: Vec<u8> = chunks
-        .into_iter()
-        .map(|chunk| chunk.expect("audio chunk"))
-        .flat_map(|bytes| bytes.to_vec())
-        .collect();
-    assert_eq!(collected, b"chunk-onechunk-twochunk-three");
+    // Chunking: real provider streamed audio arrives over a live connection and
+    // concatenates in delivery order into one buffer.
+    const FIRST: &[u8] = b"chunk-one";
+    const REST: &[u8] = b"chunk-twochunk-three";
+    const FULL: &[u8] = b"chunk-onechunk-twochunk-three";
+
+    let server = LoopbackServer::start(vec![FIRST.to_vec(), REST.to_vec()]).await;
+    let client = loopback_client(&server);
+
+    let audio = collect(
+        client
+            .synthesize("hello", "nova", &SynthesizeOptions::default())
+            .await
+            .expect("synthesize must succeed"),
+    )
+    .await;
+    assert_eq!(audio, FULL);
+    assert_eq!(server.requests().len(), 1, "exactly one provider request");
+}
+
+/// Real loopback HTTP/1.1 server on `127.0.0.1:0` that captures request bodies
+/// and answers in scripted audio chunks, each flushed as a separate TCP segment.
+struct LoopbackServer {
+    addr: SocketAddr,
+    requests: Arc<Mutex<Vec<Vec<u8>>>>,
+    shutdown: Option<oneshot::Sender<()>>,
+    task: JoinHandle<()>,
+}
+
+impl LoopbackServer {
+    async fn start(chunks: Vec<Vec<u8>>) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind loopback server");
+        let addr = listener.local_addr().expect("read loopback addr");
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let chunks = Arc::new(chunks);
+        let (shutdown_tx, mut shutdown_rx) = oneshot::channel::<()>();
+
+        let req_store = Arc::clone(&requests);
+        let chunk_store = Arc::clone(&chunks);
+        let task = tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    biased;
+                    _ = &mut shutdown_rx => break,
+                    accepted = listener.accept() => match accepted {
+                        Ok((mut stream, _)) => {
+                            let req_store = Arc::clone(&req_store);
+                            let chunk_store = Arc::clone(&chunk_store);
+                            tokio::spawn(async move {
+                                if let Some(body) = read_http_body(&mut stream).await {
+                                    req_store.lock().expect("requests mutex").push(body);
+                                    let total: usize = chunk_store.iter().map(Vec::len).sum();
+                                    let head = format!(
+                                        "HTTP/1.1 200 OK\r\nContent-Type: audio/mpeg\r\nContent-Length: {total}\r\nConnection: close\r\n\r\n"
+                                    );
+                                    let _ = stream.write_all(head.as_bytes()).await;
+                                    for chunk in chunk_store.iter() {
+                                        let _ = stream.write_all(chunk).await;
+                                        let _ = stream.flush().await;
+                                        tokio::task::yield_now().await;
+                                    }
+                                    let _ = stream.shutdown().await;
+                                }
+                            });
+                        }
+                        Err(_) => break,
+                    },
+                }
+            }
+        });
+
+        Self {
+            addr,
+            requests,
+            shutdown: Some(shutdown_tx),
+            task,
+        }
+    }
+
+    fn base_url(&self) -> String {
+        format!("http://127.0.0.1:{}", self.addr.port())
+    }
+
+    fn requests(&self) -> Vec<Vec<u8>> {
+        self.requests.lock().expect("requests mutex").clone()
+    }
+}
+
+impl Drop for LoopbackServer {
+    fn drop(&mut self) {
+        if let Some(tx) = self.shutdown.take() {
+            let _ = tx.send(());
+        }
+        self.task.abort();
+    }
+}
+
+async fn read_http_body(stream: &mut TcpStream) -> Option<Vec<u8>> {
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 4096];
+    let header_end = loop {
+        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            break pos;
+        }
+        let n = stream.read(&mut chunk).await.ok()?;
+        if n == 0 {
+            return None;
+        }
+        buf.extend_from_slice(&chunk[..n]);
+    };
+    let head = String::from_utf8_lossy(&buf[..header_end]).to_string();
+    let len = head
+        .lines()
+        .find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            name.eq_ignore_ascii_case("content-length")
+                .then(|| value.trim().parse::<usize>().ok())
+                .flatten()
+        })
+        .unwrap_or(0);
+    let mut body = buf[header_end + 4..].to_vec();
+    while body.len() < len {
+        let n = stream.read(&mut chunk).await.ok()?;
+        if n == 0 {
+            break;
+        }
+        body.extend_from_slice(&chunk[..n]);
+    }
+    body.truncate(len);
+    Some(body)
+}
+
+fn loopback_client(server: &LoopbackServer) -> Arc<dyn SpeechSynthesizer> {
+    build_tts_client(TtsProviderConfig {
+        id: "openai-compatible-audio-speech".to_string(),
+        kind: Some(TtsProviderKind::OpenAiCompatible),
+        api_key: Some("sk-test".to_string()),
+        base_url: Some(server.base_url()),
+        ..Default::default()
+    })
+    .expect("openai-compatible loopback client builds")
+}
+
+async fn collect(
+    mut stream: std::pin::Pin<
+        Box<dyn futures_util::Stream<Item = Result<Bytes, SpeechError>> + Send>,
+    >,
+) -> Vec<u8> {
+    let mut out = Vec::new();
+    while let Some(chunk) = stream.next().await {
+        out.extend_from_slice(&chunk.expect("audio chunk"));
+    }
+    out
 }
