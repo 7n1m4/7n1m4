@@ -7,27 +7,25 @@
 
 ## Priority Workstreams
 
-### 1. Integrations Parity Reconciliation (214 pending)
-**Scope:** ACP, MCP, Discord integrations
-**Target:** Close the 214 Integrations pending gap
-**Approach:** 
-- Run `python3 -B scripts/check-rune-parity.py --audit` to get exact pending list
-- Batch reconcile using `anima-single-case-parity-reconciliation` with `airi-acp-integration`, `airi-mcp-integration`, `airi-discord-integration`
-- Target: 10-case parallel batches per `anima-parallel-ledger-batch`
+### 1. Integrations Parity Reconciliation (214 pending — 3 actionable)
+**Finding (Wave 7):** 214 pending integrations, but almost none are reachable Rune work:
+- **103 ACP/daemon rows** — retired/thin-client out-of-scope (daemon-gateway, ACP lifecycle/prompt/status, `crates/anima-daemon`, `crates/anima-acp`, `apps/flutter/test/*acp*`, `*mcp_config_screen*`).
+- **~50 Flutter-only rows** — no Rune consumer exists (screen/widget TDD tests with no Rust counterpart).
+- **58 other** — MCP config/registry tests tied to the retired daemon transport.
+- **Actionable Rune-side pending: 3**
+  - `crates/anima-core/src/tool_bridge.rs` (2): merge-with ledger row #8458 / #8455 (whitespace, empty containers, malformed braces, unterminated single-quote nickname assertion).
+  - `crates/anima-llm/tests/int_071_tool_call_stream_assembly.rs` (1): manual JSON extraction bypasses production mapping — verify production yields the tool call.
 
-**Key gaps from ledger:**
-- ACP: session lifecycle, permission cards, close receipts, mode/config changes, prompt completion, stale handling
-- MCP: registry browsing, tool invocation, authenticated test, connection testing
-- Discord: token-free status, preferences persistence
+**Approach:** Batches only touch these 3. Everything else is either retired out-of-scope or Flutter-only with no Rune consumer — do not count it as a gap.
+- Do NOT batch-reconcile the ACP/MCP/Discord surface (out-of-scope retired architecture).
+- Run `python3 -B scripts/check-rune-parity.py --audit` only to confirm the 3 remainder.
 
-### 2. Settings Families Gap Closure
-**Scope:** settings-legacy, settings-legacy-c, settings-legacy-d, onboarding-legacy-b
-**Target:** Reduce `absent` counts (261, 198, 85 respectively)
-**Approach:**
-- Strengthen theme equality/hash assertions (independent construction verification)
-- Add search tool-selection test to settings-legacy-d
-- Cover `asleep_and_malformed_draft_values_never_render_into_the_setup_form` (onboarding-legacy-b test #9)
-- Verify control_strip_defaults coverage mapped to stage-legacy-d
+### 2. Settings Families Gap Closure — covered (Wave 7)
+Both previously specified gaps are already covered in the ledger:
+- `asleep_and_malformed_draft_values_never_render_into_the_setup_form` — exists as onboarding-legacy-b test #9 (status `changed`).
+- `control_strip_defaults` — exists in `crates/anima-core/src/settings.rs` (status `existing`).
+
+**Remaining absent counts** (261/198/85) are coverage-gap negatives, not missing tests named in the ledger. **Approach:** do not spend a wave re-closing them; treat as tracked-but-not-actionable unless a concrete assertion weakness is found.
 
 ### 3. Memory & Chat Parity
 **Scope:** Short-term memory, event log, retrieval, journal, echo chips
@@ -78,11 +76,11 @@
 - Mobile viewport/insect handling at 2× text scale
 - Live E2E smoke on disposable profile (manual verification)
 
-## Acceptance Criteria (revised after Wave 6 / TC110)
-- [ ] **Wave 6 actual outcome**: zero ledger rows moved; all four strengthened assertions already existed and passed; int_115 test fixture fix only (commit `5b674281b` after revert `8f64be378` of fix `aa55d7fa19`).
-- [ ] **Next wave target**: ledger movement defined as "rows whose assertions are weaker than the checklist text" (not raw pending count). Pending counts unchanged: 5904 mapped / 10334 retained / 4430 pending.
-- [ ] **Integrations baseline recomputed**: exclude retired daemon-gateway rows (`crates/anima-daemon/src/{core,gateway}.rs` — 21 rows) and ACP out-of-scope rows before any pending target.
-- [ ] All test suites remain green
+## Acceptance Criteria (revised after Wave 7)
+- [ ] **Wave 6 outcome**: zero ledger rows moved; int_115 fixture fix only (`5b674281b`).
+- [ ] **Wave 7 outcome**: actionable integrations = 3 (tool_bridge ×2, int_071 ×1); settings gaps both covered. Pending counts unchanged: 5904 mapped / 10334 retained / 4430 pending.
+- [ ] **Next wave target**: only the 3 actionable Rune-side integration rows (tool_bridge #8458/#8455, int_071). Every other pending integration is retired out-of-scope or Flutter-only with no Rune consumer.
+- [ ] Test runs green this wave: anima-runtime tests pass; anima-app integrations `ui-test` 89 passed / 0 failed.
 - [ ] No new flaky tests introduced
 - [ ] Retrospective and parity loop log documented (done)
 
@@ -92,6 +90,7 @@
 - Coordinator: verification, formatting, selective commits, retrospective
 
 ## Risks
-- Flaky ACP integration tests (documented ×14 for session reap)
+- Flaky ACP integration tests (documented ×14 for session reap) — out-of-scope, ignore
 - Stage phone background test flaky (×3)
+- Flutter-only pending rows with no Rune consumer will keep the raw pending count high forever — track actionable count separately
 - Disk space: monitor `/mnt/scratch` — current cleanup recovered 8GB but incremental rebuilds will grow `target/`
