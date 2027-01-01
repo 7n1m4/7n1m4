@@ -1,12 +1,8 @@
-# Project Anima
-
-Project Anima is a local-first companion for AI characters. The native preview
-combines the interface and runtime in one Rust application using [Rune](https://github.com/anomalyco/rune).
-
 > **Under construction.** Anima is experimental and is not a daily driver.
-> The instructions below cover development from source on Linux.
 
-## Rust preview on Linux
+<img width="1493" height="640" alt="image" src="https://github.com/user-attachments/assets/d82c3798-639d-4b2c-a883-9f8da95c66e3" />
+
+### Project Anima is a cross-platform local-first app for AI characters using [Rune](https://github.com/anomalyco/rune).
 
 <img width="1493" height="640" alt="image" src="https://github.com/user-attachments/assets/543333c3-4a81-48e6-8cf9-063580cef1f0" />
 
