@@ -73,21 +73,30 @@ fn invalid_vmd_header_signature_is_bad_vmd_signature() {
     v.extend_from_slice(&count(0));
     v.extend_from_slice(&count(0));
     v.extend_from_slice(&count(0));
-    assert!(matches!(VmdMotion::parse(&v), Err(MmdError::BadVmdSignature)));
+    assert!(matches!(
+        VmdMotion::parse(&v),
+        Err(MmdError::BadVmdSignature)
+    ));
 
     // Unsupported version digits.
     let mut v = header(b"0003", b"Miku");
     v.extend_from_slice(&count(0));
     v.extend_from_slice(&count(0));
     v.extend_from_slice(&count(0));
-    assert!(matches!(VmdMotion::parse(&v), Err(MmdError::BadVmdSignature)));
+    assert!(matches!(
+        VmdMotion::parse(&v),
+        Err(MmdError::BadVmdSignature)
+    ));
 
     // Non-UTF8 version bytes.
     let mut v = header(b"\xff\xfe\xfd\xfc", b"Miku");
     v.extend_from_slice(&count(0));
     v.extend_from_slice(&count(0));
     v.extend_from_slice(&count(0));
-    assert!(matches!(VmdMotion::parse(&v), Err(MmdError::BadVmdSignature)));
+    assert!(matches!(
+        VmdMotion::parse(&v),
+        Err(MmdError::BadVmdSignature)
+    ));
 }
 
 #[test]
@@ -135,7 +144,12 @@ fn minimal_valid_vmd_with_zero_keyframes() {
 fn minimal_valid_vmd_with_one_bone_and_one_morph_keyframe() {
     let mut v = header(b"0002", b"Miku");
     v.extend_from_slice(&count(1)); // bones
-    v.extend_from_slice(&bone_key("center", 42, [1.0, -2.0, 3.5], [0.0, 0.0, 0.0, 1.0]));
+    v.extend_from_slice(&bone_key(
+        "center",
+        42,
+        [1.0, -2.0, 3.5],
+        [0.0, 0.0, 0.0, 1.0],
+    ));
     v.extend_from_slice(&count(1)); // morphs
     v.extend_from_slice(&morph_key("smile", 7, 0.25));
     v.extend_from_slice(&count(0)); // cameras

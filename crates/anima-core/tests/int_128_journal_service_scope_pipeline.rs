@@ -45,9 +45,7 @@ fn content_of(entries: &[StoredJournalEntry]) -> Vec<&str> {
     entries.iter().map(|e| e.content.as_str()).collect()
 }
 
-fn content_of_hits(
-    hits: &[anima_core::memory::retrieval::RetrievedMemory],
-) -> Vec<&str> {
+fn content_of_hits(hits: &[anima_core::memory::retrieval::RetrievedMemory]) -> Vec<&str> {
     hits.iter().map(|h| h.content.as_str()).collect()
 }
 
@@ -96,7 +94,9 @@ fn every_whitelisted_kind_round_trips_verbatim() {
     for (kind, wire) in kinds {
         assert_eq!(kind.as_str(), wire);
         let content = format!("body for {wire}");
-        service.append_scoped(kind, &content, &JournalScope::all()).unwrap();
+        service
+            .append_scoped(kind, &content, &JournalScope::all())
+            .unwrap();
     }
     let rows = service.list_recent(10).unwrap();
     assert_eq!(rows.len(), 4);
@@ -184,7 +184,12 @@ fn search_scoped_filters_exact_scope_and_orders_newest_first() {
         .append_scoped("milestone", "universe", None, &scope(None, Some("uni-x")))
         .unwrap();
     let both = repo
-        .append_scoped("summary", "both", None, &scope(Some("char-x"), Some("uni-x")))
+        .append_scoped(
+            "summary",
+            "both",
+            None,
+            &scope(Some("char-x"), Some("uni-x")),
+        )
         .unwrap();
 
     let all = repo.search_scoped(&JournalScope::all(), 10).unwrap();
@@ -197,7 +202,12 @@ fn search_scoped_filters_exact_scope_and_orders_newest_first() {
     let ids: Vec<&str> = all.iter().map(|e| e.id.as_str()).collect();
     assert_eq!(
         ids,
-        vec![both.as_str(), uni_only.as_str(), char_only.as_str(), global.as_str()]
+        vec![
+            both.as_str(),
+            uni_only.as_str(),
+            char_only.as_str(),
+            global.as_str()
+        ]
     );
 
     let by_char = repo
@@ -205,9 +215,7 @@ fn search_scoped_filters_exact_scope_and_orders_newest_first() {
         .unwrap();
     assert_eq!(content_of(&by_char), ["both", "char"]);
 
-    let by_universe = repo
-        .search_scoped(&scope(None, Some("uni-x")), 10)
-        .unwrap();
+    let by_universe = repo.search_scoped(&scope(None, Some("uni-x")), 10).unwrap();
     assert_eq!(content_of(&by_universe), ["both", "universe"]);
 
     let by_both = repo
@@ -250,9 +258,7 @@ fn search_scoped_excludes_legacy_null_scope_from_any_some_filter() {
         .search_scoped(&scope(Some("char-x"), None), 10)
         .unwrap();
     assert!(by_char.is_empty());
-    let by_uni = repo
-        .search_scoped(&scope(None, Some("uni-x")), 10)
-        .unwrap();
+    let by_uni = repo.search_scoped(&scope(None, Some("uni-x")), 10).unwrap();
     assert!(by_uni.is_empty());
 
     // Scoped and legacy rows coexist; the all-None scope spans both.
@@ -367,7 +373,11 @@ fn explicit_delete_removes_entry_and_its_lexical_index_row() {
     let indexed = MemoryEmbeddingRepo::new(db.clone())
         .list_for_prompt(10, Some("journal"), &SummaryScope::all())
         .unwrap();
-    assert_eq!(indexed.len(), 1, "scoped row is invisible to all-None scope");
+    assert_eq!(
+        indexed.len(),
+        1,
+        "scoped row is invisible to all-None scope"
+    );
     // Drive the same index through the repo API for the scoped entry too.
     let scoped_index = db
         .with_connection(|conn| {
@@ -463,13 +473,9 @@ fn retag_universe_moves_journal_scope_with_the_content_intact() {
         .unwrap();
     assert_eq!(counts.journal_entries, 1_usize);
 
-    let old = repo
-        .search_scoped(&scope(None, Some("u-old")), 10)
-        .unwrap();
+    let old = repo.search_scoped(&scope(None, Some("u-old")), 10).unwrap();
     assert!(old.is_empty());
-    let new = repo
-        .search_scoped(&scope(None, Some("u-new")), 10)
-        .unwrap();
+    let new = repo.search_scoped(&scope(None, Some("u-new")), 10).unwrap();
     assert_eq!(content_of(&new), ["retag me"]);
     assert_eq!(new[0].character_id.as_deref(), Some("char-x"));
     assert_eq!(new[0].content, "retag me");

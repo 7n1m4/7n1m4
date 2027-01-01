@@ -48,7 +48,10 @@ fn nested_json_secret_values_are_redacted() {
     for (input, want) in cases {
         let out = redact(input);
         assert_eq!(out, want, "input: {input}");
-        assert!(!out.contains("secret"), "credential leaked: {input} -> {out}");
+        assert!(
+            !out.contains("secret"),
+            "credential leaked: {input} -> {out}"
+        );
     }
 }
 

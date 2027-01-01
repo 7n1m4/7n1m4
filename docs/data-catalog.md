@@ -1,8 +1,8 @@
-# AIRI Data Catalog
+# Anima Data Catalog
 
-A comprehensive inventory of every persisted store, namespace, and key in the AIRI codebase — their shapes, file locations, sync behaviors, and relationships. Intended as a reference for implementing selective sync, adding new stores, or debugging persistence issues.
+A comprehensive inventory of every persisted store, namespace, and key in the Anima codebase — their shapes, file locations, sync behaviors, and relationships. Intended as a reference for implementing selective sync, adding new stores, or debugging persistence issues.
 
-**Architecture/status note (migration contract, baseline `dd22d8a3a5464ece82f954a0d4b7d5b56bfcb70c`):** the approved destination is one local Rust/Rune application and one profile owner per device, with direct typed in-process services, not an Anima daemon/client split or internal RPC. This document registers that destination's storage contract below; it does **not** claim the runtime, profile adoption or upgrades have shipped. During coexistence Flutter (`apps/flutter`) remains the default and regression reference, and the existing daemon remains the single writer for its SQLite database. Flutter holds view/client-local state such as composer drafts and scenes. Keep the legacy trust gates intact until their implementations retire. The Vue web UI and Electrobun desktop app were deleted 2026-12-13 (web-death C1–C3) and survive only in git history.
+**Architecture/status note (migration contract, baseline `dd22d8a3a5464ece82f954a0d4b7d5b56bfcb70c`):** the approved destination is one local Rust/Rune application and one profile owner per device, with direct typed in-process services, not a daemon/client split or internal RPC. This document registers that destination's storage contract below; it does **not** claim the runtime, profile adoption or upgrades have shipped. During coexistence Flutter (`apps/flutter`) remains the default and regression reference, and the existing daemon remains the single writer for its SQLite database. Flutter holds view/client-local state such as composer drafts and scenes. Keep the legacy trust gates intact until their implementations retire. The Vue web UI and Electrobun desktop app were deleted 2026-12-13 (web-death C1–C3) and survive only in git history.
 
 **How to read this catalog:** the approved-but-unshipped Rune contract is separated from the operative inventory under **Storage Layer Architecture**: daemon SQLite (tables/repos in `crates/anima-store/src/lib.rs`: SettingsRepo, ProviderRepo, DatingSimStateRepo, EchoChipRepo, SessionRepo, MessageRepo, SummaryRepo, JournalRepo, MemoryEmbeddingRepo, ScrubRunRepo, CardMetadataRepo, CardRepo, StickerRepo) plus the Flutter client-local keys noted there. Everything from §1 onward that describes IndexedDB/`unstorage`/`localforage`/`localStorage` stores, `storage.ts`, Pinia stores, and the BYOS outbox is **retired migration reference** for the deleted TS/Vue tree (waves 55–58) — retained so deleted key shapes remain decipherable in git history. Present-tense TS claims in those sections (e.g. "remain TS-written") are historical and must not be read as live behavior; no TS store writes state in the current product. Existing schema details below are only as verified against `crates/anima-store/src/lib.rs` / `crates/anima-daemon/src/gateway.rs`; do not infer new schemas from the retired sections.
 
@@ -234,7 +234,7 @@ The retained Flutter AAB/IPA also needs its own notices. The About tab in `apps/
 
 All keys in this namespace go through `storage.setItemRaw` / `storage.getItemRaw` and are automatically tracked by the sync engine's outbox.
 
-### 1.1 AIRI Cards
+### 1.1 Anima Cards
 
 | Attribute | Value |
 | :--- | :--- |
@@ -581,7 +581,7 @@ interface ShortTermMemoryBlock {
 
 ### 1.8 Lifetime Memory Artifacts
 
-> **Disposition:** ARCHIVE (TS-reference-only, no daemon port) — see [`decision-indexeddb-memory-disposition.md`](./decision-indexeddb-memory-disposition.md).
+> **Disposition:** ARCHIVE (TS-reference-only, no daemon port) — see the archived IndexedDB memory disposition decision.
 
 | Attribute | Value |
 | :--- | :--- |
@@ -643,7 +643,7 @@ interface DistilledPack {
 
 ### 1.9 Provisioning Sessions (Lifetime Memory Build State)
 
-> **Disposition:** ARCHIVE (TS-reference-only, no daemon port) — see [`decision-indexeddb-memory-disposition.md`](./decision-indexeddb-memory-disposition.md).
+> **Disposition:** ARCHIVE (TS-reference-only, no daemon port) — see the archived IndexedDB memory disposition decision.
 
 | Attribute | Value |
 | :--- | :--- |
@@ -673,7 +673,7 @@ interface ProvisioningSession {
 
 ### 1.9a Sync Lease / Tombstones
 
-> **Disposition (sync lease):** ARCHIVE as client-runtime bookkeeping (no daemon port) — see [`decision-indexeddb-memory-disposition.md`](./decision-indexeddb-memory-disposition.md).
+> **Disposition (sync lease):** ARCHIVE as client-runtime bookkeeping (no daemon port) — see the archived IndexedDB memory disposition decision.
 
 | Attribute | Value |
 | :--- | :--- |
@@ -685,7 +685,7 @@ interface ProvisioningSession {
 
 ### 1.10 Echo Chips
 
-> **Disposition:** ARCHIVE (TS-reference-only, no daemon port) — see [`decision-indexeddb-memory-disposition.md`](./decision-indexeddb-memory-disposition.md).
+> **Disposition:** ARCHIVE (TS-reference-only, no daemon port) — see the archived IndexedDB memory disposition decision.
 
 | Attribute | Value |
 | :--- | :--- |
@@ -712,7 +712,7 @@ interface EchoChip {
 
 ### 1.11 Director Notes
 
-> **Disposition:** ARCHIVE (TS-reference-only, no daemon port) — see [`decision-indexeddb-memory-disposition.md`](./decision-indexeddb-memory-disposition.md).
+> **Disposition:** ARCHIVE (TS-reference-only, no daemon port) — see the archived IndexedDB memory disposition decision.
 
 | Attribute | Value |
 | :--- | :--- |
@@ -743,7 +743,7 @@ interface DirectorNote {
 
 ### 1.12 Event Log (System Event Ledger)
 
-> **Disposition:** ARCHIVE (TS-reference-only, no daemon port) — see [`decision-indexeddb-memory-disposition.md`](./decision-indexeddb-memory-disposition.md).
+> **Disposition:** ARCHIVE (TS-reference-only, no daemon port) — see the archived IndexedDB memory disposition decision.
 
 | Attribute | Value |
 | :--- | :--- |
@@ -780,11 +780,11 @@ The event log is the read-mostly audit trail for chat-related state events. Entr
 
 ### 1.13b Sync Metadata — Tombstones
 
-> **Disposition:** ARCHIVE as client-runtime bookkeeping (no daemon port) — see [`decision-indexeddb-memory-disposition.md`](./decision-indexeddb-memory-disposition.md).
+> **Disposition:** ARCHIVE as client-runtime bookkeeping (no daemon port) — see the archived IndexedDB memory disposition decision.
 
 ### 1.13c Sync Lease — cross-window election
 
-> **Disposition:** ARCHIVE as client-runtime bookkeeping (no daemon port) — see [`decision-indexeddb-memory-disposition.md`](./decision-indexeddb-memory-disposition.md).
+> **Disposition:** ARCHIVE as client-runtime bookkeeping (no daemon port) — see the archived IndexedDB memory disposition decision.
 
 | Attribute | Value |
 | :--- | :--- |
@@ -847,7 +847,7 @@ interface SyncConflict {
 
 ### 1.18 Peers Roster
 
-> **Disposition:** ARCHIVE (TS-reference-only, no daemon port) — see [`decision-indexeddb-memory-disposition.md`](./decision-indexeddb-memory-disposition.md).
+> **Disposition:** ARCHIVE (TS-reference-only, no daemon port) — see the archived IndexedDB memory disposition decision.
 
 | Attribute | Value |
 | :--- | :--- |
@@ -963,7 +963,7 @@ local file operations; no daemon verb is involved.
 
 ### 3.1.2 Custom Voice Profiles (MOSS TTS Nano Local)
 
-> **Disposition:** blobs stay client-local; metadata already daemon-backed — see [`decision-indexeddb-memory-disposition.md`](./decision-indexeddb-memory-disposition.md).
+> **Disposition:** blobs stay client-local; metadata already daemon-backed — see the archived IndexedDB memory disposition decision.
 
 | Attribute | Value |
 | :--- | :--- |
@@ -976,7 +976,7 @@ local file operations; no daemon verb is involved.
 
 ### 3.1.3 Custom Voice Profiles (Pocket TTS Local)
 
-> **Disposition:** blobs stay client-local; metadata already daemon-backed — see [`decision-indexeddb-memory-disposition.md`](./decision-indexeddb-memory-disposition.md).
+> **Disposition:** blobs stay client-local; metadata already daemon-backed — see the archived IndexedDB memory disposition decision.
 
 | Attribute | Value |
 | :--- | :--- |
@@ -1356,7 +1356,7 @@ only an explicit new token rotates it (`core.rs:231-243`, test at `:1607`).
 Commit `1bbe6942`, bead `airi-bav5` (closed). Token-free lifecycle verbs landed
 in `bbdf37fa`, bead `airi-ro6o` (closed 2026-11-27); their wire-only
 `DiscordStatusReply` is inventoried above. See
-`docs/decision-token-safe-settings-projection.md`.
+the token-safe settings projection rules.
 
 ### 4.8 Artistry (Image Generation)
 
@@ -1649,7 +1649,7 @@ The TS keys above are historical; `onboarding/completed` and `onboarding/skipped
 | `lhack_gemini_res` | `string` | `stores/lhack.ts` |
 | `airi_cc_{sha256hash}` | `string` (JSON, cached color data) | `libs/character-media-resolver.ts` |
 | `airi:debug` | `'1'` (string flag) | `stores/providers/helpers.ts` |
-| `local:peers/device-keypair` | `{ publicKeyHex, privateKeyJwk, createdAt }` (JSON string); **Disposition (device keypair):** ARCHIVE (TS-reference-only, no daemon port), see [`decision-indexeddb-memory-disposition.md`](./decision-indexeddb-memory-disposition.md) | `packages/stage-ui/src/composables/use-peer-embassy.ts` |
+| `local:peers/device-keypair` | `{ publicKeyHex, privateKeyJwk, createdAt }` (JSON string); **Disposition (device keypair):** ARCHIVE (TS-reference-only, no daemon port), see the archived IndexedDB memory disposition decision | `packages/stage-ui/src/composables/use-peer-embassy.ts` |
 
 The daemon also owns a typed `settings/mcp` section keyed by server name
 (`McpSettings = HashMap<String, McpServerSettings>` at
@@ -1867,7 +1867,7 @@ Providers implementing this interface:
 
 When the selective sync UI builds a "select by character" tree, it needs to walk semantic links between stores at runtime — **not** by storing redundant foreign keys, but by following existing reference chains. Below is every relationship chain that matters for selective sync, with the traversal path and any lookups needed to resolve labels → IDs.
 
-### 8.1 Character → AIRI Card
+### 8.1 Character → Anima Card
 
 This is the root of the tree — selecting a character filters everything below it.
 
@@ -2016,7 +2016,7 @@ When a user selects a character in the selective sync UI, the runtime tree build
 
 ```text
 ☐ Character "Asuka"
-  ├── ☐ AIRI Card (local:airi-cards — always synced, small)
+  ├── ☐ Anima Card (local:airi-cards — always synced, small)
   ├── ☐ Chat Sessions (local:chat/sessions/* — filtered by characterId)
   ├── ☐ Long-Term Memory (local:memory/text-journal/*)
   ├── ☐ Short-Term Memory (local:memory/short-term/*)
@@ -2115,7 +2115,7 @@ When implementing MOSS-TTS-Nano voice cloning, the voice profile store should fo
 ### Stores (non-exhaustive, key stores only)
 | File | Namespace |
 | :--- | :--- |
-| `packages/stage-ui/src/stores/modules/airi-card.ts` | AIRI cards |
+| `packages/stage-ui/src/stores/modules/airi-card.ts` | Anima cards |
 | `packages/stage-ui/src/stores/modules/consciousness.ts` | Consciousness settings |
 | `packages/stage-ui/src/stores/modules/speech.ts` | Speech settings |
 | `packages/stage-ui/src/stores/modules/hearing.ts` | Hearing settings |
@@ -2151,13 +2151,13 @@ When implementing MOSS-TTS-Nano voice cloning, the voice profile store should fo
 ## Relevant Skills
 
 - [[airi-comfyui-provider-bridge]]
-- [[airi-data-persistence]]
-- [[airi-memory-chat-sessions]]
-- [[airi-memory-echo-chips]]
+- [[anima-data-persistence]]
+- [[anima-memory-chat-sessions]]
+- [[anima-memory-core]]
 - [[airi-memory-image-journal]]
 - [[airi-memory-lifetime]]
 - [[airi-memory-provisioning]]
-- [[airi-memory-short-term]]
-- [[airi-memory-systems]]
-- [[airi-memory-text-journal]]
-- [[airi-provider-core-registry]]
+- [[anima-memory-grounding]]
+- [[anima-memory-core]]
+- [[anima-memory-core]]
+- [[anima-provider-system]]

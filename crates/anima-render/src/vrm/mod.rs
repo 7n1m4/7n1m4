@@ -105,8 +105,7 @@ mod tdd_w131_tests {
     #[test]
     fn load_directory_path_errors() {
         let dir = std::env::temp_dir();
-        let err = VrmDocument::load(&dir)
-            .expect_err("directory path must fail to import");
+        let err = VrmDocument::load(&dir).expect_err("directory path must fail to import");
         let text = err_chain_text(&err);
         assert!(
             text.contains("is a directory")
@@ -151,9 +150,11 @@ mod tdd_w131_tests {
         // the same io error rather than a type-level rejection.
         let path = unique_temp_path("str_arg");
         let name = path.to_str().unwrap().to_owned();
-        let err = VrmDocument::load(name.as_str())
-            .expect_err("missing str path must fail");
+        let err = VrmDocument::load(name.as_str()).expect_err("missing str path must fail");
         let text = err_chain_text(&err);
-        assert!(text.contains("no such file") || text.contains("tdd_w131_str_arg"), "got: {text}");
+        assert!(
+            text.contains("no such file") || text.contains("tdd_w131_str_arg"),
+            "got: {text}"
+        );
     }
 }

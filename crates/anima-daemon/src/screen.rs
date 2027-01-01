@@ -482,7 +482,10 @@ mod tdd_w058_tests {
             let v: serde_json::Value =
                 serde_json::from_str(&set_excluded_apps_json(arg, &mut ex)).unwrap();
             assert_eq!(v["ok"], false, "{arg}");
-            assert!(v["error"].as_str().unwrap().contains(needle), "{arg} -> {v}");
+            assert!(
+                v["error"].as_str().unwrap().contains(needle),
+                "{arg} -> {v}"
+            );
             assert_eq!(ex.user_len(), 1, "{arg}");
             assert!(ex.is_excluded("keepme"));
         }
@@ -520,5 +523,4 @@ mod tdd_w058_tests {
         assert!(ex.is_excluded("my VAULT app"));
         assert!(!ex.is_excluded("my mail client"));
     }
-
 }

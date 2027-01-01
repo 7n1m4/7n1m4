@@ -14,11 +14,7 @@ use anima_mcp::{McpError, McpHttpClient, McpStdioClient, DEFAULT_REQUEST_TIMEOUT
 
 #[test]
 fn spawn_missing_binary_is_spawn_error() {
-    let result = McpStdioClient::spawn(
-        "/nonexistent/anima-nem-172-missing-binary",
-        &[],
-        None,
-    );
+    let result = McpStdioClient::spawn("/nonexistent/anima-nem-172-missing-binary", &[], None);
     assert!(matches!(result, Err(McpError::Spawn(_))));
 }
 
@@ -165,14 +161,13 @@ fn http_connect_with_auth_empty_token_is_no_token() {
 
 #[test]
 fn http_connect_with_auth_invalid_token_is_transport_error() {
-    let result =
-        McpHttpClient::connect_with_auth("http://127.0.0.1:1/mcp", Some("bad token"));
+    let result = McpHttpClient::connect_with_auth("http://127.0.0.1:1/mcp", Some("bad token"));
     assert!(matches!(result, Err(McpError::Transport(_))));
 }
 
 #[test]
 fn http_connect_with_auth_valid_token_is_ok() {
-    let client = McpHttpClient::connect_with_auth("http://127.0.0.1:1/mcp", Some("valid-token"))
-        .unwrap();
+    let client =
+        McpHttpClient::connect_with_auth("http://127.0.0.1:1/mcp", Some("valid-token")).unwrap();
     assert_eq!(client.endpoint(), "http://127.0.0.1:1/mcp");
 }

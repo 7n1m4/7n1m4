@@ -55,24 +55,53 @@ struct Drawable {
 unsafe extern "C" {
     fn airi_live2d_is_available(backend: *mut Backend) -> i32;
     fn airi_live2d_shutdown(backend: *mut Backend);
-    fn anima_live2d_bundle_load(asset_path: *const c_char, options_json: *const c_char, out_bundle: *mut *mut Bundle, err: *mut c_char, err_cap: usize) -> i32;
+    fn anima_live2d_bundle_load(
+        asset_path: *const c_char,
+        options_json: *const c_char,
+        out_bundle: *mut *mut Bundle,
+        err: *mut c_char,
+        err_cap: usize,
+    ) -> i32;
     fn anima_live2d_bundle_destroy(bundle: *mut Bundle);
-    fn anima_live2d_bundle_moc(bundle: *const Bundle, out_ptr: *mut *const u8, out_len: *mut usize) -> i32;
+    fn anima_live2d_bundle_moc(
+        bundle: *const Bundle,
+        out_ptr: *mut *const u8,
+        out_len: *mut usize,
+    ) -> i32;
     fn anima_live2d_bundle_set_options(bundle: *mut Bundle, options_json: *const c_char) -> i32;
     fn anima_live2d_bundle_set_lip_sync(bundle: *mut Bundle, weight: f32);
     fn anima_live2d_bundle_set_emotion(bundle: *mut Bundle, tag: *const c_char, intensity: f32);
     fn anima_live2d_bundle_set_ambient_phase(bundle: *mut Bundle, phase: f32);
-    fn anima_live2d_bundle_eval_params(bundle: *mut Bundle, delta_seconds: f32, params: *mut Param, param_count: usize);
-    fn anima_live2d_bundle_rasterize(bundle: *mut Bundle, canvas_width: f32, canvas_height: f32, origin_x: f32, origin_y: f32, ppu: f32, drawables: *const Drawable, drawable_count: usize) -> i32;
-    fn anima_live2d_bundle_output_page(bundle: *const Bundle, out_width: *mut u32, out_height: *mut u32, out_pixels: *mut *const u8, out_pixels_len: *mut usize) -> i32;
+    fn anima_live2d_bundle_eval_params(
+        bundle: *mut Bundle,
+        delta_seconds: f32,
+        params: *mut Param,
+        param_count: usize,
+    );
+    fn anima_live2d_bundle_rasterize(
+        bundle: *mut Bundle,
+        canvas_width: f32,
+        canvas_height: f32,
+        origin_x: f32,
+        origin_y: f32,
+        ppu: f32,
+        drawables: *const Drawable,
+        drawable_count: usize,
+    ) -> i32;
+    fn anima_live2d_bundle_output_page(
+        bundle: *const Bundle,
+        out_width: *mut u32,
+        out_height: *mut u32,
+        out_pixels: *mut *const u8,
+        out_pixels_len: *mut usize,
+    ) -> i32;
 }
 
 const MARKER: &str = "ANIMA_W173_LIVE2D_BACKEND_CHILD";
 
 fn cstr_err(buf: &[c_char]) -> String {
     let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
-    String::from_utf8_lossy(&buf[..end].iter().map(|&b| b as u8).collect::<Vec<_>>())
-        .into_owned()
+    String::from_utf8_lossy(&buf[..end].iter().map(|&b| b as u8).collect::<Vec<_>>()).into_owned()
 }
 
 fn run_in_child(test_name: &str) -> bool {
@@ -120,14 +149,26 @@ fn w173_bundle_load_null_asset_path_fails_with_exact_diagnostic() {
     let mut out = sentinel;
     let mut err = [0 as c_char; 64];
     let rc = unsafe {
-        anima_live2d_bundle_load(std::ptr::null(), std::ptr::null(), &mut out, err.as_mut_ptr(), err.len())
+        anima_live2d_bundle_load(
+            std::ptr::null(),
+            std::ptr::null(),
+            &mut out,
+            err.as_mut_ptr(),
+            err.len(),
+        )
     };
     assert_eq!(rc, 1);
     assert_eq!(out, sentinel, "out_bundle must stay untouched on failure");
     assert_eq!(cstr_err(&err), "live2d: null asset_path or out_bundle");
     // Null err buffer + zero cap: still clean ERR, no write.
     let rc = unsafe {
-        anima_live2d_bundle_load(std::ptr::null(), std::ptr::null(), std::ptr::null_mut(), std::ptr::null_mut(), 0)
+        anima_live2d_bundle_load(
+            std::ptr::null(),
+            std::ptr::null(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            0,
+        )
     };
     assert_eq!(rc, 1);
 }
@@ -137,10 +178,19 @@ fn w173_bundle_load_null_out_bundle_truncates_error_to_cap() {
     let path = CString::new("model.model3.json").unwrap();
     let mut err = [b'X' as c_char; 8];
     let rc = unsafe {
-        anima_live2d_bundle_load(path.as_ptr(), std::ptr::null(), std::ptr::null_mut(), err.as_mut_ptr(), 5)
+        anima_live2d_bundle_load(
+            path.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null_mut(),
+            err.as_mut_ptr(),
+            5,
+        )
     };
     assert_eq!(rc, 1);
-    assert_eq!(err.iter().map(|&b| b as u8).collect::<Vec<_>>(), b"live\0XXX");
+    assert_eq!(
+        err.iter().map(|&b| b as u8).collect::<Vec<_>>(),
+        b"live\0XXX"
+    );
 }
 
 #[test]
@@ -150,7 +200,13 @@ fn w173_bundle_load_missing_path_fails_with_path_in_error() {
     let mut out = sentinel;
     let mut err = [0 as c_char; 256];
     let rc = unsafe {
-        anima_live2d_bundle_load(path.as_ptr(), std::ptr::null(), &mut out, err.as_mut_ptr(), err.len())
+        anima_live2d_bundle_load(
+            path.as_ptr(),
+            std::ptr::null(),
+            &mut out,
+            err.as_mut_ptr(),
+            err.len(),
+        )
     };
     assert_eq!(rc, 1);
     assert_eq!(out, sentinel);
@@ -167,13 +223,25 @@ fn w173_bundle_load_empty_path_fails_nonempty_error_and_untouched_out() {
     let mut out = sentinel;
     let mut err = [0 as c_char; 128];
     let rc = unsafe {
-        anima_live2d_bundle_load(path.as_ptr(), std::ptr::null(), &mut out, err.as_mut_ptr(), err.len())
+        anima_live2d_bundle_load(
+            path.as_ptr(),
+            std::ptr::null(),
+            &mut out,
+            err.as_mut_ptr(),
+            err.len(),
+        )
     };
     assert_eq!(rc, 1);
     assert_eq!(out, sentinel);
     let text = cstr_err(&err);
-    assert!(!text.trim().is_empty(), "empty-path failure must explain itself: {text:?}");
-    assert!(text.contains(&*path.to_string_lossy()) || text.contains("does not exist"), "got: {text}");
+    assert!(
+        !text.trim().is_empty(),
+        "empty-path failure must explain itself: {text:?}"
+    );
+    assert!(
+        text.contains(&*path.to_string_lossy()) || text.contains("does not exist"),
+        "got: {text}"
+    );
 }
 
 #[test]
@@ -191,16 +259,34 @@ fn w173_null_bundle_queries_fail_without_clobbering_out_slots() {
     let mut pixels = sentinel_ptr;
     let mut pixels_len = 33usize;
     let rc = unsafe {
-        anima_live2d_bundle_output_page(std::ptr::null(), &mut w, &mut h, &mut pixels, &mut pixels_len)
+        anima_live2d_bundle_output_page(
+            std::ptr::null(),
+            &mut w,
+            &mut h,
+            &mut pixels,
+            &mut pixels_len,
+        )
     };
     assert_eq!(rc, 1);
     assert_eq!((w, h, pixels_len), (11, 22, 33));
     assert_eq!(pixels, sentinel_ptr);
 
-    assert_eq!(unsafe { anima_live2d_bundle_set_options(std::ptr::null_mut(), std::ptr::null()) }, 1);
+    assert_eq!(
+        unsafe { anima_live2d_bundle_set_options(std::ptr::null_mut(), std::ptr::null()) },
+        1
+    );
     assert_eq!(
         unsafe {
-            anima_live2d_bundle_rasterize(std::ptr::null_mut(), 512.0, 512.0, 0.0, 0.0, 1.0, std::ptr::null(), 0)
+            anima_live2d_bundle_rasterize(
+                std::ptr::null_mut(),
+                512.0,
+                512.0,
+                0.0,
+                0.0,
+                1.0,
+                std::ptr::null(),
+                0,
+            )
         },
         1
     );

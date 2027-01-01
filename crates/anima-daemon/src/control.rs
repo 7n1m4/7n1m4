@@ -925,7 +925,15 @@ mod tdd_w045_tests {
         let status = |_: &Awareness, ring_count: u64| format!("rc={ring_count}");
         let digest = |_: &Exclusions| "{}".to_string();
         dispatch(
-            msg, awareness, audit, ring, &status, &digest, exclusions, &w045_gateway, publisher,
+            msg,
+            awareness,
+            audit,
+            ring,
+            &status,
+            &digest,
+            exclusions,
+            &w045_gateway,
+            publisher,
         )
     }
 
@@ -992,8 +1000,15 @@ mod tdd_w045_tests {
         let mut msg = w045_call("Pause");
         msg.append_all((true,));
         let reply = handle_method_call(
-            &msg, &mut awareness, &audit, &mut ring, &status, &digest, &mut exclusions,
-            &w045_gateway, &publisher,
+            &msg,
+            &mut awareness,
+            &audit,
+            &mut ring,
+            &status,
+            &digest,
+            &mut exclusions,
+            &w045_gateway,
+            &publisher,
         )
         .expect("Pause must produce a reply");
         assert_eq!(reply.msg_type(), MessageType::MethodReturn);
@@ -1050,7 +1065,14 @@ mod tdd_w045_tests {
         for msg in [&signal, &wrong_path, &wrong_iface] {
             let mut exclusions = Exclusions::in_memory();
             assert_eq!(
-                w045_run(msg, &mut awareness, &audit, &mut ring, &mut exclusions, &publisher),
+                w045_run(
+                    msg,
+                    &mut awareness,
+                    &audit,
+                    &mut ring,
+                    &mut exclusions,
+                    &publisher
+                ),
                 None,
                 "message not addressed to us must drop silently"
             );
@@ -1061,8 +1083,15 @@ mod tdd_w045_tests {
         let mut exclusions = Exclusions::in_memory();
         assert!(
             handle_method_call(
-                &signal, &mut awareness, &audit, &mut ring, &status, &digest, &mut exclusions,
-                &w045_gateway, &publisher,
+                &signal,
+                &mut awareness,
+                &audit,
+                &mut ring,
+                &status,
+                &digest,
+                &mut exclusions,
+                &w045_gateway,
+                &publisher,
             )
             .is_none(),
             "dropped messages get no bus reply"
@@ -1083,7 +1112,11 @@ mod tdd_w045_tests {
         let mut exclusions = Exclusions::in_memory();
         assert_eq!(
             w045_run(
-                &msg, &mut awareness, &audit, &mut Ring::with_default_cap(), &mut exclusions,
+                &msg,
+                &mut awareness,
+                &audit,
+                &mut Ring::with_default_cap(),
+                &mut exclusions,
                 &publisher,
             ),
             Some(ControlOutcome::UnknownMethod(
@@ -1100,7 +1133,11 @@ mod tdd_w045_tests {
         let mut exclusions = Exclusions::in_memory();
         assert_eq!(
             w045_run(
-                &msg, &mut awareness, &audit, &mut Ring::with_default_cap(), &mut exclusions,
+                &msg,
+                &mut awareness,
+                &audit,
+                &mut Ring::with_default_cap(),
+                &mut exclusions,
                 &publisher,
             ),
             Some(ControlOutcome::UnknownMethod(
@@ -1114,19 +1151,32 @@ mod tdd_w045_tests {
         let mut exclusions = Exclusions::in_memory();
         assert_eq!(
             w045_run(
-                &msg, &mut awareness, &audit, &mut Ring::with_default_cap(), &mut exclusions,
+                &msg,
+                &mut awareness,
+                &audit,
+                &mut Ring::with_default_cap(),
+                &mut exclusions,
                 &publisher,
             ),
-            Some(ControlOutcome::UnknownMethod("expected Pause(p: b)".to_string()))
+            Some(ControlOutcome::UnknownMethod(
+                "expected Pause(p: b)".to_string()
+            ))
         );
-        assert!(!awareness.paused(), "malformed Pause must not engage the kill switch");
+        assert!(
+            !awareness.paused(),
+            "malformed Pause must not engage the kill switch"
+        );
 
         // SetExcludedApps / ApplyGatewayConfig argument errors.
         let msg = w045_call("SetExcludedApps");
         let mut exclusions = Exclusions::in_memory();
         assert_eq!(
             w045_run(
-                &msg, &mut awareness, &audit, &mut Ring::with_default_cap(), &mut exclusions,
+                &msg,
+                &mut awareness,
+                &audit,
+                &mut Ring::with_default_cap(),
+                &mut exclusions,
                 &publisher,
             ),
             Some(ControlOutcome::UnknownMethod(
@@ -1139,7 +1189,11 @@ mod tdd_w045_tests {
         let mut exclusions = Exclusions::in_memory();
         assert_eq!(
             w045_run(
-                &msg, &mut awareness, &audit, &mut Ring::with_default_cap(), &mut exclusions,
+                &msg,
+                &mut awareness,
+                &audit,
+                &mut Ring::with_default_cap(),
+                &mut exclusions,
                 &publisher,
             ),
             Some(ControlOutcome::UnknownMethod(
@@ -1178,7 +1232,10 @@ mod tdd_w045_tests {
         let anima_channel::EventPayload::PresenceChanged(paused) = &events[0].data else {
             panic!("expected PresenceChanged payload");
         };
-        assert_eq!((paused.subject.as_str(), paused.state.as_str()), ("awareness", "paused"));
+        assert_eq!(
+            (paused.subject.as_str(), paused.state.as_str()),
+            ("awareness", "paused")
+        );
         let anima_channel::EventPayload::PresenceChanged(resumed) = &events[1].data else {
             panic!("expected PresenceChanged payload");
         };
@@ -1237,13 +1294,20 @@ mod tdd_w045_tests {
             let v: serde_json::Value = serde_json::from_str(&reply).unwrap();
             assert_eq!(v["ok"], false, "{bad:?} must be rejected");
             assert!(
-                v["error"].as_str().unwrap().contains("expected one of: sleep, lock"),
+                v["error"]
+                    .as_str()
+                    .unwrap()
+                    .contains("expected one of: sleep, lock"),
                 "error lists valid names, got: {v}"
             );
         }
         assert!(awareness.effective_armed(Source::Power));
         assert!(lane.is_empty());
-        assert_eq!(w045_audit_json(&path).len(), 3, "rejections write no audit line");
+        assert_eq!(
+            w045_audit_json(&path).len(),
+            3,
+            "rejections write no audit line"
+        );
     }
 
     #[test]
@@ -1272,7 +1336,12 @@ mod tdd_w045_tests {
         });
         let v: serde_json::Value = serde_json::from_str(&text).expect("quotes escaped, valid JSON");
         for src in Source::ALL {
-            assert_eq!(v["sources"][src.name()], false, "{} flag disarmed", src.name());
+            assert_eq!(
+                v["sources"][src.name()],
+                false,
+                "{} flag disarmed",
+                src.name()
+            );
         }
         // Per-source disarm is not the kill switch / lockdown.
         assert_eq!(v["paused"], false);
@@ -1292,7 +1361,11 @@ mod tdd_w045_tests {
         let mut msg = w045_call("SetExcludedApps");
         msg.append_all((r#"["my bank"]"#.to_string(),));
         let outcome = w045_run(
-            &msg, &mut awareness, &audit, &mut Ring::with_default_cap(), &mut exclusions,
+            &msg,
+            &mut awareness,
+            &audit,
+            &mut Ring::with_default_cap(),
+            &mut exclusions,
             &publisher,
         )
         .expect("dispatch");
@@ -1307,7 +1380,10 @@ mod tdd_w045_tests {
         assert_eq!(lines.len(), 1, "successful set audits exactly once");
         assert_eq!(lines[0]["event"], "screen: excluded apps updated");
         assert!(
-            lines[0]["detail"].as_str().unwrap().contains("1 user exclusion(s)"),
+            lines[0]["detail"]
+                .as_str()
+                .unwrap()
+                .contains("1 user exclusion(s)"),
             "audit detail counts user entries, got: {lines:?}"
         );
 
@@ -1315,7 +1391,11 @@ mod tdd_w045_tests {
         let mut msg = w045_call("SetExcludedApps");
         msg.append_all(("not json".to_string(),));
         let outcome = w045_run(
-            &msg, &mut awareness, &audit, &mut Ring::with_default_cap(), &mut exclusions,
+            &msg,
+            &mut awareness,
+            &audit,
+            &mut Ring::with_default_cap(),
+            &mut exclusions,
             &publisher,
         )
         .expect("dispatch");

@@ -16,6 +16,7 @@ use anima_speech::{
 };
 #[cfg(feature = "kokoro")]
 use anima_speech::{KokoroConfig, KokoroSynthesizer};
+use futures_util::TryStreamExt;
 
 /// The four embedded engines deliberately not ported to Rust.
 const UNSUPPORTED_IDS: &[&str] = &[
@@ -79,6 +80,22 @@ fn default_config_and_voice_profile_struct_values() {
         assert!(!def.default_model.is_empty(), "empty model for {}", def.id);
         assert!(!def.note.is_empty(), "empty note for {}", def.id);
     }
+
+    // --- Documented provider ids and defaults consumers rely on ---
+    let openai = find_tts_provider("openai-audio-speech").expect("openai catalog row");
+    assert_eq!(openai.kind, TtsProviderKind::OpenAiCompatible);
+    assert_eq!(openai.default_base_url, "https://api.openai.com/v1/");
+    assert_eq!(openai.default_model, "tts-1");
+    assert_eq!(openai.default_voice, "alloy");
+    assert!(openai.requires_api_key);
+
+    let noop = find_tts_provider("speech-noop").expect("noop catalog row");
+    assert_eq!(noop.kind, TtsProviderKind::Noop);
+    assert_eq!(noop.default_model, "noop");
+
+    let kokoro = find_tts_provider("kokoro-local").expect("kokoro catalog row");
+    assert_eq!(kokoro.kind, TtsProviderKind::KokoroLocal);
+    assert_eq!(kokoro.default_voice, "af_heart");
 }
 
 #[test]
@@ -109,11 +126,48 @@ fn audio_format_and_provider_kind_serde_round_trip() {
     assert_eq!(kind_json, "\"noop\"");
     let parsed: TtsProviderKind = serde_json::from_str(&kind_json).expect("deserialize noop kind");
     assert_eq!(parsed, TtsProviderKind::Noop);
+    let kokoro_json =
+        serde_json::to_string(&TtsProviderKind::KokoroLocal).expect("serialize kokoro kind");
+    assert_eq!(kokoro_json, "\"kokoro-local\"");
+    let parsed: TtsProviderKind =
+        serde_json::from_str(&kokoro_json).expect("deserialize kokoro kind");
+    assert_eq!(parsed, TtsProviderKind::KokoroLocal);
     // Invalid kind fails cleanly, no panic.
-    assert!(serde_json::from_str::<TtsProviderKind>("\"banana\"").is_err());
-    assert!(serde_json::from_str::<TtsProviderKind>("42").is_err());
-    assert!(serde_json::from_str::<TtsProviderKind>("null").is_err());
-    assert!(serde_json::from_str::<TtsProviderKind>("").is_err());
+    for bad in [
+        "\"banana\"",
+        "\"UNSUPPORTED\"",
+        "\"nope\"",
+        "42",
+        "null",
+        "",
+        "{",
+    ] {
+        assert!(
+            serde_json::from_str::<TtsProviderKind>(bad).is_err(),
+            "{bad:?} must not deserialize to a TtsProviderKind"
+        );
+    }
+    // AudioFormat rejects unknown containers without panicking.
+    for bad in [
+        "\"ogg\"",
+        "\"wma\"",
+        "\"NOTAFORMAT\"",
+        "42",
+        "null",
+        "",
+        "{",
+    ] {
+        assert!(
+            serde_json::from_str::<AudioFormat>(bad).is_err(),
+            "{bad:?} must not deserialize to an AudioFormat"
+        );
+    }
+    // Well-formed values still deserialize (the serde contract holds).
+    let k: TtsProviderKind =
+        serde_json::from_str("\"kokoro-local\"").expect("valid kokoro-local kind");
+    assert_eq!(k, TtsProviderKind::KokoroLocal);
+    let f: AudioFormat = serde_json::from_str("\"wav\"").expect("valid wav format");
+    assert_eq!(f, AudioFormat::Wav);
 }
 
 #[test]
@@ -161,8 +215,8 @@ fn invalid_synthesis_parameters_fail_cleanly_without_panic() {
 }
 
 #[cfg(feature = "kokoro")]
-#[test]
-fn kokoro_missing_model_and_wav_sample_rate_byte_lengths() {
+#[tokio::test]
+async fn kokoro_missing_model_and_wav_sample_rate_byte_lengths() {
     let dir = tempfile::tempdir().expect("tempdir");
 
     // Missing model with auto-download disabled fails cleanly (no fake audio).
@@ -204,46 +258,26 @@ fn kokoro_missing_model_and_wav_sample_rate_byte_lengths() {
     // Sample rate preserved in header math: byte_rate = sample_rate * channels * 2.
     let byte_rate = 24_000 * 2;
     assert_eq!(byte_rate, 48_000);
-}
 
-#[test]
-fn invalid_json_config_fails_cleanly_without_panic() {
-    // TtsProviderKind rejects arbitrary strings without panicking.
-    for bad in [
-        "\"banana\"",
-        "\"UNSUPPORTED\"",
-        "42",
-        "null",
-        "",
-        "{",
-        "\"nope\"",
-    ] {
-        assert!(
-            serde_json::from_str::<TtsProviderKind>(bad).is_err(),
-            "{bad:?} must not deserialize to a TtsProviderKind"
-        );
-    }
-
-    // AudioFormat rejects unknown containers without panicking.
-    for bad in [
-        "\"ogg\"",
-        "\"wma\"",
-        "42",
-        "null",
-        "",
-        "{",
-        "\"NOTAFORMAT\"",
-    ] {
-        assert!(
-            serde_json::from_str::<AudioFormat>(bad).is_err(),
-            "{bad:?} must not deserialize to an AudioFormat"
-        );
-    }
-
-    // Well-formed values still deserialize (the serde contract holds).
-    let k: TtsProviderKind =
-        serde_json::from_str("\"kokoro-local\"").expect("valid kokoro-local kind");
-    assert_eq!(k, TtsProviderKind::KokoroLocal);
-    let f: AudioFormat = serde_json::from_str("\"wav\"").expect("valid wav format");
-    assert_eq!(f, AudioFormat::Wav);
+    // Synthesize through the real public path and inspect the emitted WAV header:
+    // 24 kHz mono s16le (byte_rate 48_000), the same contract Kokoro emits.
+    let client = build_tts_client(empty_cfg("speech-noop")).expect("noop client builds");
+    let stream = client
+        .synthesize("hello", "", &SynthesizeOptions::default())
+        .await
+        .expect("noop synthesize");
+    let chunks: Vec<bytes::Bytes> = stream.try_collect().await.expect("collect stream");
+    let wav: Vec<u8> = chunks.into_iter().flat_map(|b| b.to_vec()).collect();
+    let u16_le = |off: usize| u16::from_le_bytes(wav[off..off + 2].try_into().unwrap());
+    let u32_le = |off: usize| u32::from_le_bytes(wav[off..off + 4].try_into().unwrap());
+    assert_eq!(&wav[0..4], b"RIFF");
+    assert_eq!(&wav[8..12], b"WAVE");
+    assert_eq!(u16_le(20), 1, "PCM format tag");
+    assert_eq!(u16_le(22), 1, "mono channels");
+    assert_eq!(u32_le(24), 24_000, "sample rate");
+    assert_eq!(u32_le(28), 48_000, "byte rate");
+    assert_eq!(u16_le(34), 16, "bits per sample");
+    assert_eq!(&wav[36..40], b"data");
+    assert_eq!(u32_le(40), 0, "noop carries zero PCM bytes");
+    assert_eq!(wav.len(), 44);
 }

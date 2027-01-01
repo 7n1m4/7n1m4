@@ -104,34 +104,58 @@ mod tdd_w057_tests {
     fn signal(iface: &str, member: &str, arg0: &str, on_battery: Option<bool>) -> Message {
         let mut props: PropMap = HashMap::new();
         if let Some(v) = on_battery {
-            props.insert("OnBattery".to_string(), Variant(Box::new(v) as Box<dyn dbus::arg::RefArg>));
+            props.insert(
+                "OnBattery".to_string(),
+                Variant(Box::new(v) as Box<dyn dbus::arg::RefArg>),
+            );
         }
-        let mut msg = Message::new_signal("/org/freedesktop/UPower", iface, member).expect("signal");
+        let mut msg =
+            Message::new_signal("/org/freedesktop/UPower", iface, member).expect("signal");
         msg.append_all((arg0.to_string(), props, Vec::<String>::new()));
         msg
     }
 
     #[test]
     fn wrong_interface_returns_none() {
-        let m = signal("org.freedesktop.DBus.Other", "PropertiesChanged", UPOWER_INTERFACE, Some(true));
+        let m = signal(
+            "org.freedesktop.DBus.Other",
+            "PropertiesChanged",
+            UPOWER_INTERFACE,
+            Some(true),
+        );
         assert!(parse(&m).is_none());
     }
 
     #[test]
     fn wrong_member_returns_none() {
-        let m = signal("org.freedesktop.DBus.Properties", "OtherChanged", UPOWER_INTERFACE, Some(true));
+        let m = signal(
+            "org.freedesktop.DBus.Properties",
+            "OtherChanged",
+            UPOWER_INTERFACE,
+            Some(true),
+        );
         assert!(parse(&m).is_none());
     }
 
     #[test]
     fn wrong_arg0_interface_returns_none() {
-        let m = signal("org.freedesktop.DBus.Properties", "PropertiesChanged", "org.freedesktop.UPower.Device", Some(true));
+        let m = signal(
+            "org.freedesktop.DBus.Properties",
+            "PropertiesChanged",
+            "org.freedesktop.UPower.Device",
+            Some(true),
+        );
         assert!(parse(&m).is_none());
     }
 
     #[test]
     fn missing_on_battery_property_returns_none() {
-        let m = signal("org.freedesktop.DBus.Properties", "PropertiesChanged", UPOWER_INTERFACE, None);
+        let m = signal(
+            "org.freedesktop.DBus.Properties",
+            "PropertiesChanged",
+            UPOWER_INTERFACE,
+            None,
+        );
         assert!(parse(&m).is_none());
     }
 
@@ -139,10 +163,19 @@ mod tdd_w057_tests {
     fn non_signal_message_returns_none() {
         let dest: &str = "org.freedesktop.UPower";
         let mut props: PropMap = HashMap::new();
-        props.insert("OnBattery".to_string(), Variant(Box::new(true) as Box<dyn dbus::arg::RefArg>));
+        props.insert(
+            "OnBattery".to_string(),
+            Variant(Box::new(true) as Box<dyn dbus::arg::RefArg>),
+        );
         // dest is a *bus-name* argument (not the object path): a path here
         // panics inside `Message::new_*` ("Bus name was not valid").
-        let mut m = Message::new_method_call(dest, "/org/freedesktop/UPower", "org.freedesktop.DBus.Properties", "PropertiesChanged").expect("call");
+        let mut m = Message::new_method_call(
+            dest,
+            "/org/freedesktop/UPower",
+            "org.freedesktop.DBus.Properties",
+            "PropertiesChanged",
+        )
+        .expect("call");
         m.append_all((UPOWER_INTERFACE.to_string(), props, Vec::<String>::new()));
         assert!(parse(&m).is_none());
     }

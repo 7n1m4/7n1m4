@@ -413,8 +413,7 @@ mod tdd_w022_tests {
         assert_eq!(back.max_tokens, Some(128));
         assert_eq!(back.tools[0].name, "t");
         // Missing optionals deserialize to None/empty.
-        let minimal: ChatRequest =
-            serde_json::from_str(r#"{"model":"m","messages":[]}"#).unwrap();
+        let minimal: ChatRequest = serde_json::from_str(r#"{"model":"m","messages":[]}"#).unwrap();
         assert_eq!(minimal.system, None);
         assert_eq!(minimal.temperature, None);
         assert_eq!(minimal.top_p, None);

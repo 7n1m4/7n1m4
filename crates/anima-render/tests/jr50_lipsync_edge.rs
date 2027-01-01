@@ -96,17 +96,8 @@ fn setting_valid_five_vowel_visemes_updates_all_five_slots() {
 
 #[test]
 fn non_finite_and_out_of_range_visemes_sanitize_clamp_into_unit_interval() {
-    let sanitized = VisemeWeights::new([
-        f32::NAN,
-        f32::INFINITY,
-        f32::NEG_INFINITY,
-        -0.5,
-        2.0,
-    ]);
-    assert_eq!(
-        sanitized,
-        VisemeWeights::new([0.0, 0.0, 0.0, 0.0, 1.0])
-    );
+    let sanitized = VisemeWeights::new([f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -0.5, 2.0]);
+    assert_eq!(sanitized, VisemeWeights::new([0.0, 0.0, 0.0, 0.0, 1.0]));
     // No NaN leaks: every slot is finite and within [0, 1] (PartialEq against
     // a NaN-bearing array is false, proving NaN did not leak through).
     assert!(sanitized != VisemeWeights::new([f32::NAN, 0.0, 0.0, 0.0, 0.0]));

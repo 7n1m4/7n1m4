@@ -24,7 +24,7 @@
 use anima_render as _;
 
 use std::ffi::{CStr, CString};
-use std::os::raw::{c_char, c_int, c_float};
+use std::os::raw::{c_char, c_float, c_int};
 
 /// Opaque session handle, mirroring `src/spine/session.rs`.
 #[repr(C)]
@@ -38,7 +38,13 @@ const NULL_SESSION: Session = std::ptr::null_mut();
 extern "C" {
     fn airi_spine_create() -> Session;
     fn airi_spine_destroy(session: Session);
-    fn airi_spine_bounds(session: Session, x: *mut c_float, y: *mut c_float, width: *mut c_float, height: *mut c_float);
+    fn airi_spine_bounds(
+        session: Session,
+        x: *mut c_float,
+        y: *mut c_float,
+        width: *mut c_float,
+        height: *mut c_float,
+    );
     fn airi_spine_skin_count(session: Session) -> usize;
     fn airi_spine_set_skin(session: Session, name: *const c_char) -> c_int;
     fn airi_spine_animation_count(session: Session) -> usize;
@@ -47,7 +53,12 @@ extern "C" {
     fn airi_spine_get_animation_speed(session: Session) -> c_float;
     fn airi_spine_set_render_scale(session: Session, scale: c_float);
     fn airi_spine_get_render_scale(session: Session) -> c_float;
-    fn airi_spine_set_animation(session: Session, track: usize, name: *const c_char, loop_: c_int) -> c_int;
+    fn airi_spine_set_animation(
+        session: Session,
+        track: usize,
+        name: *const c_char,
+        loop_: c_int,
+    ) -> c_int;
     fn airi_spine_set_empty_animation(session: Session, track: usize, mix_duration: c_float);
     fn airi_spine_set_default_mix(session: Session, seconds: c_float);
     fn airi_spine_set_lip_sync(session: Session, weight: c_float);
@@ -56,7 +67,12 @@ extern "C" {
     fn airi_spine_update(session: Session, delta_seconds: c_float);
     fn airi_spine_page_count(session: Session) -> usize;
     fn airi_spine_page_pma(session: Session, index: usize) -> c_int;
-    fn airi_spine_page_size(session: Session, index: usize, out_width: *mut u32, out_height: *mut u32);
+    fn airi_spine_page_size(
+        session: Session,
+        index: usize,
+        out_width: *mut u32,
+        out_height: *mut u32,
+    );
 }
 
 fn fresh_session() -> Session {
@@ -85,9 +101,18 @@ fn null_session_counts_and_lookups_are_empty_not_crash() {
     assert_eq!(unsafe { airi_spine_page_count(NULL_SESSION) }, 0);
     assert_eq!(unsafe { airi_spine_page_pma(NULL_SESSION, 0) }, 0);
     // !session / !skeletonData guards return 0.
-    assert_eq!(unsafe { airi_spine_set_skin(NULL_SESSION, name.as_ptr()) }, 0);
-    assert_eq!(unsafe { airi_spine_has_animation(NULL_SESSION, name.as_ptr()) }, 0);
-    assert_eq!(unsafe { airi_spine_set_animation(NULL_SESSION, 0, name.as_ptr(), 1) }, 0);
+    assert_eq!(
+        unsafe { airi_spine_set_skin(NULL_SESSION, name.as_ptr()) },
+        0
+    );
+    assert_eq!(
+        unsafe { airi_spine_has_animation(NULL_SESSION, name.as_ptr()) },
+        0
+    );
+    assert_eq!(
+        unsafe { airi_spine_set_animation(NULL_SESSION, 0, name.as_ptr(), 1) },
+        0
+    );
 }
 
 #[test]
@@ -273,7 +298,15 @@ fn bounds_with_null_session_leaves_out_params_untouched() {
     assert_eq!((x, y, w, h), (1.5, 2.5, 3.5, 4.5));
     // Null out-param pointers on a live session are skipped per-param.
     let s = fresh_session();
-    unsafe { airi_spine_bounds(s, std::ptr::null_mut(), &mut y, std::ptr::null_mut(), &mut h) };
+    unsafe {
+        airi_spine_bounds(
+            s,
+            std::ptr::null_mut(),
+            &mut y,
+            std::ptr::null_mut(),
+            &mut h,
+        )
+    };
     assert_eq!((y, h), (0.0, 0.0));
     unsafe { airi_spine_destroy(s) };
 }

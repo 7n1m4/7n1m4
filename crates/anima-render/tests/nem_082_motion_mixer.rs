@@ -45,10 +45,24 @@ impl MotionClip for SignatureClip {
 fn mixer_with_idle() -> NamedMotionMixer {
     let mut registry = MotionRegistry::default();
     registry
-        .register("idle", SignatureClip { name: "idle", duration: 2.0, loop_intent: true })
+        .register(
+            "idle",
+            SignatureClip {
+                name: "idle",
+                duration: 2.0,
+                loop_intent: true,
+            },
+        )
         .unwrap();
     registry
-        .register("wave", SignatureClip { name: "wave", duration: 1.0, loop_intent: false })
+        .register(
+            "wave",
+            SignatureClip {
+                name: "wave",
+                duration: 1.0,
+                loop_intent: false,
+            },
+        )
         .unwrap();
     let mut mixer = NamedMotionMixer::new(registry);
     mixer.set_idle("idle").unwrap();
@@ -58,7 +72,14 @@ fn mixer_with_idle() -> NamedMotionMixer {
 fn mixer_no_idle() -> NamedMotionMixer {
     let mut registry = MotionRegistry::default();
     registry
-        .register("wave", SignatureClip { name: "wave", duration: 1.0, loop_intent: false })
+        .register(
+            "wave",
+            SignatureClip {
+                name: "wave",
+                duration: 1.0,
+                loop_intent: false,
+            },
+        )
         .unwrap();
     NamedMotionMixer::new(registry)
 }
@@ -70,7 +91,11 @@ fn custom_vrma_id_lookup_and_play() {
         .registry_mut()
         .register(
             "custom-vrma:abc-123",
-            SignatureClip { name: "custom", duration: 1.5, loop_intent: false },
+            SignatureClip {
+                name: "custom",
+                duration: 1.5,
+                loop_intent: false,
+            },
         )
         .unwrap();
 
@@ -93,7 +118,11 @@ fn loop_suffix_stripped_on_register() {
         .registry_mut()
         .register(
             "dance#loop",
-            SignatureClip { name: "dance", duration: 1.0, loop_intent: false },
+            SignatureClip {
+                name: "dance",
+                duration: 1.0,
+                loop_intent: false,
+            },
         )
         .unwrap();
 
@@ -111,7 +140,14 @@ fn loop_suffix_on_play_sets_looping() {
     let mut mixer = mixer_with_idle();
     mixer
         .registry_mut()
-        .register("dance", SignatureClip { name: "dance", duration: 1.0, loop_intent: false })
+        .register(
+            "dance",
+            SignatureClip {
+                name: "dance",
+                duration: 1.0,
+                loop_intent: false,
+            },
+        )
         .unwrap();
 
     mixer
@@ -183,10 +219,7 @@ fn unknown_motion_returns_error_and_preserves_playback() {
     let err = mixer
         .play_motion("nonexistent", MotionPlayOptions::default())
         .unwrap_err();
-    assert_eq!(
-        err,
-        MotionError::UnknownMotion("nonexistent".to_string())
-    );
+    assert_eq!(err, MotionError::UnknownMotion("nonexistent".to_string()));
 
     // Existing playback is left unchanged.
     assert_eq!(mixer.active_motion(), Some("wave"));

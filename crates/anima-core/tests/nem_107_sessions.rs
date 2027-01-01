@@ -9,9 +9,7 @@
 //! `anima_core::sessions` (that lives in the daemon), so it is not testable
 //! here under the public-exports-only rule.
 
-use anima_core::sessions::{
-    export_bounded, import_jsonl, ExportOutcome, ImportStatus,
-};
+use anima_core::sessions::{export_bounded, import_jsonl, ExportOutcome, ImportStatus};
 use anima_store::{Database, MessageRepo, SessionRepo, StoredMessage};
 use rusqlite::params;
 use serde_json::json;
@@ -82,13 +80,11 @@ fn session_create_list_delete_deterministic_order() {
         .unwrap();
     }
 
-    let ids: Vec<String> = repo
-        .list()
-        .unwrap()
-        .into_iter()
-        .map(|s| s.id)
-        .collect();
-    assert_eq!(ids, vec!["s3".to_string(), "s2".to_string(), "s1".to_string()]);
+    let ids: Vec<String> = repo.list().unwrap().into_iter().map(|s| s.id).collect();
+    assert_eq!(
+        ids,
+        vec!["s3".to_string(), "s2".to_string(), "s1".to_string()]
+    );
 
     assert!(repo.delete("s2").unwrap());
     let ids: Vec<String> = repo.list().unwrap().into_iter().map(|s| s.id).collect();
@@ -179,7 +175,11 @@ fn import_lww_conflict_policy_older_newer_conflict() {
     assert_eq!(outcome.status, ImportStatus::Older);
     assert_eq!(outcome.revision, 10);
     assert_eq!(
-        SessionRepo::new(db.clone()).get("s1").unwrap().unwrap().title,
+        SessionRepo::new(db.clone())
+            .get("s1")
+            .unwrap()
+            .unwrap()
+            .title,
         "Original"
     );
 
@@ -204,13 +204,14 @@ fn import_lww_conflict_policy_older_newer_conflict() {
     assert_eq!(outcome.status, ImportStatus::Applied);
     assert_eq!(outcome.revision, 20);
     assert_eq!(
-        SessionRepo::new(db.clone()).get("s1").unwrap().unwrap().title,
+        SessionRepo::new(db.clone())
+            .get("s1")
+            .unwrap()
+            .unwrap()
+            .title,
         "Newer"
     );
-    assert_eq!(
-        MessageRepo::new(db.clone()).list("s1").unwrap().len(),
-        1
-    );
+    assert_eq!(MessageRepo::new(db.clone()).list("s1").unwrap().len(), 1);
 
     // Equal revision but divergent content is a conflict; local stays canonical.
     let conflict = format!(
@@ -233,7 +234,11 @@ fn import_lww_conflict_policy_older_newer_conflict() {
     assert_eq!(outcome.status, ImportStatus::Conflict);
     assert_eq!(outcome.revision, 20);
     assert_eq!(
-        SessionRepo::new(db.clone()).get("s1").unwrap().unwrap().title,
+        SessionRepo::new(db.clone())
+            .get("s1")
+            .unwrap()
+            .unwrap()
+            .title,
         "Newer"
     );
     assert_eq!(

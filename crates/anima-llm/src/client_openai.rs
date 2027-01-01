@@ -243,12 +243,70 @@ mod tdd_w029_tests {
         assert_eq!(client.api_key().as_deref(), Some("sk-test"));
     }
 
-    #[test]
-    fn new_uses_registry_default_base_url_when_unset() {
-        let client = OpenAiCompatibleClient::new(def("lm-studio"), config(None, None))
-            .expect("keyless local provider");
+    #[tokio::test]
+    async fn new_uses_registry_default_base_url_when_unset() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let lm = def("lm-studio");
+        assert_eq!(lm.base_url, Some("http://localhost:1234/v1"));
+        let client =
+            OpenAiCompatibleClient::new(lm, config(None, None)).expect("keyless local provider");
         assert_eq!(client.base_url().unwrap(), "http://localhost:1234/v1");
         assert_eq!(client.api_key(), None);
+
+        // The keyless row reaches its server without credentials: the models
+        // request is a plain GET on that base URL with no Authorization header.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind models fixture");
+        let base_url = format!("http://{}/v1", listener.local_addr().unwrap());
+        let keyless = OpenAiCompatibleClient::new(lm, config(None, Some(&base_url)))
+            .expect("keyless local override");
+        assert_eq!(keyless.api_key(), None);
+        let capture = async move {
+            let (mut socket, _) = listener.accept().await.expect("accept models GET");
+            let mut wire = Vec::new();
+            let mut buffer = [0_u8; 1024];
+            loop {
+                let count = socket
+                    .read(&mut buffer)
+                    .await
+                    .expect("read request headers");
+                assert_ne!(count, 0, "request ended before headers");
+                wire.extend_from_slice(&buffer[..count]);
+                assert!(wire.len() <= 16 * 1024, "request exceeds fixture bound");
+                if wire.windows(4).any(|part| part == b"\r\n\r\n") {
+                    break;
+                }
+            }
+            let body = "{\"data\":[{\"id\":\"qwen\",\"owned_by\":\"lm-studio\"}]}";
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            socket
+                .write_all(response.as_bytes())
+                .await
+                .expect("write models JSON");
+            socket.shutdown().await.expect("close fixture response");
+            String::from_utf8(wire).expect("utf8 request headers")
+        };
+        let fetch = async { keyless.models().await.expect("models discovery") };
+        let (wire, models) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            tokio::join!(capture, fetch)
+        })
+        .await
+        .expect("models request finishes within fixture deadline");
+        assert_eq!(models.len(), 1);
+        assert_eq!(models[0].id, "qwen");
+        let mut lines = wire.split("\r\n");
+        assert_eq!(lines.next(), Some("GET /v1/models HTTP/1.1"), "{wire}");
+        assert!(
+            !lines.any(|line| line
+                .split_once(':')
+                .is_some_and(|(name, _)| name.eq_ignore_ascii_case("authorization"))),
+            "keyless provider sent credentials: {wire}"
+        );
     }
 
     #[test]
@@ -326,6 +384,13 @@ mod tdd_w029_tests {
         let client = OpenAiCompatibleClient::new(def("lm-studio"), config(Some("  "), None))
             .expect("blank key ok when not required");
         assert_eq!(client.api_key(), None);
+        let ollama = OpenAiCompatibleClient::new(def("ollama"), config(Some("   "), None))
+            .expect("ollama ignores a whitespace key");
+        assert_eq!(ollama.api_key(), None);
+        // A real key survives resolution untouched for hosted providers.
+        let keyed = OpenAiCompatibleClient::new(def("openai"), config(Some("sk-test"), None))
+            .expect("sk-test key accepted");
+        assert_eq!(keyed.api_key().as_deref(), Some("sk-test"));
     }
 
     #[tokio::test]

@@ -424,8 +424,13 @@ mod tdd_w025_tests {
     #[test]
     fn finish_after_terminated_line_and_idempotent() {
         let mut p = SseParser::new();
-        assert!(p.feed(b"event: tail\nid: 9\ndata: done-no-blank\n").is_empty());
-        assert_eq!(p.finish(), vec![frame(Some("tail"), Some("9"), "done-no-blank")]);
+        assert!(p
+            .feed(b"event: tail\nid: 9\ndata: done-no-blank\n")
+            .is_empty());
+        assert_eq!(
+            p.finish(),
+            vec![frame(Some("tail"), Some("9"), "done-no-blank")]
+        );
         assert!(p.finish().is_empty());
         // Metadata-only buffered state flushes nothing.
         let mut p = SseParser::new();

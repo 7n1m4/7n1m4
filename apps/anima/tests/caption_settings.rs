@@ -675,7 +675,10 @@ fn quit_recovers_a_rejected_caption_save_after_back_and_allows_retry() {
     assert!(ui.state.runtime_handle().is_some());
     db.execute_batch("COMMIT").unwrap();
     until_view(&mut ui, |ui| {
-        assert!(ui.state.runtime_handle().is_some(), "lost rejected caption save on quit");
+        assert!(
+            ui.state.runtime_handle().is_some(),
+            "lost rejected caption save on quit"
+        );
         let tree = ui.accessibility_json();
         node(&tree, "caption-error").is_some() && !state(&tree, "caption-save", "disabled")
     });

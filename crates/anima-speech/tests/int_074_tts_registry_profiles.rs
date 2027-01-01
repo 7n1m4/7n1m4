@@ -10,10 +10,13 @@ use anima_speech::{
 };
 #[cfg(feature = "kokoro")]
 use anima_speech::{KokoroConfig, KokoroSynthesizer};
+use base64::Engine as _;
 use futures_util::TryStreamExt as _;
 use std::collections::HashSet;
 #[cfg(feature = "kokoro")]
 use tempfile::tempdir;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
 
 fn cfg_for(id: &str) -> TtsProviderConfig {
     TtsProviderConfig {
@@ -53,11 +56,136 @@ fn catalog_has_unique_ids() {
 
 #[test]
 fn catalog_rows_complete_and_kebab_ids() {
-    for def in TTS_PROVIDER_DEFS {
+    let expected_rows = [
+        (
+            "speech-noop",
+            "None",
+            "noop",
+            "",
+            "Empty WAV; plays silence. Matches the Vue noop semantics (empty buffer).",
+        ),
+        (
+            "virtual-audio-studio",
+            "Audio Studio (Virtual)",
+            "virtual",
+            "",
+            "Vue-only composition over other engines with JS premium FX; no HTTP contract exists.",
+        ),
+        (
+            "kokoro-local",
+            "Kokoro TTS",
+            "kokoro",
+            "af_heart",
+            "In-process ONNX Runtime inference; G2P via espeak-ng when a binary is reachable (env AIRI_QT_ESPEAK or a standard location), rule-based fallback otherwise. Model + voices fetched on first run; never committed.",
+        ),
+        (
+            "moss-nano-local",
+            "Moss TTS (Nano)",
+            "moss-tts-nano-100m",
+            "",
+            "In-process adapter (getMossAdapterInstance), not an HTTP service.",
+        ),
+        (
+            "pocket-tts-local",
+            "Pocket TTS (Kyutai Local)",
+            "english_2026-04",
+            "",
+            "In-process adapter (getPocketTtsAdapterInstance), not an HTTP service.",
+        ),
+        (
+            "ming3-local",
+            "Ming 3.0 TTS",
+            "ming3",
+            "",
+            "In-process WASM adapter (getMing3AdapterInstance), not an HTTP service.",
+        ),
+        (
+            "airi-audio-server",
+            "AIRI Audio Server",
+            "omnivoice-tts",
+            "",
+            "OpenAI-compatible; the Vue registry points createOpenAI at it identically.",
+        ),
+        (
+            "chatterbox",
+            "Chatterbox (Legacy)",
+            "omnivoice-tts",
+            "",
+            "Legacy alias of AIRI Audio Server (same default base URL).",
+        ),
+        (
+            "openai-audio-speech",
+            "OpenAI",
+            "tts-1",
+            "alloy",
+            "POST /audio/speech; speed sent when set; response_format sent when set.",
+        ),
+        (
+            "openai-compatible-audio-speech",
+            "OpenAI Compatible",
+            "tts-1",
+            "alloy",
+            "BYO endpoint; no default base URL (required).",
+        ),
+        (
+            "comet-api-speech",
+            "CometAPI Speech",
+            "tts-1",
+            "alloy",
+            "OpenAI-compatible hosted gateway.",
+        ),
+        (
+            "xai-audio-speech",
+            "xAI",
+            "grok-2-tts",
+            "Ara",
+            "xAI has no model selection; grok-2-tts is the Vue-listed model id.",
+        ),
+        (
+            "index-tts-vllm",
+            "Index-TTS by Bilibili",
+            "IndexTTS-1.5",
+            "",
+            "Vue calls xsai generateSpeech against {base}/tts/ → POST localhost:11996/tts/audio/speech. There is NO /synthesize endpoint anywhere in this repo; the Control Center label was not verifiable. Voices at GET {base}/audio/voices.",
+        ),
+        (
+            "voicevox",
+            "VOICEVOX",
+            "default",
+            "",
+            "Two-step audio_query → synthesis; speed/pitch/intonation/volume mapped to *Scale fields.",
+        ),
+        (
+            "aivis-speech",
+            "AivisSpeech",
+            "default",
+            "",
+            "Identical VOICEVOX-family contract on port 10101.",
+        ),
+        (
+            "player2-speech",
+            "Player2 Speech",
+            "player2-tts",
+            "",
+            "Vue uses @xsai-ext createPlayer2: POST {base}/tts/speak, body {audio_format?, play_in_app:false, speed?, text, voice_ids:[voice]}, response JSON {data: base64}. game_key header defaults to 'airi'.",
+        ),
+        (
+            "openrouter-audio-speech",
+            "OpenRouter",
+            "openai/gpt-audio-mini",
+            "alloy",
+            "chat/completions modalities [text,audio] stream:true; SSE delta.audio.data base64 PCM16 24 kHz wrapped to WAV (mirrors the Vue wrapper).",
+        ),
+    ];
+    assert_eq!(TTS_PROVIDER_DEFS.len(), expected_rows.len());
+    for (id, name, model, voice, note) in expected_rows {
+        let def = find_tts_provider(id).unwrap_or_else(|| panic!("{id} missing from catalog"));
         assert!(!def.id.is_empty(), "empty id");
-        assert!(!def.name.is_empty(), "empty name for {}", def.id);
-        assert!(!def.default_model.is_empty(), "empty model for {}", def.id);
-        assert!(!def.note.is_empty(), "empty note for {}", def.id);
+        assert_eq!(def.name, name, "name for {id}");
+        assert_eq!(def.default_model, model, "model for {id}");
+        assert_eq!(def.default_voice, voice, "voice for {id}");
+        assert!(!def.note.is_empty(), "empty note for {id}");
+        assert_eq!(def.note, note, "note for {id}");
         assert!(
             def.id
                 .chars()
@@ -65,9 +193,6 @@ fn catalog_rows_complete_and_kebab_ids() {
             "non-kebab catalog id {}",
             def.id
         );
-        // Every registry id carries a default voice (possibly empty) — the
-        // voice profile / UST resolution input.
-        let _ = &def.default_voice;
     }
 }
 
@@ -78,12 +203,34 @@ fn unsupported_kind_count_is_four() {
         .filter(|d| d.kind == TtsProviderKind::Unsupported)
         .collect();
     assert_eq!(unsupported.len(), 4);
-    for def in &unsupported {
-        assert!(
-            !def.note.is_empty(),
-            "unsupported {} needs a reason note",
-            def.id
-        );
+    let expected = [
+        (
+            "virtual-audio-studio",
+            "Vue-only composition over other engines with JS premium FX; no HTTP contract exists.",
+        ),
+        (
+            "moss-nano-local",
+            "In-process adapter (getMossAdapterInstance), not an HTTP service.",
+        ),
+        (
+            "pocket-tts-local",
+            "In-process adapter (getPocketTtsAdapterInstance), not an HTTP service.",
+        ),
+        (
+            "ming3-local",
+            "In-process WASM adapter (getMing3AdapterInstance), not an HTTP service.",
+        ),
+    ];
+    let mut ids: Vec<&str> = unsupported.iter().map(|d| d.id).collect();
+    ids.sort_unstable();
+    let mut expected_ids: Vec<&str> = expected.iter().map(|(id, _)| *id).collect();
+    expected_ids.sort_unstable();
+    assert_eq!(ids, expected_ids);
+    for (id, note) in expected {
+        let def = find_tts_provider(id).expect("unsupported provider row");
+        assert_eq!(def.kind, TtsProviderKind::Unsupported, "{id}");
+        assert!(!def.note.is_empty(), "unsupported {id} needs a reason note");
+        assert_eq!(def.note, note, "{id} reason");
     }
 }
 
@@ -135,21 +282,29 @@ fn find_tts_provider_is_exact_case_sensitive_no_trim() {
 #[test]
 fn tts_provider_kind_serde_kebab_round_trip() {
     let cases = [
-        TtsProviderKind::OpenAiCompatible,
-        TtsProviderKind::VoicevoxFamily,
-        TtsProviderKind::Player2,
-        TtsProviderKind::OpenRouterAudio,
-        TtsProviderKind::KokoroLocal,
-        TtsProviderKind::Unsupported,
-        TtsProviderKind::Noop,
+        (TtsProviderKind::OpenAiCompatible, "open-ai-compatible"),
+        (TtsProviderKind::VoicevoxFamily, "voicevox-family"),
+        (TtsProviderKind::Player2, "player2"),
+        (TtsProviderKind::OpenRouterAudio, "open-router-audio"),
+        (TtsProviderKind::KokoroLocal, "kokoro-local"),
+        (TtsProviderKind::Unsupported, "unsupported"),
+        (TtsProviderKind::Noop, "noop"),
     ];
-    for kind in cases {
+    for (kind, tag) in cases {
         let encoded = serde_json::to_string(&kind).expect("serialize kind");
+        assert_eq!(encoded, format!("\"{tag}\""), "external tag for {kind:?}");
         let decoded: TtsProviderKind = serde_json::from_str(&encoded).expect("deserialize kind");
         assert_eq!(decoded, kind, "round trip for {kind:?}");
+        assert_eq!(
+            serde_json::from_str::<TtsProviderKind>(&format!("\"{tag}\""))
+                .expect("deserialize tag"),
+            kind,
+            "tag {tag} maps to {kind:?}"
+        );
     }
     assert!(serde_json::from_str::<TtsProviderKind>("\"banana\"").is_err());
     assert!(serde_json::from_str::<TtsProviderKind>("\"openai-compatible\"").is_err());
+    assert!(serde_json::from_str::<TtsProviderKind>("\"OpenAiCompatible\"").is_err());
 }
 
 #[test]
@@ -287,14 +442,99 @@ fn build_requires_base_url_for_openai_compatible_byo() {
     }
 }
 
-#[test]
-fn build_dispatches_every_catalog_id() {
+/// One-connection-per-request loopback TTS mock. Routes by path so each
+/// provider family's wire contract gets a real parser-visible response.
+async fn start_loopback_tts_mock() -> String {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind loopback TTS mock");
+    let addr = listener.local_addr().expect("loopback TTS mock addr");
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let mut buf = Vec::new();
+                let mut chunk = [0u8; 4096];
+                loop {
+                    let n = match stream.read(&mut chunk).await {
+                        Ok(0) | Err(_) => return,
+                        Ok(n) => n,
+                    };
+                    buf.extend_from_slice(&chunk[..n]);
+                    if buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                        break;
+                    }
+                }
+                let head_end = buf.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+                let head = String::from_utf8_lossy(&buf[..head_end]).to_string();
+                let content_length: usize = head
+                    .lines()
+                    .find_map(|line| {
+                        line.to_ascii_lowercase()
+                            .strip_prefix("content-length:")
+                            .and_then(|v| v.trim().parse().ok())
+                    })
+                    .unwrap_or(0);
+                while buf.len() < head_end + 4 + content_length {
+                    let n = match stream.read(&mut chunk).await {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => n,
+                    };
+                    buf.extend_from_slice(&chunk[..n]);
+                }
+                let path = head
+                    .lines()
+                    .next()
+                    .and_then(|line| line.split_whitespace().nth(1))
+                    .unwrap_or("")
+                    .to_string();
+                let body = mock_tts_body(&path);
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(head.as_bytes()).await;
+                let _ = stream.write_all(&body).await;
+                let _ = stream.shutdown().await;
+            });
+        }
+    });
+    format!("http://127.0.0.1:{}/", addr.port())
+}
+
+fn mock_tts_body(path: &str) -> Vec<u8> {
+    if path.contains("audio_query") {
+        return br#"{"speedScale":1.0,"pitchScale":0.0,"intonationScale":1.0,"volumeScale":1.0}"#
+            .to_vec();
+    }
+    if path.contains("/synthesis") {
+        return b"voicevox-synthesis-wav".to_vec();
+    }
+    if path.contains("/tts/speak") {
+        let data = base64::engine::general_purpose::STANDARD.encode(b"player2-audio");
+        return format!(r#"{{"data":"{data}"}}"#).into_bytes();
+    }
+    if path.contains("/chat/completions") {
+        let data = base64::engine::general_purpose::STANDARD.encode(b"openrouter-pcm16");
+        return format!(
+            "data: {{\"choices\":[{{\"delta\":{{\"audio\":{{\"data\":\"{data}\"}}}}}}]}}\n\ndata: [DONE]\n\n"
+        )
+        .into_bytes();
+    }
+    if path.contains("/audio/speech") {
+        return b"openai-compatible-audio".to_vec();
+    }
+    b"unexpected-tts-path".to_vec()
+}
+
+#[tokio::test]
+async fn build_dispatches_every_catalog_id() {
+    let base_url = start_loopback_tts_mock().await;
     for def in TTS_PROVIDER_DEFS {
         let cfg = TtsProviderConfig {
             id: def.id.to_owned(),
             kind: None,
             api_key: Some("test-key".to_owned()),
-            base_url: Some("http://127.0.0.1:9/v1/".to_owned()),
+            base_url: Some(base_url.clone()),
             model: None,
             voice: None,
             extra: Default::default(),
@@ -338,6 +578,48 @@ fn build_dispatches_every_catalog_id() {
                 let client =
                     res.unwrap_or_else(|e| panic!("{}: expected Ok build, got {e:?}", def.id));
                 assert_eq!(client.id(), def.id, "{0} id", def.id);
+                let voice = if matches!(def.kind, TtsProviderKind::VoicevoxFamily) {
+                    "1"
+                } else {
+                    ""
+                };
+                let stream = client
+                    .synthesize("hello there", voice, &SynthesizeOptions::default())
+                    .await
+                    .unwrap_or_else(|e| panic!("{}: expected Ok synthesis, got {e:?}", def.id));
+                let audio: Vec<u8> = stream
+                    .try_fold(Vec::new(), |mut acc, chunk| async move {
+                        acc.extend(&chunk);
+                        Ok(acc)
+                    })
+                    .await
+                    .unwrap_or_else(|e| panic!("{}: synthesis stream error, got {e:?}", def.id));
+                match def.kind {
+                    TtsProviderKind::OpenAiCompatible => assert_eq!(
+                        audio, b"openai-compatible-audio",
+                        "{}: real synthesis wire body",
+                        def.id
+                    ),
+                    TtsProviderKind::VoicevoxFamily => assert_eq!(
+                        audio, b"voicevox-synthesis-wav",
+                        "{}: real synthesis wire body",
+                        def.id
+                    ),
+                    TtsProviderKind::Player2 => assert_eq!(
+                        audio, b"player2-audio",
+                        "{}: real synthesis wire body",
+                        def.id
+                    ),
+                    TtsProviderKind::OpenRouterAudio => {
+                        assert_eq!(&audio[..4], b"RIFF", "{}: WAV wrapper", def.id);
+                        assert_eq!(&audio[8..12], b"WAVE", "{}: WAV wrapper", def.id);
+                    }
+                    TtsProviderKind::Noop => {
+                        assert_eq!(audio.len(), 44, "{}: silent WAV", def.id);
+                        assert_eq!(&audio[0..4], b"RIFF", "{}: silent WAV", def.id);
+                    }
+                    _ => panic!("{}: unhandled kind {:?}", def.id, def.kind),
+                }
             }
         }
     }

@@ -80,12 +80,18 @@ mod tdd_w126_tests {
 
     #[test]
     fn bad_magic_and_bad_vmd_signature_display() {
-        assert_eq!(MmdError::BadMagic.to_string(), "bad PMX magic (expected \"PMX \")");
+        assert_eq!(
+            MmdError::BadMagic.to_string(),
+            "bad PMX magic (expected \"PMX \")"
+        );
         assert_eq!(
             MmdError::BadVmdSignature.to_string(),
             "bad VMD signature (expected \"Vocaloid Motion Data 0002\")"
         );
-        assert_ne!(MmdError::BadMagic.to_string(), MmdError::BadVmdSignature.to_string());
+        assert_ne!(
+            MmdError::BadMagic.to_string(),
+            MmdError::BadVmdSignature.to_string()
+        );
     }
 
     #[test]
@@ -102,9 +108,18 @@ mod tdd_w126_tests {
 
     #[test]
     fn unsupported_numeric_variants_display_value() {
-        assert_eq!(MmdError::UnsupportedDeformType(9).to_string(), "unsupported vertex deform type 9");
-        assert_eq!(MmdError::UnsupportedMorphType(42).to_string(), "unsupported PMX morph type 42");
-        assert_eq!(MmdError::UnsupportedDeformType(0).to_string(), "unsupported vertex deform type 0");
+        assert_eq!(
+            MmdError::UnsupportedDeformType(9).to_string(),
+            "unsupported vertex deform type 9"
+        );
+        assert_eq!(
+            MmdError::UnsupportedMorphType(42).to_string(),
+            "unsupported PMX morph type 42"
+        );
+        assert_eq!(
+            MmdError::UnsupportedDeformType(0).to_string(),
+            "unsupported vertex deform type 0"
+        );
     }
 
     #[test]
@@ -124,8 +139,12 @@ mod tdd_w126_tests {
         let io_err = io::Error::new(io::ErrorKind::NotFound, "missing pmx");
         let e: MmdError = io_err.into();
         assert_eq!(e.to_string(), "I/O error: missing pmx");
-        let source = e.source().expect("Io variant must expose io::Error as source");
-        let downcast = source.downcast_ref::<io::Error>().expect("source must be io::Error");
+        let source = e
+            .source()
+            .expect("Io variant must expose io::Error as source");
+        let downcast = source
+            .downcast_ref::<io::Error>()
+            .expect("source must be io::Error");
         assert_eq!(downcast.kind(), io::ErrorKind::NotFound);
         assert_eq!(downcast.to_string(), "missing pmx");
     }
@@ -141,7 +160,10 @@ mod tdd_w126_tests {
     #[test]
     fn debug_distinguishes_variants_and_payloads() {
         assert_eq!(format!("{:?}", MmdError::BadMagic), "BadMagic");
-        assert_eq!(format!("{:?}", MmdError::UnsupportedDeformType(4)), "UnsupportedDeformType(4)");
+        assert_eq!(
+            format!("{:?}", MmdError::UnsupportedDeformType(4)),
+            "UnsupportedDeformType(4)"
+        );
         assert_eq!(
             format!("{:?}", MmdError::InvalidData("face index out of range")),
             "InvalidData(\"face index out of range\")"

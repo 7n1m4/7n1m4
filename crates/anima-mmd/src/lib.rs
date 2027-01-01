@@ -183,7 +183,11 @@ mod tdd_w124_tests {
 
     #[test]
     fn bad_magic_is_rejected_with_exact_message() {
-        for magic in [b"PMD\x00".as_slice(), b"PMX!".as_slice(), b"pmx ".as_slice()] {
+        for magic in [
+            b"PMD\x00".as_slice(),
+            b"PMX!".as_slice(),
+            b"pmx ".as_slice(),
+        ] {
             let mut b = magic.to_vec();
             b.extend_from_slice(&minimal_model()[4..]);
             assert!(
@@ -246,7 +250,10 @@ mod tdd_w124_tests {
         // Exactly at the limit passes the header gate and truncates later
         // (no name strings follow), proving the boundary is inclusive.
         let at_limit = header(1, MAX_ADDITIONAL_UV as u8, 4);
-        assert!(matches!(err(&at_limit), MmdError::Truncated { at: "vertices" }));
+        assert!(matches!(
+            err(&at_limit),
+            MmdError::Truncated { at: "vertices" }
+        ));
     }
 
     #[test]
@@ -320,7 +327,10 @@ mod tdd_w124_tests {
         assert!(PmxEncoding::Utf8 != PmxEncoding::Utf16Le);
         // Types are reachable through the crate re-exports (compile-time proof):
         let _limits: (usize, usize, usize) = (MAX_IK_LINKS, MAX_MORPH_OFFSETS, MAX_VMD_BONE_KEYS);
-        assert_eq!(format!("{:?}", MmdError::BadVmdSignature), "BadVmdSignature");
+        assert_eq!(
+            format!("{:?}", MmdError::BadVmdSignature),
+            "BadVmdSignature"
+        );
         assert_eq!(
             MmdError::UnsupportedDeformType(9).to_string(),
             "unsupported vertex deform type 9"

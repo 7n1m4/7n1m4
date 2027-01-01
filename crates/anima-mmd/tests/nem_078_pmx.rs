@@ -109,8 +109,7 @@ fn truncated_globals_and_vertex_count_overflow() {
     // Vertex count above MAX_VERTICES is rejected before any vertex read.
     let mut b = minimal_model();
     let at = header(1, 0, 4).len();
-    b[at..at + 4]
-        .copy_from_slice(&((anima_mmd::MAX_VERTICES as u32) + 1).to_le_bytes());
+    b[at..at + 4].copy_from_slice(&((anima_mmd::MAX_VERTICES as u32) + 1).to_le_bytes());
     let e = err(&b);
     assert!(
         matches!(&e, MmdError::InvalidData(msg) if msg.contains("limit")),
@@ -123,10 +122,12 @@ fn minimal_valid_synthetic_pmx_parses() {
     let model = from_bytes(&minimal_model()).expect("zero-section model must parse");
     assert_eq!(model.version, 2.0);
     assert_eq!(model.encoding, PmxEncoding::Utf8);
-    assert!(model.name.is_empty()
-        && model.name_global.is_empty()
-        && model.comment.is_empty()
-        && model.comment_global.is_empty());
+    assert!(
+        model.name.is_empty()
+            && model.name_global.is_empty()
+            && model.comment.is_empty()
+            && model.comment_global.is_empty()
+    );
     assert!(
         model.vertices.is_empty()
             && model.faces.is_empty()

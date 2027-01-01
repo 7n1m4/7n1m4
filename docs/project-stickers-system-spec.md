@@ -5,7 +5,7 @@
 > **Living Technical Specification & Architecture Refinement**:
 > * **Tracking Issue / Base Reference**: Ported from upstream PR [#2714](https://github.com/moeru-ai/airi/pull/2714) (`moeru-ai/airi` / commit `7187df8caf`), heavily revised to eliminate upstream prefix-cache destruction and unhooked mockups.
 > * **Target Workspace**: `dasilva333/airi`
-> * **Governing Skills**: [`airi-acting-cue-act-tokens`](../.agents/skills/airi-acting-cue-act-tokens/SKILL.md), [prompt composition](../.agents/skills/airi-prompt-builder-engine/SKILL.md), [`airi-card-schema`](../.agents/skills/airi-card-schema/SKILL.md), [`airi-desktop-chatbox`](../.agents/skills/airi-desktop-chatbox/SKILL.md)
+> * **Governing Skills**: [`airi-acting-cue-act-tokens`](../.agents/skills/anima-chat-pipeline/SKILL.md), [prompt composition](../.agents/skills/anima-prompt-builder-engine/SKILL.md), [`airi-card-schema`](../.agents/skills/anima-card-schema-editor/SKILL.md), [`airi-desktop-chatbox`](../.agents/skills/anima-chat-pipeline/SKILL.md)
 > * **Related Catalogs**: [`docs/data-catalog.md`](./data-catalog.md)
 
 ---

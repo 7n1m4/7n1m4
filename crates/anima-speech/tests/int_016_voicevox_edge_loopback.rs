@@ -76,7 +76,9 @@ impl LoopbackServer {
         let listener = TcpListener::bind("127.0.0.1:0")
             .await
             .expect("bind loopback server to 127.0.0.1:0");
-        let addr = listener.local_addr().expect("read loopback server local_addr");
+        let addr = listener
+            .local_addr()
+            .expect("read loopback server local_addr");
         let requests = Arc::new(Mutex::new(Vec::new()));
         let queue: VecDeque<Script> = scripts.into_iter().collect();
         let queue = Arc::new(Mutex::new(queue));
@@ -289,12 +291,12 @@ const SILENT_WAV: &[u8] = &[
     0x57, 0x41, 0x56, 0x45, // WAVE
     0x66, 0x6d, 0x74, 0x20, // fmt
     0x10, 0x00, 0x00, 0x00, // 16
-    0x01, 0x00,             // PCM
-    0x01, 0x00,             // 1 channel
+    0x01, 0x00, // PCM
+    0x01, 0x00, // 1 channel
     0x40, 0x5e, 0x00, 0x00, // 24000 Hz
     0x80, 0x3e, 0x00, 0x00, // 48000 byte rate
-    0x02, 0x00,             // block align 2
-    0x10, 0x00,             // 16 bits
+    0x02, 0x00, // block align 2
+    0x10, 0x00, // 16 bits
     0x64, 0x61, 0x74, 0x61, // data
     0x00, 0x00, 0x00, 0x00, // data size 0
 ];
@@ -332,7 +334,10 @@ async fn happy_path_two_step_audio_query_then_synthesis() {
     let reqs = server.requests();
     assert_eq!(reqs.len(), 2);
     assert_eq!(reqs[0].method, "POST");
-    assert_eq!(reqs[0].path, "/audio_query?speaker=3&text=%E3%83%86%E3%82%B9%E3%83%88%E3%81%A7%E3%81%99");
+    assert_eq!(
+        reqs[0].path,
+        "/audio_query?speaker=3&text=%E3%83%86%E3%82%B9%E3%83%88%E3%81%A7%E3%81%99"
+    );
     assert_eq!(reqs[0].header("content-type"), Some("application/json"));
     assert!(reqs[0].body.is_empty(), "audio_query sends no body");
     assert_eq!(reqs[1].method, "POST");
@@ -374,7 +379,10 @@ async fn query_params_and_text_url_encoding() {
     .await;
 
     let reqs = server.requests();
-    assert_eq!(reqs[0].path, "/audio_query?speaker=42&text=hi%20%26%20bye%3F");
+    assert_eq!(
+        reqs[0].path,
+        "/audio_query?speaker=42&text=hi%20%26%20bye%3F"
+    );
     assert_eq!(reqs[1].path, "/synthesis?speaker=42");
 }
 
@@ -414,9 +422,21 @@ async fn synthesis_body_applies_options_and_preserves_fields() {
     let sent = reqs[1].body_json();
     assert_eq!(sent["speedScale"], serde_json::json!(2.0), "option wins");
     assert_eq!(sent["volumeScale"], serde_json::json!(0.25), "option wins");
-    assert_eq!(sent["pitchScale"], serde_json::json!(0.0), "provider default");
-    assert_eq!(sent["intonationScale"], serde_json::json!(1.0), "provider default");
-    assert_eq!(sent["kana"], serde_json::json!("テスト"), "non-scale field preserved");
+    assert_eq!(
+        sent["pitchScale"],
+        serde_json::json!(0.0),
+        "provider default"
+    );
+    assert_eq!(
+        sent["intonationScale"],
+        serde_json::json!(1.0),
+        "provider default"
+    );
+    assert_eq!(
+        sent["kana"],
+        serde_json::json!("テスト"),
+        "non-scale field preserved"
+    );
 }
 
 // ---- HTTP 400 on audio_query ----

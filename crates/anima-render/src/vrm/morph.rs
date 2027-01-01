@@ -131,7 +131,6 @@ fn read_targets(
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -214,11 +213,11 @@ mod tests {
 
 #[cfg(test)]
 mod tdd_w141_tests {
-    use super::*;
     use super::super::doc::{
         BlendShapeBind, BlendShapeGroup, BlendShapeMaster, ExprPreset1, Expressions1, MorphBind1,
         Vrm0, Vrm1, VrmExtensions,
     };
+    use super::*;
 
     fn doc_from(
         primitives: serde_json::Value,
@@ -278,19 +277,23 @@ mod tdd_w141_tests {
             "happy".into(),
             expr1(vec![MorphBind1 { node: 0, index: 0 }]),
         );
-        expressions.custom.insert(
-            "aa".into(),
-            expr1(vec![MorphBind1 { node: 0, index: 1 }]),
-        );
+        expressions
+            .custom
+            .insert("aa".into(), expr1(vec![MorphBind1 { node: 0, index: 1 }]));
         let doc = doc_from(
             serde_json::json!([{
                 "attributes": {"POSITION": 0},
                 "targets": [{"POSITION": 1, "NORMAL": 2}, {"POSITION": 3, "NORMAL": 4}],
             }]),
             serde_json::json!([{"mesh": 0}]),
-            &[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 2.0, 0.0, 0.0, 0.0, 2.0, 0.0],
+            &[
+                0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 2.0, 0.0, 0.0, 0.0, 2.0, 0.0,
+            ],
             VrmExtensions {
-                vrm1: Some(Vrm1 { expressions, ..Default::default() }),
+                vrm1: Some(Vrm1 {
+                    expressions,
+                    ..Default::default()
+                }),
                 ..Default::default()
             },
         );
@@ -322,7 +325,10 @@ mod tdd_w141_tests {
             serde_json::json!([{"mesh": 0}, {}]),
             &[0.0, 0.0, 0.0, 5.0, 0.0, 0.0],
             VrmExtensions {
-                vrm1: Some(Vrm1 { expressions, ..Default::default() }),
+                vrm1: Some(Vrm1 {
+                    expressions,
+                    ..Default::default()
+                }),
                 ..Default::default()
             },
         );
@@ -331,7 +337,11 @@ mod tdd_w141_tests {
 
     #[test]
     fn duplicate_binds_deduplicated_but_same_target_other_preset_kept() {
-        let bind = || BlendShapeBind { mesh: 0, index: 0, index0: 0 };
+        let bind = || BlendShapeBind {
+            mesh: 0,
+            index: 0,
+            index0: 0,
+        };
         let group = |name: &str, binds: Vec<BlendShapeBind>| BlendShapeGroup {
             name: name.into(),
             is_preset: true,
@@ -358,7 +368,9 @@ mod tdd_w141_tests {
         assert_eq!(targets.len(), 2);
         assert_eq!(targets.iter().filter(|t| t.preset == "happy").count(), 1);
         assert_eq!(targets.iter().filter(|t| t.preset == "sad").count(), 1);
-        assert!(targets.iter().all(|t| t.position_deltas == vec![[3.0, 0.0, 0.0]]));
+        assert!(targets
+            .iter()
+            .all(|t| t.position_deltas == vec![[3.0, 0.0, 0.0]]));
     }
 
     #[test]

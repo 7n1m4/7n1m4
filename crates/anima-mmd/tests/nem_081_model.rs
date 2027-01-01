@@ -9,8 +9,8 @@
 //! Every model is built in memory; no binary fixtures are committed.
 
 use anima_mmd::{
-    from_bytes, bone_flags, morph_types, BoneGrant, BoneIk, BoneIkLink, BoneTail, Deform, MmdBone,
-    MmdMorph, MmdMorphOffset, MmdModel, MmdToon, MmdVertex, PmxEncoding, MAX_VERTICES, MmdError,
+    bone_flags, from_bytes, morph_types, BoneGrant, BoneIk, BoneIkLink, BoneTail, Deform, MmdBone,
+    MmdError, MmdModel, MmdMorph, MmdMorphOffset, MmdToon, MmdVertex, PmxEncoding, MAX_VERTICES,
 };
 use std::path::Path;
 
@@ -137,8 +137,14 @@ fn bone_flag_constants_are_distinct_single_bits() {
         bone_flags::EXTERNAL_PARENT,
     ];
     for i in 0..flags.len() {
-        assert!(flags[i].is_power_of_two(), "{{flags[i]:?}} is not a power of two");
-        assert!(!flags[..i].contains(&flags[i]), "duplicate flag {{flags[i]:?}}");
+        assert!(
+            flags[i].is_power_of_two(),
+            "{{flags[i]:?}} is not a power of two"
+        );
+        assert!(
+            !flags[..i].contains(&flags[i]),
+            "duplicate flag {{flags[i]:?}}"
+        );
     }
     assert_eq!(bone_flags::TAIL_INDEX, 0x0001);
     assert_eq!(bone_flags::IK, 0x0020);
@@ -200,14 +206,20 @@ fn morph_offset_variants_and_type_constants_are_accessible() {
     assert_eq!(morph.offsets.len(), 6);
 
     match morph.offsets[0] {
-        MmdMorphOffset::Group { morph_index, weight } => {
+        MmdMorphOffset::Group {
+            morph_index,
+            weight,
+        } => {
             assert_eq!(morph_index, 2);
             assert!((weight - 0.5).abs() < f32::EPSILON);
         }
         other => panic!("expected Group, got {other:?}"),
     }
     match morph.offsets[1] {
-        MmdMorphOffset::Vertex { vertex_index, offset } => {
+        MmdMorphOffset::Vertex {
+            vertex_index,
+            offset,
+        } => {
             assert_eq!(vertex_index, 0);
             assert_eq!(offset, [0.0, 0.1, 0.0]);
         }
@@ -226,7 +238,11 @@ fn morph_offset_variants_and_type_constants_are_accessible() {
         other => panic!("expected AdditionalUv, got {other:?}"),
     }
     match morph.offsets[5] {
-        MmdMorphOffset::Material { material_index, mode, .. } => {
+        MmdMorphOffset::Material {
+            material_index,
+            mode,
+            ..
+        } => {
             assert_eq!(material_index, -1);
             assert_eq!(mode, 1);
         }
@@ -317,7 +333,13 @@ fn deform_toon_and_tail_payloads_preserve_equality() {
         r1: [0.0, 0.0, 1.0],
     };
     match sdef {
-        Deform::Sdef { indices, weights, c, r0, r1 } => {
+        Deform::Sdef {
+            indices,
+            weights,
+            c,
+            r0,
+            r1,
+        } => {
             assert_eq!(indices, [5, 6]);
             assert_eq!(weights, [0.3, 0.7]);
             assert_eq!(c, [1.0, 0.0, 0.0]);
@@ -351,10 +373,7 @@ fn from_bytes_rejects_unsafe_input_without_panicking() {
         Err(MmdError::Truncated { at }) if at == "header"
     ));
     // Bad magic is rejected.
-    assert!(matches!(
-        from_bytes(b"PMD\x00"),
-        Err(MmdError::BadMagic)
-    ));
+    assert!(matches!(from_bytes(b"PMD\x00"), Err(MmdError::BadMagic)));
     // Unsupported version carries the value.
     match from_bytes(&bad_version_pmx(2.1)) {
         Err(MmdError::UnsupportedVersion(v)) => assert_eq!(v.to_bits(), 2.1f32.to_bits()),
@@ -366,9 +385,7 @@ fn from_bytes_rejects_unsafe_input_without_panicking() {
         Err(MmdError::InvalidData(_))
     ));
     // Missing file via from_path surfaces an I/O error.
-    match MmdModel::from_path(Path::new(
-        "/nonexistent/nem_081-model-must-not-exist.pmx",
-    )) {
+    match MmdModel::from_path(Path::new("/nonexistent/nem_081-model-must-not-exist.pmx")) {
         Err(MmdError::Io(io_err)) => {
             assert_eq!(io_err.kind(), std::io::ErrorKind::NotFound);
             assert!(!io_err.to_string().is_empty());

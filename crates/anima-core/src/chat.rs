@@ -7135,7 +7135,15 @@ mod tests {
             .unwrap();
         updated.context_size *= 2;
         settings.set(LocalLlmSettings::KEY, &updated).unwrap();
-        assert!(!Arc::ptr_eq(&client, &resolve().await.unwrap()));
+        let rebuilt = resolve().await.unwrap();
+        assert!(!Arc::ptr_eq(&client, &rebuilt));
+
+        // The stored model, not a registry default, is what the resolved
+        // provider advertises, and the same settings keep sharing one provider.
+        let models = rebuilt.models().await.expect("local provider models");
+        assert_eq!(models.len(), 1);
+        assert_eq!(models[0].id, "test-model");
+        assert!(Arc::ptr_eq(&rebuilt, &resolve().await.unwrap()));
     }
 
     #[tokio::test]
@@ -7744,18 +7752,17 @@ mod tests {
         ]);
         service.register_client("mock", Arc::new(client));
         let outcome = service
-            .send_message_with_options_for_test(
-                None,
-                supplied,
-                Some(vec!["srv::echo".to_string()]),
-            )
+            .send_message_with_options_for_test(None, supplied, Some(vec!["srv::echo".to_string()]))
             .await
             .unwrap();
         assert_eq!(outcome.content, "done");
         let recorded = requests.lock().unwrap();
         let advertised = &recorded[0].tools;
         assert_eq!(
-            advertised.iter().map(|spec| spec.name.as_str()).collect::<Vec<_>>(),
+            advertised
+                .iter()
+                .map(|spec| spec.name.as_str())
+                .collect::<Vec<_>>(),
             ["srv::echo"],
             "only reviewed names may be advertised"
         );
@@ -7765,7 +7772,8 @@ mod tests {
             .find(|message| message.role == Role::Tool)
             .expect("a tool result must answer the rejected call");
         assert!(
-            tool.content.starts_with("tool error: unknown tool `srv::secret`"),
+            tool.content
+                .starts_with("tool error: unknown tool `srv::secret`"),
             "an unlisted call must never execute, got {:?}",
             tool.content
         );

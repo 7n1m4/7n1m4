@@ -1882,7 +1882,10 @@ async fn saved_voice_designs_round_trip_and_malformed_rows_stay_untouched() {
     let (_directory, paths, db) = profile();
     let settings = SettingsRepo::new(db);
     settings
-        .set("settings/voices", &json!({"designs": {}, "unknownRow": {"keep": true}}))
+        .set(
+            "settings/voices",
+            &json!({"designs": {}, "unknownRow": {"keep": true}}),
+        )
         .unwrap();
     let runtime = Runtime::open(paths).unwrap();
     let handle = runtime.handle();
@@ -1906,8 +1909,14 @@ async fn saved_voice_designs_round_trip_and_malformed_rows_stay_untouched() {
     assert!(!other.voices.iter().any(|voice| voice.id == "warm-1"));
 
     // Unknown id and wrong provider both fail closed without writing anything.
-    assert!(!handle.delete_voice_design("kokoro-local", "absent").await.unwrap());
-    assert!(!handle.delete_voice_design("ming3-local", "warm-1").await.unwrap());
+    assert!(!handle
+        .delete_voice_design("kokoro-local", "absent")
+        .await
+        .unwrap());
+    assert!(!handle
+        .delete_voice_design("ming3-local", "warm-1")
+        .await
+        .unwrap());
     assert_eq!(handle.voice_designs("kokoro-local").await.unwrap().len(), 1);
 
     // Credential-shaped fields never leave the store or the returned record.
@@ -1921,7 +1930,11 @@ async fn saved_voice_designs_round_trip_and_malformed_rows_stay_untouched() {
     assert!(!format!("{masked:?}").contains(SECRET));
     let listed = handle.voice_designs("kokoro-local").await.unwrap();
     assert!(!format!("{listed:?}").contains(SECRET));
-    assert!(!format!("{:?}", handle.provider_voices("kokoro-local").await.unwrap()).contains(SECRET));
+    assert!(!format!(
+        "{:?}",
+        handle.provider_voices("kokoro-local").await.unwrap()
+    )
+    .contains(SECRET));
     let stored: Value = settings.get("settings/voices").unwrap().unwrap();
     assert_eq!(stored["designs"]["kokoro-local"][0]["vendor"]["tone"], 2);
     assert_eq!(stored["designs"]["kokoro-local"][0]["apiKey"], SECRET);
@@ -1929,16 +1942,28 @@ async fn saved_voice_designs_round_trip_and_malformed_rows_stay_untouched() {
 
     // A malformed row is never rewritten: the design operation fails closed.
     settings
-        .set("settings/voices", &json!({"designs": {"kokoro-local": "not a list"}}))
+        .set(
+            "settings/voices",
+            &json!({"designs": {"kokoro-local": "not a list"}}),
+        )
         .unwrap();
     assert!(handle.voice_designs("kokoro-local").await.is_err());
     assert!(handle
-        .save_voice_design("kokoro-local", json!({"id":"warm-2","name":"W","designPrompt":"p"}))
+        .save_voice_design(
+            "kokoro-local",
+            json!({"id":"warm-2","name":"W","designPrompt":"p"})
+        )
         .await
         .is_err());
-    assert!(!handle.delete_voice_design("kokoro-local", "warm-2").await.unwrap());
+    assert!(!handle
+        .delete_voice_design("kokoro-local", "warm-2")
+        .await
+        .unwrap());
     let preserved: Value = settings.get("settings/voices").unwrap().unwrap();
-    assert_eq!(preserved, json!({"designs": {"kokoro-local": "not a list"}}));
+    assert_eq!(
+        preserved,
+        json!({"designs": {"kokoro-local": "not a list"}})
+    );
     runtime.shutdown().await.unwrap();
 }
 

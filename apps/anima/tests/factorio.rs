@@ -49,9 +49,12 @@ fn flag(tree: &Value, key: &str, state: &str) -> bool {
 }
 
 fn value<'a>(tree: &'a Value, key: &str) -> Option<&'a str> {
-    tree.get("value")
-        .and_then(Value::as_str)
-        .or_else(|| tree.get("children")?.as_array()?.iter().find_map(|c| value(c, key)))
+    tree.get("value").and_then(Value::as_str).or_else(|| {
+        tree.get("children")?
+            .as_array()?
+            .iter()
+            .find_map(|c| value(c, key))
+    })
 }
 
 fn field<'a>(tree: &'a Value, key: &str) -> Option<&'a str> {
@@ -159,7 +162,10 @@ impl App {
                 assert!(!tree.to_string().contains("keep-me"));
                 return tree;
             }
-            assert!(Instant::now() < deadline, "Factorio settings did not settle");
+            assert!(
+                Instant::now() < deadline,
+                "Factorio settings did not settle"
+            );
             std::thread::yield_now();
         }
     }
@@ -190,7 +196,11 @@ impl App {
     }
 
     fn save(&mut self) -> Value {
-        assert!(!flag(&self.ui.accessibility_json(), "factorio-save", "disabled"));
+        assert!(!flag(
+            &self.ui.accessibility_json(),
+            "factorio-save",
+            "disabled"
+        ));
         self.press("factorio-save");
         self.until(|tree| node(tree, "factorio-saved").is_some())
     }
@@ -265,9 +275,8 @@ fn reachability_reflects_only_the_explicit_check_for_the_current_endpoint() {
     assert!(!app.dialed(), "saving must not probe");
 
     app.press("factorio-check");
-    let tree = app.until(|tree| {
-        node(tree, "factorio-reachability").is_some_and(|n| named(n, "Reachable."))
-    });
+    let tree = app
+        .until(|tree| node(tree, "factorio-reachability").is_some_and(|n| named(n, "Reachable.")));
     assert!(app.dialed());
     assert!(node(&tree, "factorio-reachability").is_some());
 

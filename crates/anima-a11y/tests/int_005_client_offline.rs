@@ -20,7 +20,9 @@ const WINDOW_IFACE: &str = "org.a11y.atspi.Event.Window";
 /// Build a signal message with a sender, mirroring what the a11y bus delivers.
 fn signal(iface: &str, member: &str, path: &str, sender: &str) -> Message {
     let mut msg = Message::new_signal(path, iface, member).expect("build signal");
-    msg.set_sender(Some(dbus::strings::BusName::new(sender).expect("build sender")));
+    msg.set_sender(Some(
+        dbus::strings::BusName::new(sender).expect("build sender"),
+    ));
     msg
 }
 
@@ -57,10 +59,10 @@ fn leaf(role: &str, name: &str) -> TreeNode {
 #[test]
 fn connect_rejects_offline_and_malformed_addresses_with_honest_err() {
     let bad = [
-        "not a real bus",                                  // no ':' -> parse error
-        "unix:path=/tmp/int_005_missing_bus_socket",        // no such socket
-        "unix:abstract=int_005_missing_abstract_bus",       // no such abstract socket
-        "systemd: /tmp",                                    // malformed address spec
+        "not a real bus",                             // no ':' -> parse error
+        "unix:path=/tmp/int_005_missing_bus_socket",  // no such socket
+        "unix:abstract=int_005_missing_abstract_bus", // no such abstract socket
+        "systemd: /tmp",                              // malformed address spec
     ];
     for addr in bad {
         let err = match A11yClient::connect(addr) {
@@ -82,7 +84,10 @@ fn connect_rejects_offline_and_malformed_addresses_with_honest_err() {
         Err(e) => e,
         Ok(_) => panic!("empty address must not connect"),
     };
-    assert!(err.starts_with("cannot connect to the a11y bus at"), "got: {err}");
+    assert!(
+        err.starts_with("cannot connect to the a11y bus at"),
+        "got: {err}"
+    );
 }
 
 #[test]
@@ -108,7 +113,11 @@ fn digest_enforces_node_and_depth_caps() {
         .collect();
     let d = digest_from_tree("BigApp", "T", Some(&wide), &WalkOptions::default());
     assert_eq!(d.lines.len(), 200, "node cap must stop the walk at 200");
-    assert!(d.text_length <= 4000, "total cap exceeded: {}", d.text_length);
+    assert!(
+        d.text_length <= 4000,
+        "total cap exceeded: {}",
+        d.text_length
+    );
 
     // Depth cap: default max_depth = 8, so a marker 12 levels down is hidden.
     let mut deep = leaf("label", "deep-marker");
@@ -165,15 +174,27 @@ fn credential_nodes_are_skipped_while_siblings_survive() {
     ];
 
     let d = digest_from_tree("login-app", "sign in", Some(&root), &WalkOptions::default());
-    assert_eq!(d.skipped_password_nodes, 2, "both credential nodes must be skipped");
+    assert_eq!(
+        d.skipped_password_nodes, 2,
+        "both credential nodes must be skipped"
+    );
 
     let joined = d.lines.join("\n");
     assert!(!joined.contains("hunter2"), "password leaked: {joined}");
-    assert!(!joined.contains("nested-secret"), "excluded subtree leaked: {joined}");
-    assert!(!joined.contains("ghp_ZZZZZZZZZZZZ"), "token leaked: {joined}");
+    assert!(
+        !joined.contains("nested-secret"),
+        "excluded subtree leaked: {joined}"
+    );
+    assert!(
+        !joined.contains("ghp_ZZZZZZZZZZZZ"),
+        "token leaked: {joined}"
+    );
     assert!(joined.contains("Username"), "sibling was dropped: {joined}");
     assert!(joined.contains("Log in"), "sibling was dropped: {joined}");
-    assert!(joined.contains("application: login-app"), "root line missing: {joined}");
+    assert!(
+        joined.contains("application: login-app"),
+        "root line missing: {joined}"
+    );
 }
 
 #[test]
@@ -183,7 +204,11 @@ fn digest_lines_are_redacted_before_returning() {
     let root = leaf("label", "ghp_ZZZZZZZZZZZZ rest");
     let d = digest_from_tree("app", "t", Some(&root), &WalkOptions::default());
     assert_eq!(d.lines, vec!["label: *** rest".to_string()]);
-    assert!(!d.lines[0].contains("ZZZZZZZZZZZZ"), "secret leaked: {:?}", d.lines[0]);
+    assert!(
+        !d.lines[0].contains("ZZZZZZZZZZZZ"),
+        "secret leaked: {:?}",
+        d.lines[0]
+    );
 }
 
 #[test]
@@ -202,7 +227,10 @@ fn focus_cache_tracks_path_sender_and_title_and_clears_stale_title() {
     );
     assert_eq!(cache.path.as_deref(), Some("/a/b"));
     assert_eq!(cache.sender.as_deref(), Some(":1.5"));
-    assert_eq!(cache.app, None, "app is resolved lazily, never from the event");
+    assert_eq!(
+        cache.app, None,
+        "app is resolved lazily, never from the event"
+    );
     assert!(cache.has_focus());
     assert_eq!(cache.best_title(), None);
 
@@ -258,22 +286,28 @@ fn focus_signals_parse_gained_reject_lost_and_foreign() {
     // Wrong interface for the member.
     assert!(parse_focus_signal(&signal(WINDOW_IFACE, "StateChanged", "/a/b/1", ":1.9")).is_none());
     // Foreign interface/member entirely.
-    assert!(parse_focus_signal(&signal("org.example.Other", "SomethingElse", "/a/b/1", ":1.9")).is_none());
-    // Method calls are not signals.
-    let call = Message::new_method_call(
-        "org.example.App",
+    assert!(parse_focus_signal(&signal(
+        "org.example.Other",
+        "SomethingElse",
         "/a/b/1",
-        OBJECT_IFACE,
-        "StateChanged",
-    )
-    .expect("build method call");
+        ":1.9"
+    ))
+    .is_none());
+    // Method calls are not signals.
+    let call = Message::new_method_call("org.example.App", "/a/b/1", OBJECT_IFACE, "StateChanged")
+        .expect("build method call");
     assert!(parse_focus_signal(&call).is_none());
 }
 
 #[test]
 fn window_activate_takes_title_from_arg2_and_path_from_the_message() {
-    let u = parse_focus_signal(&window_activate("/a/w/2", ":1.9", "/some/other/path", "My Window"))
-        .expect("Activate must parse");
+    let u = parse_focus_signal(&window_activate(
+        "/a/w/2",
+        ":1.9",
+        "/some/other/path",
+        "My Window",
+    ))
+    .expect("Activate must parse");
     assert_eq!(u.path, "/a/w/2", "message path wins over arg1");
     assert_eq!(u.sender, ":1.9");
     assert_eq!(u.title.as_deref(), Some("My Window"));
@@ -303,7 +337,10 @@ fn probe_result_availability_is_gated_on_unavailable_reason() {
         enabled: Some(false),
         unavailable_reason: None,
     };
-    assert!(disabled.available(), "IsEnabled=false is still a usable bus");
+    assert!(
+        disabled.available(),
+        "IsEnabled=false is still a usable bus"
+    );
     assert_eq!(
         disabled.summary_line(),
         "available (a11y bus address fetched; IsEnabled=false (apps may not build trees))"
@@ -314,7 +351,10 @@ fn probe_result_availability_is_gated_on_unavailable_reason() {
         enabled: None,
         unavailable_reason: None,
     };
-    assert!(unread.available(), "no reason means usable; IsEnabled is just unread");
+    assert!(
+        unread.available(),
+        "no reason means usable; IsEnabled is just unread"
+    );
     assert_eq!(
         unread.summary_line(),
         "available (a11y bus address fetched; IsEnabled unread)"

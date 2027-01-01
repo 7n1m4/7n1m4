@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 
 use anima_core::cards::{
-    parse_card_json, extract_card_from_png, card_to_json_bytes, AiriOutfitType, CardSpec,
+    card_to_json_bytes, extract_card_from_png, parse_card_json, AiriOutfitType, CardSpec,
     CharacterCard,
 };
 
@@ -73,7 +73,9 @@ fn build_png_with_text_chunk(keyword: &str, text: &str) -> Vec<u8> {
         let mut encoder = png::Encoder::new(&mut out, 1, 1);
         encoder.set_color(png::ColorType::Rgb);
         encoder.set_depth(png::BitDepth::Eight);
-        encoder.add_text_chunk(keyword.to_string(), text.to_string()).unwrap();
+        encoder
+            .add_text_chunk(keyword.to_string(), text.to_string())
+            .unwrap();
         let mut writer = encoder.write_header().unwrap();
         writer.write_image_data(&[0, 0, 0]).unwrap();
     }
@@ -162,7 +164,12 @@ fn outfits_roundtrip_export_and_reimport_identical() {
 
     // Modify an outfit and re-export: changes survive round-trip.
     let mut modified = original.clone();
-    let airi_mut = modified.data.extensions.airi.as_mut().expect("airi present");
+    let airi_mut = modified
+        .data
+        .extensions
+        .airi
+        .as_mut()
+        .expect("airi present");
     let outfits_mut = airi_mut.outfits.as_mut().expect("outfits present");
     outfits_mut[0].name = "Casual Edited".to_string();
     outfits_mut[0].default_enabled = Some(false);
@@ -171,7 +178,13 @@ fn outfits_roundtrip_export_and_reimport_identical() {
     let edited_reparsed: CharacterCard = parse_card_json(&edited_bytes).unwrap();
     assert_eq!(edited_reparsed, modified);
     assert_eq!(
-        edited_reparsed.airi_extension().unwrap().outfits.as_ref().unwrap()[0].name,
+        edited_reparsed
+            .airi_extension()
+            .unwrap()
+            .outfits
+            .as_ref()
+            .unwrap()[0]
+            .name,
         "Casual Edited"
     );
     assert_eq!(
@@ -252,8 +265,7 @@ fn png_corrupted_chunk_crc_errors() {
 
 #[test]
 fn png_invalid_base64_and_invalid_json_errors() {
-    let png_bytes =
-        build_png_with_text_chunk("ccv3", "!!!not base64!!! not json either!!!");
+    let png_bytes = build_png_with_text_chunk("ccv3", "!!!not base64!!! not json either!!!");
     assert!(
         extract_card_from_png(&png_bytes).is_err(),
         "invalid base64 + invalid json must error"
@@ -285,8 +297,12 @@ fn ccv3_wins_over_chara_when_both_present() {
         let mut encoder = png::Encoder::new(&mut out, 1, 1);
         encoder.set_color(png::ColorType::Rgb);
         encoder.set_depth(png::BitDepth::Eight);
-        encoder.add_text_chunk("chara".to_string(), B64.encode(&v2_payload)).unwrap();
-        encoder.add_text_chunk("ccv3".to_string(), B64.encode(&v3_payload)).unwrap();
+        encoder
+            .add_text_chunk("chara".to_string(), B64.encode(&v2_payload))
+            .unwrap();
+        encoder
+            .add_text_chunk("ccv3".to_string(), B64.encode(&v3_payload))
+            .unwrap();
         let mut writer = encoder.write_header().unwrap();
         writer.write_image_data(&[0, 0, 0]).unwrap();
     }

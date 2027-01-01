@@ -114,19 +114,37 @@ async fn hybrid_ranking_semantic_outranks_lexical_and_weights() {
 
     assert!((hybrid_score(Some(1.0), 0.0) - SEMANTIC_WEIGHT).abs() < 1e-6);
     assert_eq!(hybrid_score(None, 0.4), 0.4);
-    assert_eq!(hybrid_score(Some(0.0), 1.0), hybrid_score(None, 1.0) * 0.0 + 0.25);
+    assert_eq!(
+        hybrid_score(Some(0.0), 1.0),
+        hybrid_score(None, 1.0) * 0.0 + 0.25
+    );
 
     // Integration: a strong semantic match outranks a pure lexical match.
     let (_dir, db) = test_db();
-    let sem_hit = seed_journal(&db, "sem-hit", "unrelated words here", vec![1.0, 0.0], None, None);
+    let sem_hit = seed_journal(
+        &db,
+        "sem-hit",
+        "unrelated words here",
+        vec![1.0, 0.0],
+        None,
+        None,
+    );
     let lex_hit = seed_journal(&db, "lex-hit", "garden", vec![0.0, 1.0], None, None);
     let retrieval = MemoryRetrieval::new(db, Arc::new(FixedEmbedder(vec![1.0, 0.0])));
     let hits = retrieval.search("garden", None, 10).await.unwrap();
     assert_eq!(hits.len(), 2, "{hits:?}");
     assert_eq!(hits[0].source_id, sem_hit);
-    assert!((hits[0].score - 0.75).abs() < 1e-6, "score was {}", hits[0].score);
+    assert!(
+        (hits[0].score - 0.75).abs() < 1e-6,
+        "score was {}",
+        hits[0].score
+    );
     assert_eq!(hits[1].source_id, lex_hit);
-    assert!((hits[1].score - 0.25).abs() < 1e-6, "score was {}", hits[1].score);
+    assert!(
+        (hits[1].score - 0.25).abs() < 1e-6,
+        "score was {}",
+        hits[1].score
+    );
 }
 
 #[tokio::test]
@@ -141,7 +159,11 @@ async fn empty_query_and_empty_corpus_short_circuit() {
         .await
         .unwrap()
         .is_empty());
-    assert!(retrieval.search("garden", None, 0).await.unwrap().is_empty());
+    assert!(retrieval
+        .search("garden", None, 0)
+        .await
+        .unwrap()
+        .is_empty());
     assert!(retrieval
         .search_scoped("garden", None, 0, &SummaryScope::all())
         .await
@@ -149,7 +171,11 @@ async fn empty_query_and_empty_corpus_short_circuit() {
         .is_empty());
 
     // Empty corpus returns nothing even with a valid query.
-    assert!(retrieval.search("garden", None, 5).await.unwrap().is_empty());
+    assert!(retrieval
+        .search("garden", None, 5)
+        .await
+        .unwrap()
+        .is_empty());
 }
 
 #[tokio::test]
@@ -178,11 +204,17 @@ async fn kind_scope_isolation_journal_summary_and_unknown() {
     seed_summary(&db, "s1", "garden summary plan", None, None, 1);
     let retrieval = MemoryRetrieval::new(db, Arc::new(PanicEmbedder));
 
-    let journals = retrieval.search("garden", Some("journal"), 10).await.unwrap();
+    let journals = retrieval
+        .search("garden", Some("journal"), 10)
+        .await
+        .unwrap();
     assert_eq!(hit_ids(&journals), BTreeSet::from([journal_id]));
     assert!(journals.iter().all(|h| h.kind == "journal"));
 
-    let summaries = retrieval.search("garden", Some("summary"), 10).await.unwrap();
+    let summaries = retrieval
+        .search("garden", Some("summary"), 10)
+        .await
+        .unwrap();
     assert_eq!(
         hit_ids(&summaries),
         BTreeSet::from(["summary:s1".to_string()])
@@ -192,7 +224,10 @@ async fn kind_scope_isolation_journal_summary_and_unknown() {
     let both = retrieval.search("garden", None, 10).await.unwrap();
     assert_eq!(both.len(), 2, "{both:?}");
 
-    let unknown = retrieval.search("garden", Some("bogus-kind"), 10).await.unwrap();
+    let unknown = retrieval
+        .search("garden", Some("bogus-kind"), 10)
+        .await
+        .unwrap();
     assert!(unknown.is_empty());
 }
 
@@ -214,16 +249,36 @@ async fn character_universe_scope_isolation() {
         .append_scoped("note", "garden global", Some(&Vec::new()), &all)
         .unwrap();
     let c1u1 = repo
-        .append_scoped("note", "garden c1u1", Some(&Vec::new()), &cj(Some("c1"), Some("u1")))
+        .append_scoped(
+            "note",
+            "garden c1u1",
+            Some(&Vec::new()),
+            &cj(Some("c1"), Some("u1")),
+        )
         .unwrap();
     let c1null = repo
-        .append_scoped("note", "garden c1null", Some(&Vec::new()), &cj(Some("c1"), None))
+        .append_scoped(
+            "note",
+            "garden c1null",
+            Some(&Vec::new()),
+            &cj(Some("c1"), None),
+        )
         .unwrap();
     let c2u1 = repo
-        .append_scoped("note", "garden c2u1", Some(&Vec::new()), &cj(Some("c2"), Some("u1")))
+        .append_scoped(
+            "note",
+            "garden c2u1",
+            Some(&Vec::new()),
+            &cj(Some("c2"), Some("u1")),
+        )
         .unwrap();
     let _c1u2 = repo
-        .append_scoped("note", "garden c1u2", Some(&Vec::new()), &cj(Some("c1"), Some("u2")))
+        .append_scoped(
+            "note",
+            "garden c1u2",
+            Some(&Vec::new()),
+            &cj(Some("c1"), Some("u2")),
+        )
         .unwrap();
 
     let retrieval = MemoryRetrieval::new(db, Arc::new(PanicEmbedder));
@@ -276,7 +331,11 @@ async fn embedding_failure_degrades_to_lexical_only() {
     assert_eq!(hits.len(), 1, "{hits:?}");
     assert_eq!(hits[0].kind, "journal");
     // Lexical-only: {garden} vs {garden, herbs} = 1/2.
-    assert!((hits[0].score - 0.5).abs() < 1e-6, "score was {}", hits[0].score);
+    assert!(
+        (hits[0].score - 0.5).abs() < 1e-6,
+        "score was {}",
+        hits[0].score
+    );
 }
 
 #[test]
@@ -285,22 +344,23 @@ fn lexical_overlap_public_edge_cases() {
     assert_eq!(lexical_overlap(&[], &[]), 0.0);
     assert_eq!(lexical_overlap(&cat, &[]), 0.0);
     assert_eq!(lexical_overlap(&[], &cat), 0.0);
-    assert_eq!(
-        lexical_overlap(&cat, &["dog".to_string()]),
-        0.0
-    );
+    assert_eq!(lexical_overlap(&cat, &["dog".to_string()]), 0.0);
     // Identical sets regardless of order or duplication score 1.0.
-    assert!((lexical_overlap(
-        &["dog".to_string(), "cat".to_string(), "dog".to_string()],
-        &["cat".to_string(), "dog".to_string()],
-    ) - 1.0)
-        .abs() < 1e-6);
+    assert!(
+        (lexical_overlap(
+            &["dog".to_string(), "cat".to_string(), "dog".to_string()],
+            &["cat".to_string(), "dog".to_string()],
+        ) - 1.0)
+            .abs()
+            < 1e-6
+    );
     // Proper subset: {cat} vs {cat, dog, bird} = 1/3.
     assert!(
         (lexical_overlap(
             &cat,
             &["cat".to_string(), "dog".to_string(), "bird".to_string()],
         ) - 1.0 / 3.0)
-            .abs() < 1e-6
+            .abs()
+            < 1e-6
     );
 }

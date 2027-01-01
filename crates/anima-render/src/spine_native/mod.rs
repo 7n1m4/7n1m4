@@ -388,10 +388,7 @@ mod tdd_w157_tests {
 
     /// A handle no backend table contains (id never minted).
     fn bogus_handle(id: u64) -> airi_render_handle {
-        airi_render_handle {
-            id,
-            texture_id: 0,
-        }
+        airi_render_handle { id, texture_id: 0 }
     }
 
     fn err_text<T>(result: anyhow::Result<T>, what: &str) -> String {
@@ -430,10 +427,12 @@ mod tdd_w157_tests {
             "spine runtime is not available: the vendored spine-cpp line was not compiled into this crate"
         );
         let load = SpineNativeError::Load(anyhow::anyhow!("malformed bundle: bad json"));
-        assert_eq!(load.to_string(), "spine load failed: malformed bundle: bad json");
+        assert_eq!(
+            load.to_string(),
+            "spine load failed: malformed bundle: bad json"
+        );
         // Usable as a std error through dynamic dispatch, message intact.
-        let boxed: Box<dyn std::error::Error> =
-            Box::new(SpineNativeError::MissingRuntime("nope"));
+        let boxed: Box<dyn std::error::Error> = Box::new(SpineNativeError::MissingRuntime("nope"));
         assert_eq!(boxed.to_string(), "spine runtime is not available: nope");
     }
 
@@ -493,8 +492,7 @@ mod tdd_w157_tests {
         );
         let err = err_text(renderer.set_ambient_phase(bogus, 0.25), "set_ambient_phase");
         assert!(
-            err.contains("airi_render_set_ambient_phase failed:")
-                && err.contains("unknown handle"),
+            err.contains("airi_render_set_ambient_phase failed:") && err.contains("unknown handle"),
             "{err}"
         );
         let err = err_text(renderer.lip_sync(bogus), "lip_sync");
@@ -509,8 +507,7 @@ mod tdd_w157_tests {
         );
         let err = err_text(renderer.ambient_phase(bogus), "ambient_phase");
         assert!(
-            err.contains("airi_render_get_ambient_phase failed:")
-                && err.contains("unknown handle"),
+            err.contains("airi_render_get_ambient_phase failed:") && err.contains("unknown handle"),
             "{err}"
         );
         let err = err_text(renderer.pages(bogus), "pages");
@@ -523,7 +520,10 @@ mod tdd_w157_tests {
             err.contains("airi_render_render failed:") && err.contains("unknown handle"),
             "{err}"
         );
-        let err = err_text(renderer.set_options(bogus, r#"{"animationSpeed":2}"#), "set_options");
+        let err = err_text(
+            renderer.set_options(bogus, r#"{"animationSpeed":2}"#),
+            "set_options",
+        );
         assert!(
             err.contains("airi_render_set_options failed:") && err.contains("unknown handle"),
             "{err}"

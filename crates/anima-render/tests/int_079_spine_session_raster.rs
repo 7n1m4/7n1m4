@@ -21,15 +21,14 @@ use std::ptr;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use anima_render::{
-    TextureFormat, TexturePayload,
-    contract::ffi::{RenderBackend, TextureRegistry, airi_render_handle},
+    contract::ffi::{airi_render_handle, RenderBackend, TextureRegistry},
+    spine::session::{airi_spine_session, anima_spine_load_zip},
     spine_native::raster::{
-        AnimaSpineRaster, SpineRasterDraw, SpineRasterVertex,
         anima_spine_raster_create_from_dir, anima_spine_raster_create_from_zip,
         anima_spine_raster_destroy, anima_spine_raster_output, anima_spine_raster_render,
-        anima_spine_raster_set_render_scale,
+        anima_spine_raster_set_render_scale, AnimaSpineRaster, SpineRasterDraw, SpineRasterVertex,
     },
-    spine::session::{airi_spine_session, anima_spine_load_zip},
+    TextureFormat, TexturePayload,
 };
 use tempfile::TempDir;
 
@@ -168,10 +167,7 @@ impl Drop for ShellSession {
 /// NUL-terminated slice view of a raw error buffer, for assertions.
 fn error_text(buf: &[c_char]) -> String {
     let end = buf.iter().position(|b| *b == 0).unwrap_or(buf.len());
-    buf[..end]
-        .iter()
-        .map(|b| *b as u8 as char)
-        .collect()
+    buf[..end].iter().map(|b| *b as u8 as char).collect()
 }
 
 /// Invoke `anima_spine_load_zip` and return `(rc, error_text)`.
@@ -338,7 +334,11 @@ fn released(state: *mut RegistryState) -> u32 {
 /// The single composited page of a loaded Spine model.
 fn page_of(backend: &mut RenderBackend, handle: airi_render_handle) -> TexturePayload {
     let pages = backend.pages(handle).expect("pages for a live handle");
-    assert_eq!(pages.len(), 1, "spine load mints exactly one composited page");
+    assert_eq!(
+        pages.len(),
+        1,
+        "spine load mints exactly one composited page"
+    );
     pages.into_iter().next().expect("one page")
 }
 
@@ -382,11 +382,41 @@ fn load_zip_null_arguments_are_clean_noops() {
 
     // Each case passes its own session pointer; the null-session case must be
     // a raw null so the guard rejects it before any dereference.
-    let cases: [(&str, *mut airi_spine_session, *const c_char, *const u8, usize); 4] = [
-        ("null session", std::ptr::null_mut(), path.as_ptr(), bytes.as_ptr(), bytes.len()),
-        ("null path", session.as_ptr(), std::ptr::null(), bytes.as_ptr(), bytes.len()),
-        ("null bytes", session.as_ptr(), path.as_ptr(), std::ptr::null(), bytes.len()),
-        ("zero-length bytes", session.as_ptr(), path.as_ptr(), bytes.as_ptr(), 0),
+    let cases: [(
+        &str,
+        *mut airi_spine_session,
+        *const c_char,
+        *const u8,
+        usize,
+    ); 4] = [
+        (
+            "null session",
+            std::ptr::null_mut(),
+            path.as_ptr(),
+            bytes.as_ptr(),
+            bytes.len(),
+        ),
+        (
+            "null path",
+            session.as_ptr(),
+            std::ptr::null(),
+            bytes.as_ptr(),
+            bytes.len(),
+        ),
+        (
+            "null bytes",
+            session.as_ptr(),
+            path.as_ptr(),
+            std::ptr::null(),
+            bytes.len(),
+        ),
+        (
+            "zero-length bytes",
+            session.as_ptr(),
+            path.as_ptr(),
+            bytes.as_ptr(),
+            0,
+        ),
     ];
     for (label, s, p, b, len) in cases {
         let (rc, text) = load_zip_raw(s, p, b, len, 256);
@@ -421,16 +451,8 @@ fn load_zip_raw(
     error_cap: usize,
 ) -> (c_int, String) {
     let mut error = vec![0 as c_char; error_cap];
-    let rc = unsafe {
-        anima_spine_load_zip(
-            session,
-            path,
-            zip,
-            zip_len,
-            error.as_mut_ptr(),
-            error_cap,
-        )
-    };
+    let rc =
+        unsafe { anima_spine_load_zip(session, path, zip, zip_len, error.as_mut_ptr(), error_cap) };
     (rc, error_text(&error))
 }
 
@@ -441,7 +463,13 @@ fn load_zip_invalid_archives_fail_with_diagnostic_not_crash() {
 
     // Corrupt non-ZIP bytes: clean failure with a diagnostic.
     let garbage = b"this is definitely not a zip archive at all........";
-    let (rc, text) = load_zip(&session, path.as_ptr(), garbage.as_ptr(), garbage.len(), 256);
+    let (rc, text) = load_zip(
+        &session,
+        path.as_ptr(),
+        garbage.as_ptr(),
+        garbage.len(),
+        256,
+    );
     assert_eq!(rc, 0);
     assert!(!text.is_empty(), "corrupt bytes need a diagnostic");
     assert!(
@@ -451,13 +479,25 @@ fn load_zip_invalid_archives_fail_with_diagnostic_not_crash() {
 
     // Truncated local-file-header signature: must not read past the buffer.
     let truncated = b"PK\x03\x04";
-    let (rc, text) = load_zip(&session, path.as_ptr(), truncated.as_ptr(), truncated.len(), 256);
+    let (rc, text) = load_zip(
+        &session,
+        path.as_ptr(),
+        truncated.as_ptr(),
+        truncated.len(),
+        256,
+    );
     assert_eq!(rc, 0);
     assert!(!text.is_empty(), "truncated zip needs a diagnostic");
 
     // Missing skeleton or atlas: clean error, no partial load.
     let atlas_only = build_zip(&[("model.atlas", ATLAS.as_bytes())]);
-    let (rc, text) = load_zip(&session, path.as_ptr(), atlas_only.as_ptr(), atlas_only.len(), 256);
+    let (rc, text) = load_zip(
+        &session,
+        path.as_ptr(),
+        atlas_only.as_ptr(),
+        atlas_only.len(),
+        256,
+    );
     assert_eq!(rc, 0);
     assert!(
         text.contains("missing Spine skeleton or atlas"),
@@ -466,7 +506,13 @@ fn load_zip_invalid_archives_fail_with_diagnostic_not_crash() {
 
     // Skeleton only, no atlas.
     let skeleton_only = build_zip(&[("model.json", SKELETON_JSON.as_bytes())]);
-    let (rc, text) = load_zip(&session, path.as_ptr(), skeleton_only.as_ptr(), skeleton_only.len(), 256);
+    let (rc, text) = load_zip(
+        &session,
+        path.as_ptr(),
+        skeleton_only.as_ptr(),
+        skeleton_only.len(),
+        256,
+    );
     assert_eq!(rc, 0);
     assert!(
         text.contains("missing Spine skeleton or atlas"),
@@ -537,7 +583,10 @@ fn load_zip_error_buffer_caps_never_overflow() {
     );
     let text = error_text(&twelve[..12]);
     assert_eq!(text.len(), 11);
-    assert!(text.starts_with("airi_render"), "truncated prefix: {text:?}");
+    assert!(
+        text.starts_with("airi_render"),
+        "truncated prefix: {text:?}"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -562,9 +611,8 @@ fn raster_null_arguments_and_corrupt_input_are_safe() {
     // Corrupt (non-ZIP) input degrades to a white-fallback rasterizer rather
     // than returning null: the caller keeps a usable silhouette.
     let garbage: Vec<u8> = (0u8..=255).cycle().take(1024).collect();
-    let raster = unsafe {
-        anima_spine_raster_create_from_zip(garbage.as_ptr(), garbage.len(), 1.0)
-    };
+    let raster =
+        unsafe { anima_spine_raster_create_from_zip(garbage.as_ptr(), garbage.len(), 1.0) };
     assert!(
         !raster.is_null(),
         "corrupt archive degrades to a white-fallback rasterizer"
@@ -601,13 +649,7 @@ fn raster_output_null_returns_one_and_live_output_is_stable() {
     let mut pixels_ptr: *const u8 = ptr::null_mut();
     let mut len = 999usize;
     let rc = unsafe {
-        anima_spine_raster_output(
-            ptr::null(),
-            &mut w,
-            &mut h,
-            &mut pixels_ptr,
-            &mut len,
-        )
+        anima_spine_raster_output(ptr::null(), &mut w, &mut h, &mut pixels_ptr, &mut len)
     };
     assert_eq!(rc, 1, "null raster reports failure via return code 1");
     assert_eq!((w, h), (999, 999), "unwritten width/height");
@@ -618,9 +660,7 @@ fn raster_output_null_returns_one_and_live_output_is_stable() {
     // on null.
     let tmp = TempDir::new().expect("temp dir");
     let cpath = CString::new(tmp.path().to_str().expect("utf8 path")).expect("cstring");
-    let raster = unsafe {
-        anima_spine_raster_create_from_dir(cpath.as_ptr(), ptr::null(), 0, 1.0)
-    };
+    let raster = unsafe { anima_spine_raster_create_from_dir(cpath.as_ptr(), ptr::null(), 0, 1.0) };
     assert!(!raster.is_null());
     assert_eq!(output(raster).0, 512);
 
@@ -656,9 +696,7 @@ fn raster_output_null_returns_one_and_live_output_is_stable() {
 fn raster_zero_count_render_clears_to_transparent() {
     let tmp = TempDir::new().expect("temp dir");
     let cpath = CString::new(tmp.path().to_str().expect("utf8 path")).expect("cstring");
-    let raster = unsafe {
-        anima_spine_raster_create_from_dir(cpath.as_ptr(), ptr::null(), 0, 1.0)
-    };
+    let raster = unsafe { anima_spine_raster_create_from_dir(cpath.as_ptr(), ptr::null(), 0, 1.0) };
     assert!(!raster.is_null());
 
     // Paint something first, then a zero-count render must fully clear.
@@ -686,9 +724,7 @@ fn raster_white_fallback_paints_inside_and_outside_the_triangle() {
     // No pages on disk -> every draw samples solid opaque white.
     let tmp = TempDir::new().expect("temp dir");
     let cpath = CString::new(tmp.path().to_str().expect("utf8 path")).expect("cstring");
-    let raster = unsafe {
-        anima_spine_raster_create_from_dir(cpath.as_ptr(), ptr::null(), 0, 1.0)
-    };
+    let raster = unsafe { anima_spine_raster_create_from_dir(cpath.as_ptr(), ptr::null(), 0, 1.0) };
     assert!(!raster.is_null());
 
     let (vertices, indices, draws) = cover_triangle();
@@ -712,9 +748,7 @@ fn raster_decodes_the_atlas_page_from_the_zip() {
     let tmp = TempDir::new().expect("temp dir");
     let zip_path = bundle(tmp.path(), "decode.zip", "decode");
     let zip = std::fs::read(&zip_path).expect("read zip");
-    let raster = unsafe {
-        anima_spine_raster_create_from_zip(zip.as_ptr(), zip.len(), 0.5)
-    };
+    let raster = unsafe { anima_spine_raster_create_from_zip(zip.as_ptr(), zip.len(), 0.5) };
     assert!(!raster.is_null());
     let (w, _) = output(raster);
     assert_eq!((w, w), (256, 256), "scale 0.5 -> 256x256");
@@ -746,8 +780,14 @@ fn spine_backend_load_render_and_pages_roundtrip() {
         .expect("spine load");
     let frame = backend.render(handle, 0.0).expect("first frame");
     assert_ne!(handle.id, 0, "load mints a non-zero handle");
-    assert!(!frame.geometry.vertices.is_empty(), "first frame has geometry");
-    assert!(!frame.geometry.indices.is_empty(), "first frame has indices");
+    assert!(
+        !frame.geometry.vertices.is_empty(),
+        "first frame has geometry"
+    );
+    assert!(
+        !frame.geometry.indices.is_empty(),
+        "first frame has indices"
+    );
     assert!(!frame.geometry.draws.is_empty(), "first frame has draws");
 
     // One composited RGBA8 page, tightly packed and non-empty.
@@ -802,12 +842,17 @@ fn spine_backend_set_options_resizes_the_composited_page() {
 #[test]
 fn spine_backend_unknown_handle_and_bad_assets_fail_loudly() {
     let (mut backend, _state) = spine_backend();
-    let bogus = airi_render_handle { id: 0xDEAD_BEEF, texture_id: 0 };
+    let bogus = airi_render_handle {
+        id: 0xDEAD_BEEF,
+        texture_id: 0,
+    };
 
     // set_options / pages / render on an unknown handle must fail, not
     // silently succeed or panic.
     assert!(
-        backend.set_options(bogus, r#"{"renderScale":2.0}"#).is_err(),
+        backend
+            .set_options(bogus, r#"{"renderScale":2.0}"#)
+            .is_err(),
         "set_options on an unknown handle must fail"
     );
     assert!(
@@ -835,7 +880,11 @@ fn spine_backend_unknown_handle_and_bad_assets_fail_loudly() {
 
     // Corrupt bytes: fail loudly, never produce an empty frame.
     let tmp = TempDir::new().expect("temp dir");
-    let path = write_bundle(tmp.path(), "corrupt.zip", b"not a zip archive at all........");
+    let path = write_bundle(
+        tmp.path(),
+        "corrupt.zip",
+        b"not a zip archive at all........",
+    );
     let err = backend
         .load_with_options(path.to_str().expect("utf8 path"), None)
         .expect_err("corrupt bundle must fail, not produce an empty frame");

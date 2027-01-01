@@ -42,9 +42,7 @@ async fn read_rpc_reply_id(client: &mut WsClient, expected_id: &str) -> Value {
                 // skip events and unrelated frames
             }
             WsFrame::Close(code, reason) => {
-                panic!(
-                    "socket closed ({code:?}, {reason:?}) waiting for rpc reply {expected_id}"
-                )
+                panic!("socket closed ({code:?}, {reason:?}) waiting for rpc reply {expected_id}")
             }
         }
     }
@@ -98,14 +96,22 @@ async fn ws_bad_auth_rejected_vs_valid_success() {
             "authToken": "00000000-0000-4000-8000-000000000000"
         }))
         .await;
-        match raw.recv_frame(Duration::from_secs(5)).await.expect("error frame") {
+        match raw
+            .recv_frame(Duration::from_secs(5))
+            .await
+            .expect("error frame")
+        {
             WsFrame::Json(v) => {
                 assert_eq!(v["type"], "error");
                 assert_eq!(v["error"]["code"], "invalid_token");
             }
             other => panic!("expected error json on invalid token, got {other:?}"),
         }
-        match raw.recv_frame(Duration::from_secs(5)).await.expect("close frame") {
+        match raw
+            .recv_frame(Duration::from_secs(5))
+            .await
+            .expect("close frame")
+        {
             WsFrame::Close(code, _) => assert_eq!(code, Some(1008)),
             other => panic!("expected close 1008, got {other:?}"),
         }
@@ -188,14 +194,22 @@ async fn ws_unauthenticated_rpc_rejected() {
 
     raw.send_raw(json!({ "type": "rpc", "action": "runtime.ping", "id": 1 }))
         .await;
-    match raw.recv_frame(Duration::from_secs(5)).await.expect("auth_required frame") {
+    match raw
+        .recv_frame(Duration::from_secs(5))
+        .await
+        .expect("auth_required frame")
+    {
         WsFrame::Json(v) => {
             assert_eq!(v["type"], "error");
             assert_eq!(v["error"]["code"], "auth_required");
         }
         other => panic!("expected auth_required json, got {other:?}"),
     }
-    match raw.recv_frame(Duration::from_secs(5)).await.expect("close frame") {
+    match raw
+        .recv_frame(Duration::from_secs(5))
+        .await
+        .expect("close frame")
+    {
         WsFrame::Close(code, _) => assert_eq!(code, Some(1008)),
         other => panic!("expected close 1008, got {other:?}"),
     }
@@ -217,12 +231,11 @@ async fn ws_concurrent_settings_from_both_clients_deliver_events() {
             json!({ "section": "general", "settings": { "language": "pt" } }),
         )
         .await;
-    bob
-        .rpc_expect_ok(
-            "settings.set",
-            json!({ "section": "general", "settings": { "disableTransitions": true } }),
-        )
-        .await;
+    bob.rpc_expect_ok(
+        "settings.set",
+        json!({ "section": "general", "settings": { "disableTransitions": true } }),
+    )
+    .await;
 
     // Both subscribed clients observe both settings.changed events.
     for _ in 0..2 {

@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: MIT
 //! Deterministic integration tests for TTS client construction edge cases.
 //!
-//! Covers missing-credential rejection at build time, empty-text rejection at
-//! synthesize time, and base_url validation across the public client
+//! Covers missing-credential rejection at build time across the public client
 //! constructors. Uses only the public API surface; no network calls — every
-//! error is raised before any HTTP request.
+//! error is raised before any HTTP request. The base_url and empty-text cases
+//! are covered by `nem_115_error.rs` and `nem_131_client_common.rs`.
 //!
 //! `SpeechError` is module-private, so errors are asserted through their
 //! `Display` representation (`to_string`).
 
-use anima_speech::{build_tts_client, SynthesizeOptions, TtsProviderConfig, TTS_PROVIDER_DEFS};
+use anima_speech::{build_tts_client, TtsProviderConfig, TTS_PROVIDER_DEFS};
 
 fn err_msg<T, E: std::fmt::Display>(result: Result<T, E>) -> String {
     match result {
@@ -45,48 +45,5 @@ fn missing_api_key_rejected_at_build_for_credential_required_providers() {
             msg.contains(&id),
             "{id}: error does not name provider: {msg}"
         );
-    }
-}
-
-#[test]
-fn missing_base_url_rejected_for_openai_compatible() {
-    let cfg = TtsProviderConfig {
-        id: "openai-compatible-audio-speech".to_owned(),
-        ..Default::default()
-    };
-
-    let msg = err_msg(build_tts_client(cfg.clone()));
-    assert!(
-        msg.contains("base_url required for openai-compatible-audio-speech"),
-        "unexpected error: {msg}"
-    );
-
-    let cfg = TtsProviderConfig {
-        id: "openai-compatible-audio-speech".to_owned(),
-        base_url: Some("http://127.0.0.1:9/v1/".to_owned()),
-        ..Default::default()
-    };
-    let client = build_tts_client(cfg).expect("builds once base_url supplied");
-    assert_eq!(client.id(), "openai-compatible-audio-speech");
-}
-
-#[tokio::test]
-async fn empty_text_rejected_at_synthesize_for_openai() {
-    let cfg = TtsProviderConfig {
-        id: "openai-audio-speech".to_owned(),
-        api_key: Some("sk-test".to_owned()),
-        ..Default::default()
-    };
-    let client = build_tts_client(cfg).expect("build openai client");
-
-    match client
-        .synthesize("   ", "", &SynthesizeOptions::default())
-        .await
-    {
-        Ok(_) => panic!("expected error for empty text, got Ok"),
-        Err(e) => {
-            let msg = e.to_string();
-            assert!(msg.contains("empty text"), "unexpected error: {msg}");
-        }
     }
 }

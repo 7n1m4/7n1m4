@@ -41,14 +41,23 @@ fn render_contract_json_round_trip_is_deterministic_and_compact() {
     let b = wire::render_contract_json();
     assert_eq!(a, b, "render_contract_json must be deterministic");
     assert_eq!(a.len(), b.len());
-    assert!(!a.contains('\n'), "compact json must not contain newlines: {a}");
-    assert!(!a.contains(": "), "compact json must not contain ': ' separators: {a}");
+    assert!(
+        !a.contains('\n'),
+        "compact json must not contain newlines: {a}"
+    );
+    assert!(
+        !a.contains(": "),
+        "compact json must not contain ': ' separators: {a}"
+    );
     assert!(a.starts_with('{') && a.ends_with('}'), "json object: {a}");
     let parsed: Value = serde_json::from_str(&a).expect("contract json must be valid");
     let reserialized = serde_json::to_string(&parsed).expect("parsed value re-serializes");
     let roundtripped: Value =
         serde_json::from_str(&reserialized).expect("reserialized json must parse");
-    assert_eq!(parsed, roundtripped, "parsed then re-serialized must round-trip");
+    assert_eq!(
+        parsed, roundtripped,
+        "parsed then re-serialized must round-trip"
+    );
 }
 
 /// Frozen wire indices/enums: exactly five methods in the frozen order, each once.
@@ -58,7 +67,13 @@ fn contract_json_methods_are_frozen_in_order_and_unique() {
     let names = method_names(&doc);
     assert_eq!(
         names.iter().map(|s| s.as_str()).collect::<Vec<&str>>(),
-        ["load", "setLipSync", "setEmotion", "setAmbientPhase", "dispose"],
+        [
+            "load",
+            "setLipSync",
+            "setEmotion",
+            "setAmbientPhase",
+            "dispose"
+        ],
         "frozen method order: {names:?}"
     );
     assert_eq!(names.len(), 5, "exactly five frozen methods");
@@ -81,9 +96,17 @@ fn contract_json_methods_are_frozen_in_order_and_unique() {
 fn contract_json_each_method_args_and_returns_are_frozen() {
     let doc = contract_doc();
     let expected = [
-        ("load", &["path", "source"] as &[&str], "handle:string, textureId:int"),
+        (
+            "load",
+            &["path", "source"] as &[&str],
+            "handle:string, textureId:int",
+        ),
         ("setLipSync", &["handle", "weight"], "void"),
-        ("setEmotion", &["handle", "tag", "kind", "intensity", "seq", "tsMs"], "void"),
+        (
+            "setEmotion",
+            &["handle", "tag", "kind", "intensity", "seq", "tsMs"],
+            "void",
+        ),
         ("setAmbientPhase", &["handle", "phase"], "void"),
         ("dispose", &["handle"], "void"),
     ];
@@ -122,14 +145,29 @@ fn contract_json_each_method_args_and_returns_are_frozen() {
 fn contract_json_has_no_unknown_methods_or_args() {
     let doc = contract_doc();
     let names = method_names(&doc);
-    for unknown in ["setMotion", "setExpression", "loadTexture", "createTexture", "render"] {
+    for unknown in [
+        "setMotion",
+        "setExpression",
+        "loadTexture",
+        "createTexture",
+        "render",
+    ] {
         assert!(
             !names.iter().any(|s| s == unknown),
             "unknown method {unknown} must not appear in frozen contract"
         );
     }
     let known_args: &[&str] = &[
-        "path", "source", "handle", "weight", "tag", "kind", "intensity", "seq", "tsMs", "phase",
+        "path",
+        "source",
+        "handle",
+        "weight",
+        "tag",
+        "kind",
+        "intensity",
+        "seq",
+        "tsMs",
+        "phase",
     ];
     for m in doc["methods"].as_array().expect("methods array").iter() {
         for a in m["args"].as_array().expect("args array").iter() {

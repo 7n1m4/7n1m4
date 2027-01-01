@@ -250,7 +250,12 @@ fn unknown_session_handle_rejected() {
         Err(RegistryErrorOrAcp::UnknownSession(id)) if id == "no-such-session"
     ));
 
-    for reported in ["9001", "acp-agentx:acp-perm-7", "acp-agent1:", "acp-agent999:opaque"] {
+    for reported in [
+        "9001",
+        "acp-agentx:acp-perm-7",
+        "acp-agent1:",
+        "acp-agent999:opaque",
+    ] {
         let err = registry
             .answer_permission(reported, PromptDecision::Reject)
             .expect_err("unknown forwarded id must be rejected");
@@ -342,8 +347,14 @@ fn concurrent_permission_queues_different_sessions() {
             .expect("answer_permission failed");
     }
 
-    let ra = pa.join().expect("prompt A panicked").expect("prompt A failed");
-    let rb = pb.join().expect("prompt B panicked").expect("prompt B failed");
+    let ra = pa
+        .join()
+        .expect("prompt A panicked")
+        .expect("prompt A failed");
+    let rb = pb
+        .join()
+        .expect("prompt B panicked")
+        .expect("prompt B failed");
     assert_eq!(ra.final_text, "allow-1", "A got its own decision");
     assert_eq!(rb.final_text, "reject-1", "B got its own decision");
 
@@ -361,9 +372,7 @@ fn permission_timeout_resolution() {
 
     let registry_holder = Arc::clone(&registry);
     let session_clone = session.clone();
-    let holder = std::thread::spawn(move || {
-        registry_holder.prompt(&session_clone, "please edit")
-    });
+    let holder = std::thread::spawn(move || registry_holder.prompt(&session_clone, "please edit"));
 
     let events = registry
         .take_permission_events()
@@ -374,7 +383,10 @@ fn permission_timeout_resolution() {
 
     let result = holder.join().expect("prompt thread panicked");
     assert!(
-        matches!(&result, Err(RegistryErrorOrAcp::Acp(AcpError::Timeout { .. }))),
+        matches!(
+            &result,
+            Err(RegistryErrorOrAcp::Acp(AcpError::Timeout { .. }))
+        ),
         "prompt must time out waiting for permission answer, got {result:?}"
     );
 
@@ -451,9 +463,7 @@ fn clear_removes_all_sessions() {
     let err = registry
         .answer_permission("acp-agent1:opaque", PromptDecision::Reject)
         .expect_err("post-clear seq 1 must be unknown");
-    assert!(
-        matches!(&err, AcpError::UnknownPermissionRequest(id) if id == "acp-agent1:opaque")
-    );
+    assert!(matches!(&err, AcpError::UnknownPermissionRequest(id) if id == "acp-agent1:opaque"));
 }
 
 #[test]

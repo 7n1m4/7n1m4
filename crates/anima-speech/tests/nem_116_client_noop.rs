@@ -21,11 +21,24 @@ fn noop_cfg() -> TtsProviderConfig {
     }
 }
 
-#[test]
-fn noop_client_builds_from_public_config() {
+#[tokio::test]
+async fn noop_client_builds_from_public_config() {
     let client = build_tts_client(noop_cfg()).expect("noop client must build");
     assert_eq!(client.id(), "speech-noop");
     assert_eq!(client.degraded_reason(), None);
+
+    // Construction alone proves nothing about output: the built client must
+    // really return a valid silent 24 kHz mono WAV.
+    let stream = client
+        .synthesize("hello", "", &SynthesizeOptions::default())
+        .await
+        .expect("noop synthesize must succeed");
+    let wav = drain_stream(stream).await;
+    assert_eq!(wav.len(), 44, "noop emits a header-only WAV");
+    let decoded = rune_audio::wav::decode_wav(&wav).expect("noop WAV must decode");
+    assert_eq!(decoded.info.sample_rate, 24_000);
+    assert_eq!(decoded.info.channels, 1);
+    assert!(decoded.samples.is_empty(), "noop carries no PCM samples");
 }
 
 #[tokio::test]

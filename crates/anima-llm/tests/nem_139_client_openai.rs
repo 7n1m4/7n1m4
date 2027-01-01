@@ -39,15 +39,18 @@ fn client_construction_and_defaults() {
     )
     .expect("valid config");
     assert_eq!(client.id(), "openai-compatible");
-    assert_eq!(client.config.base_url.as_deref(), Some("https://example.test/v1///"));
+    assert_eq!(
+        client.config.base_url.as_deref(),
+        Some("https://example.test/v1///")
+    );
     assert_eq!(client.config.api_key.as_deref(), Some("sk-test"));
 
     // Keyless local provider falls back to the registry default base URL.
     let lm = ProviderRegistry::new()
         .get("lm-studio")
         .expect("registry def lm-studio");
-    let client = OpenAiCompatibleClient::new(*lm, config(None, None))
-        .expect("keyless local provider");
+    let client =
+        OpenAiCompatibleClient::new(*lm, config(None, None)).expect("keyless local provider");
     assert_eq!(client.id(), "lm-studio");
     assert_eq!(client.config.api_key, None);
 
@@ -55,6 +58,74 @@ fn client_construction_and_defaults() {
     let client = OpenAiCompatibleClient::new(*lm, config(Some("  "), None))
         .expect("blank key ok when not required");
     assert_eq!(client.config.api_key.as_deref(), Some("  "));
+}
+
+#[tokio::test]
+async fn stored_base_url_slashes_normalize_at_request_time() {
+    // The stored config keeps the raw string; routing trims the trailing
+    // slashes so the request path never doubles up.
+    let mut server = Server::new_async().await;
+    let mock = server
+        .mock("GET", "/v1/models")
+        .match_header("authorization", "Bearer sk-test")
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_body(r#"{"data":[]}"#)
+        .create_async()
+        .await;
+
+    let raw = format!("{}/v1///", server.url());
+    let client = OpenAiCompatibleClient::new(
+        *openai_compatible_def(),
+        config(Some("sk-test"), Some(&raw)),
+    )
+    .expect("valid config");
+    assert_eq!(client.config.base_url, Some(raw));
+
+    client.models().await.expect("normalized route must answer");
+    mock.assert_async().await;
+}
+
+#[tokio::test]
+async fn lm_studio_routes_to_its_default_endpoint_without_authorization() {
+    let lm = ProviderRegistry::new()
+        .get("lm-studio")
+        .expect("registry def lm-studio");
+    let def = *lm;
+
+    // No config supplies an endpoint, so the registry default is used verbatim
+    // and a whitespace-only key is dropped instead of being sent.
+    let client =
+        OpenAiCompatibleClient::new(def, config(Some("   "), None)).expect("keyless provider");
+    assert_eq!(client.id(), "lm-studio");
+    assert_eq!(
+        client.def.base_url.as_deref(),
+        Some("http://localhost:1234/v1"),
+        "lm-studio default endpoint is the registry row's"
+    );
+    // A config with no endpoint at all still validates against that default.
+    OpenAiCompatibleClient::new(def, config(None, None)).expect("keyless provider");
+
+    let mut server = Server::new_async().await;
+    let mock = server
+        .mock("GET", "/v1/models")
+        .match_header("authorization", Matcher::Missing)
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_body(r#"{"data":[]}"#)
+        .create_async()
+        .await;
+
+    let client = OpenAiCompatibleClient::new(
+        def,
+        config(Some("   "), Some(&format!("{}/v1", server.url()))),
+    )
+    .expect("blank key ok when not required");
+    client
+        .models()
+        .await
+        .expect("blank key must not block routing");
+    mock.assert_async().await;
 }
 
 #[test]

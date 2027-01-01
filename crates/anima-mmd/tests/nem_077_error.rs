@@ -69,8 +69,7 @@ fn display_debug_and_source_across_variants() {
         "invalid PMX data: bad index size"
     );
     assert_eq!(
-        MmdError::Io(io::Error::new(io::ErrorKind::NotFound, "missing pmx"))
-            .to_string(),
+        MmdError::Io(io::Error::new(io::ErrorKind::NotFound, "missing pmx")).to_string(),
         "I/O error: missing pmx"
     );
 
@@ -96,8 +95,12 @@ fn display_debug_and_source_across_variants() {
     // Only Io exposes a source; every other variant's source is None.
     let io_err = io::Error::new(io::ErrorKind::NotFound, "missing pmx");
     let e: MmdError = io_err.into();
-    let source = e.source().expect("Io variant must expose io::Error as source");
-    let downcast = source.downcast_ref::<io::Error>().expect("source must be io::Error");
+    let source = e
+        .source()
+        .expect("Io variant must expose io::Error as source");
+    let downcast = source
+        .downcast_ref::<io::Error>()
+        .expect("source must be io::Error");
     assert_eq!(downcast.kind(), io::ErrorKind::NotFound);
     assert_eq!(downcast.to_string(), "missing pmx");
 
@@ -187,7 +190,10 @@ fn bad_vmd_signature_via_vmd_parse() {
         MmdError::BadVmdSignature.to_string(),
         "bad VMD signature (expected \"Vocaloid Motion Data 0002\")"
     );
-    assert_eq!(format!("{:?}", MmdError::BadVmdSignature), "BadVmdSignature");
+    assert_eq!(
+        format!("{:?}", MmdError::BadVmdSignature),
+        "BadVmdSignature"
+    );
 }
 
 #[test]
@@ -197,8 +203,12 @@ fn io_variant_from_missing_file_exposes_source() {
         MmdError::Io(_) => {}
         other => panic!("missing file must yield Io, got {other:?}"),
     }
-    let source = e.source().expect("Io variant must expose io::Error as source");
-    let downcast = source.downcast_ref::<io::Error>().expect("source must be io::Error");
+    let source = e
+        .source()
+        .expect("Io variant must expose io::Error as source");
+    let downcast = source
+        .downcast_ref::<io::Error>()
+        .expect("source must be io::Error");
     assert_eq!(downcast.kind(), io::ErrorKind::NotFound);
     assert_eq!(
         MmdError::Io(io::Error::new(io::ErrorKind::NotFound, "missing pmx")).to_string(),

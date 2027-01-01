@@ -254,9 +254,10 @@ fn openrouter_build_rejects_missing_api_key() {
 
 #[tokio::test]
 async fn openrouter_empty_text_rejected_before_network() {
+    let server = MockServer::start(Vec::new()).await;
     let mut cfg = cfg_for("openrouter-audio-speech");
     cfg.api_key = Some("sk-test".to_owned());
-    cfg.base_url = Some("http://127.0.0.1:9/v1/".to_owned());
+    cfg.base_url = Some(server.base_url().to_owned());
     let client = build_tts_client(cfg).expect("build openrouter client");
 
     for text in ["", "   ", "\t\n"] {
@@ -270,6 +271,11 @@ async fn openrouter_empty_text_rejected_before_network() {
         let msg = err.to_string();
         assert!(msg.contains("empty text"), "unexpected error: {msg}");
     }
+
+    assert!(
+        server.requests().is_empty(),
+        "empty text must be rejected before any HTTP request"
+    );
 }
 
 #[tokio::test]

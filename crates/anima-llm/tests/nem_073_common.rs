@@ -9,6 +9,8 @@
 //!
 //! Covered: URL normalization, HTTP error classification, header/auth helpers,
 //! and timeout/retry client construction (implicitly, via `build_client` success).
+//! Endpoint-resolution assertions include the real `common.rs` module via
+//! `#[path]`, so they hit the actual `effective_base_url` logic.
 
 use anima_llm::{
     build_client, ChatMessage, ChatRequest, LlmError, ProviderConfig, ProviderRegistry, Role,
@@ -16,6 +18,22 @@ use anima_llm::{
 };
 use mockito::Server;
 use serde_json::json;
+
+// Pulling the real `common.rs` module (with its `pub(crate)` endpoint
+// resolution) into this integration-test crate keeps these assertions on the
+// actual resolution logic instead of a hand-maintained copy.
+#[path = "../src/common.rs"]
+#[allow(dead_code)]
+mod common;
+
+// Shims so `common.rs`'s `crate::` paths resolve in this test crate.
+mod registry {
+    pub use anima_llm::{ProviderConfig, ProviderDef};
+}
+
+mod types {
+    pub use anima_llm::{ChatMessage, ChatRequest, ImagePart, Role, ToolSpec};
+}
 
 fn base_config(base_url: Option<&str>, api_key: Option<&str>) -> ProviderConfig {
     ProviderConfig {
@@ -46,6 +64,14 @@ fn deepseek_blank_base_url_falls_back_to_registry_default() {
     let def = reg.get("deepseek").unwrap();
     let client = build_client(def, base_config(Some("  "), Some("sk-test"))).unwrap();
     assert_eq!(client.id(), "deepseek");
+
+    // A whitespace configured base_url is not an endpoint: the client resolves
+    // against the registry default instead of sending requests to the blank
+    // value verbatim.
+    assert_eq!(
+        common::effective_base_url(def, &base_config(Some("  "), Some("sk-test"))).unwrap(),
+        "https://api.deepseek.com"
+    );
 }
 
 #[test]
@@ -62,6 +88,12 @@ fn cloudflare_account_endpoint_valid_and_invalid() {
         model: Some("model".into()),
         extra_json: extra,
     };
+    // the resolved base URL is the account-scoped endpoint
+    assert_eq!(
+        common::effective_base_url(def, &config).unwrap(),
+        "https://api.cloudflare.com/client/v4/accounts/acct-01/ai/v1"
+    );
+
     let client = build_client(def, config).unwrap();
     assert_eq!(client.id(), "cloudflare-workers-ai");
 
@@ -146,18 +178,27 @@ async fn http_error_classification_provider_vs_transport() {
     );
 
     // transport error: connection refused on a dead port
-    let client = build_client(def, base_config(Some("http://127.0.0.1:1/v1"), Some("sk-test")))
-        .unwrap();
+    let client = build_client(
+        def,
+        base_config(Some("http://127.0.0.1:1/v1"), Some("sk-test")),
+    )
+    .unwrap();
     let err = client.models().await.unwrap_err();
-    assert!(matches!(&err, LlmError::Transport(_)), "expected Transport error, got {err:?}");
+    assert!(
+        matches!(&err, LlmError::Transport(_)),
+        "expected Transport error, got {err:?}"
+    );
 }
 
 #[tokio::test]
 async fn tool_schema_invalid_json_errors_before_network() {
     let reg = ProviderRegistry::new();
     let def = reg.get("openai-compatible").unwrap();
-    let client = build_client(def, base_config(Some("http://127.0.0.1:1/v1"), Some("sk-test")))
-        .unwrap();
+    let client = build_client(
+        def,
+        base_config(Some("http://127.0.0.1:1/v1"), Some("sk-test")),
+    )
+    .unwrap();
 
     let req = ChatRequest {
         model: "m".into(),

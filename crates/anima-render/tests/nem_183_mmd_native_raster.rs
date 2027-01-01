@@ -7,9 +7,9 @@
 //! UV-wrapping edge cases.
 
 use anima_mmd::RestPoseMaterial;
-use anima_render::raster::{Image, Sample};
-use anima_render::raster::sample_base_color;
 use anima_render::mmd_native::raster::shade_fragment;
+use anima_render::raster::sample_base_color;
+use anima_render::raster::{Image, Sample};
 
 fn material(base: [f32; 4], shade: [f32; 4]) -> RestPoseMaterial {
     RestPoseMaterial {
@@ -23,7 +23,12 @@ fn material(base: [f32; 4], shade: [f32; 4]) -> RestPoseMaterial {
 }
 
 fn sample_at(normal: [f32; 3], u: f32, v: f32, depth: f32) -> Sample {
-    Sample { u, v, normal, depth }
+    Sample {
+        u,
+        v,
+        normal,
+        depth,
+    }
 }
 
 /// Unit normal whose dot with [`shade_fragment`]'s key light
@@ -89,7 +94,11 @@ fn shade_fragment_base_alpha_zero_passes_through() {
         &sample_at([0.0, 0.0, 1.0], 0.0, 0.0, 0.0),
         [1.0, 1.0, 1.0, 0.0],
     );
-    assert_eq!(out, [255, 255, 255, 0], "lit with alpha 0 → transparent white");
+    assert_eq!(
+        out,
+        [255, 255, 255, 0],
+        "lit with alpha 0 → transparent white"
+    );
 }
 
 /// `shade_color` alpha is ignored; alpha always comes from `base`.
@@ -136,9 +145,9 @@ fn sample_base_color_uv_wrap_via_rem_euclid() {
     // 2x2 page: (0,0)=red, (1,0)=green, (0,1)=blue, (1,1)=yellow
     let make_page = || {
         Image::new(2, 2).with_pixels(vec![
-            255, 0, 0, 255,   // (0,0) red
-            0, 255, 0, 255,   // (1,0) green
-            0, 0, 255, 255,   // (0,1) blue
+            255, 0, 0, 255, // (0,0) red
+            0, 255, 0, 255, // (1,0) green
+            0, 0, 255, 255, // (0,1) blue
             255, 255, 0, 255, // (1,1) yellow
         ])
     };

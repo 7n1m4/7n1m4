@@ -28,6 +28,31 @@ fn stub_id_returns_def_id() {
 }
 
 #[tokio::test]
+async fn unavailable_rows_stay_selectable_and_actionable() {
+    // Every non-chat (on-device) registry row builds a selectable stub whose
+    // id round-trips and whose calls carry the row's own actionable note, so
+    // an unavailable provider is never a silent or mislabelled no-op.
+    for id in ["laya-local", "openjev-local", "llama-cpp-local"] {
+        let def = *ProviderRegistry::new().get(id).expect("row present");
+        assert!(!def.compat.chat, "{id}: on-device row must be non-chat");
+        let note = def
+            .compat
+            .note
+            .expect("on-device row must carry a compat note");
+        let client = anima_llm::UnsupportedChatClient::new(&def);
+        assert_eq!(client.id(), id);
+        match client.stream(empty_request()).await {
+            Err(LlmError::UnsupportedProvider(msg)) => {
+                assert_eq!(msg, format!("{id}: {note}"));
+                assert!(msg.starts_with(id), "{msg}: note must be attributed");
+            }
+            Ok(_) => panic!("{id}: expected UnsupportedProvider, got Ok stream"),
+            Err(other) => panic!("{id}: expected UnsupportedProvider, got {other:?}"),
+        }
+    }
+}
+
+#[tokio::test]
 async fn stub_models_returns_unsupported_with_note() {
     let client = anima_llm::UnsupportedChatClient::new(&local_def(Some("on-device engine")));
     match client.models().await {
@@ -40,6 +65,8 @@ async fn stub_models_returns_unsupported_with_note() {
 
 #[tokio::test]
 async fn stub_stream_returns_unsupported_with_note() {
+    // An empty message list is a placeholder, not a skipped check: the stub
+    // rejects the request before inspecting the prompt body.
     let client = anima_llm::UnsupportedChatClient::new(&local_def(Some("on-device engine")));
     match client.stream(empty_request()).await {
         Err(LlmError::UnsupportedProvider(msg)) => {
@@ -77,21 +104,6 @@ async fn build_client_routes_chat_false_to_stub() {
     }
     match client.stream(empty_request()).await {
         Err(LlmError::UnsupportedProvider(_)) => {}
-        Ok(_) => panic!("expected UnsupportedProvider, got Ok stream"),
-        Err(other) => panic!("expected UnsupportedProvider, got {other:?}"),
-    }
-}
-
-#[tokio::test]
-async fn stream_errors_before_touching_prompt_even_when_empty() {
-    // Empty prompt (no messages) must still surface UnsupportedProvider; the
-    // stub never inspects or forwards the request body.
-    let client = anima_llm::UnsupportedChatClient::new(&local_def(Some("on-device engine")));
-    let empty = ChatRequest::new("model-x", vec![]);
-    match client.stream(empty).await {
-        Err(LlmError::UnsupportedProvider(msg)) => {
-            assert_eq!(msg, "openjev-local: on-device engine");
-        }
         Ok(_) => panic!("expected UnsupportedProvider, got Ok stream"),
         Err(other) => panic!("expected UnsupportedProvider, got {other:?}"),
     }

@@ -202,7 +202,12 @@ mod tdd_w137_tests {
     fn tick_zero_leaves_state_exactly_unchanged() {
         let mut idle = IdleController::default();
         idle.tick(1.25);
-        let (t, bp, bw, bt) = (idle.t, idle.breath_phase, idle.blink_weight(), idle.blink_timer);
+        let (t, bp, bw, bt) = (
+            idle.t,
+            idle.breath_phase,
+            idle.blink_weight(),
+            idle.blink_timer,
+        );
         let (bs, sy, phase) = (idle.breath_scale(), idle.sway_yaw(), idle.blink_phase);
         idle.tick(0.0);
         assert_eq!(idle.t, t);
@@ -222,16 +227,40 @@ mod tdd_w137_tests {
         // t=2: phase=pi,   breath=1+0.02*sin(pi/2)=1.02, sway=2*sin(pi/2)=2
         let mut idle = IdleController::default();
         idle.tick(1.0);
-        assert!(approx(idle.breath_phase, std::f32::consts::FRAC_PI_2), "phase={}", idle.breath_phase);
-        assert!(approx(idle.breath_scale(), 1.014_142_1), "breath={}", idle.breath_scale());
-        assert!(approx(idle.sway_yaw(), std::f32::consts::SQRT_2), "sway={}", idle.sway_yaw());
+        assert!(
+            approx(idle.breath_phase, std::f32::consts::FRAC_PI_2),
+            "phase={}",
+            idle.breath_phase
+        );
+        assert!(
+            approx(idle.breath_scale(), 1.014_142_1),
+            "breath={}",
+            idle.breath_scale()
+        );
+        assert!(
+            approx(idle.sway_yaw(), std::f32::consts::SQRT_2),
+            "sway={}",
+            idle.sway_yaw()
+        );
         idle.tick(1.0);
-        assert!(approx(idle.breath_phase, std::f32::consts::PI), "phase={}", idle.breath_phase);
-        assert!(approx(idle.breath_scale(), 1.02), "breath={}", idle.breath_scale());
+        assert!(
+            approx(idle.breath_phase, std::f32::consts::PI),
+            "phase={}",
+            idle.breath_phase
+        );
+        assert!(
+            approx(idle.breath_scale(), 1.02),
+            "breath={}",
+            idle.breath_scale()
+        );
         assert!(approx(idle.sway_yaw(), 2.0), "sway={}", idle.sway_yaw());
         // t=4 total: phase=2pi, sin(pi)~0 for both formulas
         idle.tick(2.0);
-        assert!(approx(idle.breath_scale(), 1.0), "breath={}", idle.breath_scale());
+        assert!(
+            approx(idle.breath_scale(), 1.0),
+            "breath={}",
+            idle.breath_scale()
+        );
         assert!(approx(idle.sway_yaw(), 0.0), "sway={}", idle.sway_yaw());
     }
 
@@ -244,7 +273,11 @@ mod tdd_w137_tests {
         assert_eq!(idle.blink_phase, BlinkPhase::Closing);
         // Closing: 0.0375/0.075 = 0.5 of the way.
         idle.tick(0.0375);
-        assert!(approx(idle.blink_weight(), 0.5), "w={}", idle.blink_weight());
+        assert!(
+            approx(idle.blink_weight(), 0.5),
+            "w={}",
+            idle.blink_weight()
+        );
         assert_eq!(idle.blink_phase, BlinkPhase::Closing);
         idle.tick(0.0375);
         assert_eq!(idle.blink_weight(), 1.0);
@@ -255,7 +288,11 @@ mod tdd_w137_tests {
         assert_eq!(idle.blink_phase, BlinkPhase::Opening);
         // Opening halves.
         idle.tick(0.0375);
-        assert!(approx(idle.blink_weight(), 0.5), "w={}", idle.blink_weight());
+        assert!(
+            approx(idle.blink_weight(), 0.5),
+            "w={}",
+            idle.blink_weight()
+        );
         assert_eq!(idle.blink_phase, BlinkPhase::Opening);
         idle.tick(0.0375);
         assert_eq!(idle.blink_weight(), 0.0);
@@ -278,13 +315,18 @@ mod tdd_w137_tests {
             assert_eq!(idle.arm_relax(), 0.15);
             let w = idle.blink_weight();
             assert!((0.0..=1.0).contains(&w), "blink_weight={w}");
-            if (0.2..0.8).contains(&w) { saw_half_open = true; }
+            if (0.2..0.8).contains(&w) {
+                saw_half_open = true;
+            }
             max_sway = max_sway.max(s);
             min_sway = min_sway.min(s);
         }
         // 20s covers multiple 4s breath cycles, so sway must reach near both extremes.
         assert!(max_sway > 1.9, "max_sway={max_sway}");
         assert!(min_sway < -1.9, "min_sway={min_sway}");
-        assert!(saw_half_open, "transient mid-blink weight should be observed at 60Hz");
+        assert!(
+            saw_half_open,
+            "transient mid-blink weight should be observed at 60Hz"
+        );
     }
 }

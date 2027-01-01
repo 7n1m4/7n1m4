@@ -66,7 +66,7 @@ Register new packages in the existing root workspace; no second repository or cl
 
 Use existing `StoredSession`, `StoredMessage`, memory rows, `CardMetadata`, `CharacterCard`, `SettingsSection`, `CoreEvent`, `ChatEvent` and `ChatProvider` directly for their existing meanings. No duplicate UI domain models, re-export shims, generic JSON command bus, method-name dispatch or internal base64 media. Shared decoded bytes can use `Arc<[u8]>`; JSON/encoding belongs at storage, import/export, extensible-document and third-party boundaries. Views receive sanitized projections for secret-bearing records and never DB handles. Focus, selection, layout, unsaved edits and revision-keyed caches are view state, not another domain reducer.
 
-**Existing stack retained during migration:** `apps/flutter`, `packages/flutter_anima_render`, `crates/anima-daemon` and `crates/anima-channel` remain the regression/default path until the gates above pass. [`docs/README.md`](./docs/README.md), [`docs/design-daemon-gateway.md`](./docs/design-daemon-gateway.md), [`docs/design-flutter-godot-pivot.md`](./docs/design-flutter-godot-pivot.md) and [`docs/decision-bridge-scope.md`](./docs/decision-bridge-scope.md) document that baseline and its history, not a mandate to recreate its transport. Older `airi-protocol`/`airi-core`/`flutter-client` template aliases are not new crate names.
+**Existing stack retained during migration:** `apps/flutter`, `packages/flutter_anima_render`, `crates/anima-daemon` and `crates/anima-channel` remain the regression/default path until the gates above pass. [`.agents/skills/anima-gateway-websocket-protocol/SKILL.md`](./.agents/skills/anima-gateway-websocket-protocol/SKILL.md) documents that baseline and its history, not a mandate to recreate its transport. Older `airi-protocol`/`airi-core`/`flutter-client` template aliases are not new crate names.
 
 ## 3. Runtime ownership, concurrency and service lifetimes
 
@@ -90,7 +90,7 @@ One authenticated WebSocket/wss connection on port **6121**, loopback by default
 
 ### B. Realtime media frames — binary, when introduced
 
-Audio and viseme data are **client-local today** (`decision-bridge-scope.md`; `lip_sync.rms` is a JSON event carrying `{ actor_id, level, seq }`). Any future binary media transport must use this compact layout, 20 ms cadence, and no JSON serialization on the hot path:
+Audio and viseme data are **client-local today** (`lip_sync.rms` is a JSON event carrying `{ actor_id, level, seq }`). Any future binary media transport must use this compact layout, 20 ms cadence, and no JSON serialization on the hot path:
 
 | Offset | Width | Field | Rule |
 | --- | --- | --- | --- |
@@ -114,4 +114,4 @@ Utterance ids are monotonically increasing per character; an interrupt publishes
 - Use `thiserror` for library crates (`anima-core`, `anima-channel`, etc.); reserve `anyhow` for binary entry points. `anima-core::lib.rs` currently uses `anyhow::Result` — legacy debt, not a pattern to copy into new modules.
 - Target `#![deny(clippy::unwrap_used)]` in `anima-core`. Until the attribute can be enabled, production code must have no `unwrap`/`expect` on untrusted input; tests may use them. Panics in a worker must never take down the character brain.
 - File new source with the correct SPDX header (§1). Match the nearest pattern in `apps/anima` for Rune views and hosts and `crates/` for runtime and domain work. Do not port the transport into the app.
-- Follow the [peer protocol](./AGENTS.md#11-peer-led-execution) and [coordinator checks](./AGENTS.md#8-proportional-validation). Distinguish fixture PNGs, named Rust assertions, and manual live observations. Record substantiated behavior changes in the parity checklist; an audit alone cannot establish parity.
+- Follow the [direct delegation protocol](./AGENTS.md#11-direct-delegation) and [coordinator checks](./AGENTS.md#8-proportional-validation). Distinguish fixture PNGs, named Rust assertions, and manual live observations. Record substantiated behavior changes in the parity checklist; an audit alone cannot establish parity.

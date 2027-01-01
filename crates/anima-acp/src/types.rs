@@ -696,13 +696,11 @@ mod tdd_w106_tests {
         let unknown: ToolKind = serde_json::from_value(json!("teleport")).unwrap();
         assert_eq!(unknown, ToolKind::Other);
         assert_eq!(unknown.as_str(), "other");
-        let in_progress: ToolCallStatus =
-            serde_json::from_value(json!("in_progress")).unwrap();
+        let in_progress: ToolCallStatus = serde_json::from_value(json!("in_progress")).unwrap();
         assert_eq!(in_progress, ToolCallStatus::InProgress);
         let failed: ToolCallStatus = serde_json::from_value(json!("failed")).unwrap();
         assert_eq!(failed, ToolCallStatus::Failed);
-        let unknown_status: ToolCallStatus =
-            serde_json::from_value(json!("paused")).unwrap();
+        let unknown_status: ToolCallStatus = serde_json::from_value(json!("paused")).unwrap();
         assert_eq!(unknown_status, ToolCallStatus::Other);
     }
 
@@ -737,8 +735,7 @@ mod tdd_w106_tests {
         assert_eq!(tc, ToolCall::default());
         assert!(tc.tool_call_id.is_empty() && tc.content.is_empty());
         let upd: ToolCallUpdate =
-            serde_json::from_value(json!({"toolCallId": "c9", "status": "completed"}))
-                .unwrap();
+            serde_json::from_value(json!({"toolCallId": "c9", "status": "completed"})).unwrap();
         assert_eq!(upd.tool_call_id, "c9");
         assert_eq!(upd.status, Some(ToolCallStatus::Completed));
         assert_eq!(upd.title, None);
@@ -746,8 +743,7 @@ mod tdd_w106_tests {
         assert_eq!(upd.content, None);
         // Unknown status within update also maps to Other, not an error.
         let upd2: ToolCallUpdate =
-            serde_json::from_value(json!({"toolCallId": "c9", "status": "mystery"}))
-                .unwrap();
+            serde_json::from_value(json!({"toolCallId": "c9", "status": "mystery"})).unwrap();
         assert_eq!(upd2.status, Some(ToolCallStatus::Other));
     }
 
@@ -817,12 +813,18 @@ mod tdd_w106_tests {
         });
         assert_eq!(img_chunk.agent_text(), None);
         // Tool/plan/other updates have no agent text; Other preserves tag.
-        assert_eq!(SessionUpdate::ToolCall(ToolCall::default()).update_kind(), "tool_call");
+        assert_eq!(
+            SessionUpdate::ToolCall(ToolCall::default()).update_kind(),
+            "tool_call"
+        );
         assert_eq!(
             SessionUpdate::ToolCallUpdate(ToolCallUpdate::default()).update_kind(),
             "tool_call_update"
         );
-        assert_eq!(SessionUpdate::Plan(json!({"entries": []})).update_kind(), "plan");
+        assert_eq!(
+            SessionUpdate::Plan(json!({"entries": []})).update_kind(),
+            "plan"
+        );
         assert_eq!(SessionUpdate::Plan(json!(null)).agent_text(), None);
         let other = SessionUpdate::Other {
             update: "future_kind".to_string(),
@@ -848,7 +850,10 @@ mod tdd_w106_tests {
             SessionConfigValue::ValueId("model-x".to_string()),
             SessionConfigValue::ValueId("model-x".to_string())
         );
-        assert_eq!(SessionConfigValue::Boolean(false), SessionConfigValue::Boolean(false));
+        assert_eq!(
+            SessionConfigValue::Boolean(false),
+            SessionConfigValue::Boolean(false)
+        );
         // SessionId is a plain String alias.
         let sid: SessionId = "s-123".to_string();
         assert_eq!(sid, "s-123");

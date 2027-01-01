@@ -96,12 +96,7 @@ mod tdd_w071_tests {
         }
     }
 
-    fn chip(
-        id: &str,
-        character_id: &str,
-        chip_json: &str,
-        universe_id: Option<&str>,
-    ) -> EchoChip {
+    fn chip(id: &str, character_id: &str, chip_json: &str, universe_id: Option<&str>) -> EchoChip {
         EchoChip {
             id: id.to_string(),
             character_id: character_id.to_string(),
@@ -117,6 +112,22 @@ mod tdd_w071_tests {
         assert_eq!(JournalKind::Dream.as_str(), "dream");
         assert_eq!(JournalKind::Milestone.as_str(), "milestone");
         assert_eq!(JournalKind::Summary.as_str(), "summary");
+
+        // The same strings are what the store accepts; a kind outside the
+        // whitelist is rejected, so the two sides cannot drift silently.
+        let (_dir, db) = test_db();
+        let journal = TextJournalService::new(db);
+        for kind in [
+            JournalKind::Note,
+            JournalKind::Dream,
+            JournalKind::Milestone,
+            JournalKind::Summary,
+        ] {
+            journal
+                .append(kind, &format!("entry for {}", kind.as_str()))
+                .expect("store accepts every journal kind");
+        }
+        assert_eq!(journal.count().expect("journal count"), 4);
     }
 
     #[test]

@@ -451,11 +451,17 @@ mod tdd_w132_tests {
         let v0 = e.vrm0.as_ref().unwrap();
         assert_eq!(v0.humanoid.bones.get("hips"), Some(&0));
         assert_eq!(v0.material_properties[0].shader, "VRM/MToon");
-        assert_eq!(v0.material_properties[0].float_properties.get("toonMap"), Some(&2.0));
+        assert_eq!(
+            v0.material_properties[0].float_properties.get("toonMap"),
+            Some(&2.0)
+        );
         assert_eq!(v0.blend_shape_master.blend_shape_groups[0].name, "aa");
         assert!(v0.blend_shape_master.blend_shape_groups[0].is_preset);
         assert_eq!(v0.blend_shape_master.blend_shape_groups[0].binds[0].mesh, 1);
-        assert_eq!(v0.blend_shape_master.blend_shape_groups[0].binds[0].index, 2);
+        assert_eq!(
+            v0.blend_shape_master.blend_shape_groups[0].binds[0].index,
+            2
+        );
         let sec = v0.secondary_animation.as_ref().unwrap();
         assert_eq!(sec.spring_groups[0].bones, vec![5, 6]);
         assert_eq!(sec.spring_groups[0].stiffness, 1.5);
@@ -469,7 +475,9 @@ mod tdd_w132_tests {
     #[test]
     fn bone_map_object_with_bone_field_and_skips_stretch() {
         // keyed by index, bone name inside; stretch entries skipped by key
-        let h = human(r#"{"humanBones":{"0":{"bone":"hips","node":0},"1":{"bone":"spine","node":1},"armStretch":{"node":9},"legStretch":{"node":10},"feetSpacing":{"node":11}}}"#);
+        let h = human(
+            r#"{"humanBones":{"0":{"bone":"hips","node":0},"1":{"bone":"spine","node":1},"armStretch":{"node":9},"legStretch":{"node":10},"feetSpacing":{"node":11}}}"#,
+        );
         assert_eq!(h.bones.len(), 2);
         assert_eq!(h.bones.get("hips"), Some(&0));
         assert_eq!(h.bones.get("spine"), Some(&1));
@@ -478,7 +486,9 @@ mod tdd_w132_tests {
 
     #[test]
     fn bone_map_object_invalid_bone_type_falls_back_to_key() {
-        let h = human(r#"{"humanBones":{"hips":{"bone":42,"node":7},"spine":{"node":"bad"},"head":"notobject"}}"#);
+        let h = human(
+            r#"{"humanBones":{"hips":{"bone":42,"node":7},"spine":{"node":"bad"},"head":"notobject"}}"#,
+        );
         // non-string bone -> key used; missing/non-object entries dropped
         assert_eq!(h.bones.len(), 1);
         assert_eq!(h.bones.get("hips"), Some(&7));
@@ -486,7 +496,9 @@ mod tdd_w132_tests {
 
     #[test]
     fn bone_map_array_form_skips_incomplete_entries() {
-        let h = human(r#"{"humanBones":[{"bone":"hips","node":0},{"bone":"spine"},{"node":2},{"bone":"head","node":4},"junk"]}"#);
+        let h = human(
+            r#"{"humanBones":[{"bone":"hips","node":0},{"bone":"spine"},{"node":2},{"bone":"head","node":4},"junk"]}"#,
+        );
         assert_eq!(h.bones.len(), 2);
         assert_eq!(h.bones.get("hips"), Some(&0));
         assert_eq!(h.bones.get("head"), Some(&4));

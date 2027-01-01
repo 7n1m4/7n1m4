@@ -422,8 +422,8 @@ impl ProviderRegistry {
 mod tdd_w024_tests {
     use super::*;
 
-    #[test]
-    fn lookup_by_id_returns_known_defs_and_kinds() {
+    #[tokio::test]
+    async fn lookup_by_id_returns_known_defs_and_kinds() {
         let r = ProviderRegistry::new();
         let openai = r.get("openai").expect("openai present");
         assert_eq!(openai.kind, LlmProviderKind::OpenAiCompatible);
@@ -433,6 +433,85 @@ mod tdd_w024_tests {
             LlmProviderKind::LocalServer
         );
         assert_eq!(r.get("ollama").unwrap().kind, LlmProviderKind::LocalServer);
+
+        // The labels are not decorative: the listed rows dispatch to the same
+        // OpenAI-compatible protocol on their own endpoints.
+        let cfg = |base_url: Option<&str>| ProviderConfig {
+            api_key: Some("sk-test".into()),
+            base_url: base_url.map(str::to_owned),
+            model: None,
+            extra_json: serde_json::Map::new(),
+        };
+        for id in ["openai", "lm-studio", "ollama"] {
+            let def = r.get(id).expect("registry row");
+            let client = crate::build_client(def, cfg(None)).expect("client builds");
+            assert_eq!(client.id(), id);
+        }
+        // openai-compatible has no default endpoint, so the client proves the
+        // override path and the wire by issuing its own request.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind wire fixture");
+        let base_url = format!("http://{}/v1", listener.local_addr().unwrap());
+        let client = crate::build_client(r.get("openai-compatible").unwrap(), cfg(Some(&base_url)))
+            .expect("override endpoint builds");
+        let capture = async move {
+            use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+            let (mut socket, _) = listener.accept().await.expect("accept wire request");
+            let mut wire = Vec::new();
+            let mut buffer = [0_u8; 1024];
+            loop {
+                let count = socket.read(&mut buffer).await.expect("read headers");
+                assert_ne!(count, 0, "request ended before headers");
+                wire.extend_from_slice(&buffer[..count]);
+                if wire.windows(4).any(|part| part == b"\r\n\r\n") {
+                    break;
+                }
+            }
+            let sse = "data: [DONE]\n\n";
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{sse}",
+                sse.len()
+            );
+            socket
+                .write_all(response.as_bytes())
+                .await
+                .expect("write finite SSE");
+            socket.shutdown().await.expect("close response");
+            String::from_utf8(wire).expect("utf8 headers")
+        };
+        let send = async {
+            use futures_util::StreamExt as _;
+            let mut stream = client
+                .stream(crate::types::ChatRequest::new(
+                    "gpt-test",
+                    vec![crate::types::ChatMessage::text(
+                        crate::types::Role::User,
+                        "hi",
+                    )],
+                ))
+                .await
+                .expect("open production stream");
+            assert!(stream.next().await.is_none(), "finite SSE ends at DONE");
+        };
+        let (wire, ()) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            tokio::join!(capture, send)
+        })
+        .await
+        .expect("wire capture finishes within fixture deadline");
+        let mut lines = wire.split("\r\n");
+        assert_eq!(
+            lines.next(),
+            Some("POST /v1/chat/completions HTTP/1.1"),
+            "{wire}"
+        );
+        assert!(
+            lines.any(|line| line
+                .split_once(':')
+                .is_some_and(|(name, value)| name.eq_ignore_ascii_case("authorization")
+                    && value.trim() == "Bearer sk-test")),
+            "openai-compatible row did not authenticate the OpenAI wire: {wire}"
+        );
     }
 
     #[test]
@@ -457,6 +536,15 @@ mod tdd_w024_tests {
         }
         // Default registry is stateless-equivalent.
         assert_eq!(ProviderRegistry.len(), 41);
+        // A default instance resolves the very ids this catalog enumerates.
+        let default = ProviderRegistry;
+        for id in &ids {
+            assert_eq!(
+                default.get(id).expect("catalog id resolves").id,
+                *id,
+                "default instance lookup for {id}"
+            );
+        }
     }
 
     #[test]

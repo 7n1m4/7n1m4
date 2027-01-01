@@ -214,12 +214,18 @@ async fn delayed_forks_reject_reimported_history_even_when_the_anchor_survives()
         let row = json!({"type":"message", "message":message("m", "s", "user", text, 2)});
         format!("{header}\n{row}\n").into_bytes()
     };
-    handle.import_session(document(3, "reviewed")).await.unwrap();
+    handle
+        .import_session(document(3, "reviewed"))
+        .await
+        .unwrap();
     let reviewed = handle.history_revision("s").unwrap();
     // The import wins the write gate after the user chooses to fork.
     let whole = handle.fork_session("s", ForkPoint::All);
     let prefix = handle.fork_session("s", ForkPoint::ThroughMessage("m".into()));
-    handle.import_session(document(4, "replacement")).await.unwrap();
+    handle
+        .import_session(document(4, "replacement"))
+        .await
+        .unwrap();
     let current = handle.history_revision("s").unwrap();
     assert_ne!(current, reviewed);
     let mut events = handle.subscribe();
@@ -228,7 +234,10 @@ async fn delayed_forks_reject_reimported_history_even_when_the_anchor_survives()
     assert_eq!(handle.sessions().await.unwrap().len(), 1);
     assert_eq!(changed(&mut events), 0);
     let fork = handle.fork_session("s", ForkPoint::All).await.unwrap();
-    assert_eq!(handle.history(&fork.id).await.unwrap()[0].content, "replacement");
+    assert_eq!(
+        handle.history(&fork.id).await.unwrap()[0].content,
+        "replacement"
+    );
     runtime.shutdown().await.unwrap();
 }
 
@@ -1136,6 +1145,87 @@ async fn forks_preserve_exact_message_prefixes_metadata_and_source_identity() {
         Some(whole)
     );
     reopened.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn fork_session_copies_message_order_metadata_and_isolates_source() {
+    let (_directory, paths) = fixture(|database| {
+        let sessions = SessionRepo::new(database.clone());
+        sessions.create("src", "Source").unwrap();
+        sessions
+            .update(
+                "src",
+                None,
+                Some(&json!({
+                    "characterId": "hero",
+                    "universeId": "u-fork",
+                    "pinned": true
+                })),
+            )
+            .unwrap();
+        let messages = MessageRepo::new(database.clone());
+        // Inserted out of order: the fork must copy the reviewed order
+        // (created_at, then rowid), never the insertion order.
+        for (id, role, content, at) in [
+            ("late", "assistant", "three", 300),
+            ("early", "user", "one", 100),
+            ("mid", "assistant", "two", 200),
+        ] {
+            messages
+                .insert(&message(id, "src", role, content, at))
+                .unwrap();
+        }
+    });
+    let runtime = Runtime::open(paths).unwrap();
+    let handle = runtime.handle();
+    let source = handle.session("src").await.unwrap().unwrap();
+    let original = handle.history("src").await.unwrap();
+    assert_eq!(
+        original
+            .iter()
+            .map(|m| m.content.as_str())
+            .collect::<Vec<_>>(),
+        vec!["one", "two", "three"]
+    );
+
+    let fork = handle.fork_session("src", ForkPoint::All).await.unwrap();
+    assert_ne!(fork.id, source.id);
+    let listed = handle.session(&fork.id).await.unwrap().expect("fork row");
+    assert_eq!(listed.title, source.title, "fork inherits the source title");
+    assert_eq!(
+        listed.metadata, source.metadata,
+        "fork copies the scope metadata verbatim"
+    );
+
+    let copied = handle.history(&fork.id).await.unwrap();
+    assert_eq!(
+        copied
+            .iter()
+            .map(|m| m.content.as_str())
+            .collect::<Vec<_>>(),
+        vec!["one", "two", "three"],
+        "copied messages keep the source order"
+    );
+    assert_copied(&original, &copied, &fork.id);
+
+    // The fork is an independent session: renaming it leaves the source
+    // session, its metadata and its messages untouched.
+    handle
+        .rename_session(&fork.id, "Fork of Source")
+        .await
+        .unwrap();
+    assert_eq!(
+        handle.session(&fork.id).await.unwrap().unwrap().title,
+        "Fork of Source"
+    );
+    assert_eq!(handle.session("src").await.unwrap(), Some(source));
+    assert_eq!(handle.history("src").await.unwrap(), original);
+    assert_eq!(
+        handle.session("src").await.unwrap().unwrap().metadata["characterId"],
+        json!("hero")
+    );
+
+    runtime.shutdown().await.unwrap();
 }
 
 #[tokio::test]

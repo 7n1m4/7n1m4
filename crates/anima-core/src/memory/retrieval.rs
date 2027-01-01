@@ -512,7 +512,10 @@ mod tdd_w075_tests {
         assert_eq!(cosine(&[1.0, 0.0], &[0.0, 0.0]), 0.0);
         approx(cosine(&[1.0, 0.0], &[-1.0, 0.0]), -1.0);
         approx(cosine(&[2.0, 0.0], &[5.0, 0.0]), 1.0);
-        approx(cosine(&[1.0, 1.0], &[1.0, 0.0]), std::f32::consts::FRAC_1_SQRT_2);
+        approx(
+            cosine(&[1.0, 1.0], &[1.0, 0.0]),
+            std::f32::consts::FRAC_1_SQRT_2,
+        );
         assert!(cosine(&[f32::NAN, 0.0], &[1.0, 0.0]).is_nan());
     }
 
@@ -534,10 +537,7 @@ mod tdd_w075_tests {
         assert_eq!(lexical_overlap(&cat, &[]), 0.0);
         assert_eq!(lexical_overlap(&[], &cat), 0.0);
         // Disjoint vocabularies score exactly zero.
-        assert_eq!(
-            lexical_overlap(&cat, &["dog".to_string()]),
-            0.0
-        );
+        assert_eq!(lexical_overlap(&cat, &["dog".to_string()]), 0.0);
         // Duplicate tokens collapse to sets: {cat} vs {cat, dog} = 1/2.
         approx(
             lexical_overlap(
@@ -590,11 +590,7 @@ mod tdd_w075_tests {
             .await
             .unwrap()
             .is_empty());
-        assert!(retrieval
-            .search("", None, 5)
-            .await
-            .unwrap()
-            .is_empty());
+        assert!(retrieval.search("", None, 5).await.unwrap().is_empty());
         assert!(retrieval
             .search("  \t\n ", None, 5)
             .await
@@ -700,7 +696,10 @@ mod tdd_w075_tests {
         approx(hits[2].score, LEXICAL_WEIGHT / 3.0);
 
         let top2 = retrieval.search("garden", None, 2).await.unwrap();
-        assert_eq!(hit_ids(&top2), BTreeSet::from(["lex-hit".to_string(), "sem-hit".to_string()]));
+        assert_eq!(
+            hit_ids(&top2),
+            BTreeSet::from(["lex-hit".to_string(), "sem-hit".to_string()])
+        );
         assert_eq!(top2.len(), 2);
         let top1 = retrieval.search("garden", None, 1).await.unwrap();
         assert_eq!(top1.len(), 1);
@@ -716,21 +715,41 @@ mod tdd_w075_tests {
         let journal_id = JournalRepo::new(db.clone())
             .append("note", "garden journal note", None)
             .unwrap();
-        seed_summary(&db, "s1", "garden summary plan", "garden summary plan", 1, None, None);
+        seed_summary(
+            &db,
+            "s1",
+            "garden summary plan",
+            "garden summary plan",
+            1,
+            None,
+            None,
+        );
         let retrieval = MemoryRetrieval::new(db, Arc::new(PanicEmbedder));
 
-        let journals = retrieval.search("garden", Some("journal"), 10).await.unwrap();
+        let journals = retrieval
+            .search("garden", Some("journal"), 10)
+            .await
+            .unwrap();
         assert_eq!(hit_ids(&journals), BTreeSet::from([journal_id.clone()]));
         assert!(journals.iter().all(|h| h.kind == "journal"));
 
-        let summaries = retrieval.search("garden", Some("summary"), 10).await.unwrap();
-        assert_eq!(hit_ids(&summaries), BTreeSet::from(["summary:s1".to_string()]));
+        let summaries = retrieval
+            .search("garden", Some("summary"), 10)
+            .await
+            .unwrap();
+        assert_eq!(
+            hit_ids(&summaries),
+            BTreeSet::from(["summary:s1".to_string()])
+        );
         assert!(summaries.iter().all(|h| h.kind == "summary"));
 
         let both = retrieval.search("garden", None, 10).await.unwrap();
         assert_eq!(both.len(), 2, "{both:?}");
 
-        let unknown = retrieval.search("garden", Some("bogus-kind"), 10).await.unwrap();
+        let unknown = retrieval
+            .search("garden", Some("bogus-kind"), 10)
+            .await
+            .unwrap();
         assert!(unknown.is_empty());
     }
 
@@ -761,12 +780,20 @@ mod tdd_w075_tests {
         let retrieval = MemoryRetrieval::new(db, Arc::new(PanicEmbedder));
 
         // Default search (scope None/None) admits only fully-global rows.
-        let default_hits = retrieval.search("garden", Some("journal"), 10).await.unwrap();
+        let default_hits = retrieval
+            .search("garden", Some("journal"), 10)
+            .await
+            .unwrap();
         assert_eq!(hit_ids(&default_hits), BTreeSet::from([global.clone()]));
 
         // c1/u1 admits global, c1/u1, and c1 with NULL universe.
         let c1u1_hits = retrieval
-            .search_scoped("garden", Some("journal"), 10, &scoped(Some("c1"), Some("u1")))
+            .search_scoped(
+                "garden",
+                Some("journal"),
+                10,
+                &scoped(Some("c1"), Some("u1")),
+            )
             .await
             .unwrap();
         assert_eq!(
@@ -787,7 +814,12 @@ mod tdd_w075_tests {
 
         // A different character sees only global rows for a c2/u1 query.
         let c2_hits = retrieval
-            .search_scoped("garden", Some("journal"), 10, &scoped(Some("c2"), Some("u1")))
+            .search_scoped(
+                "garden",
+                Some("journal"),
+                10,
+                &scoped(Some("c2"), Some("u1")),
+            )
             .await
             .unwrap();
         assert!(hit_ids(&c2_hits).contains(&global));
@@ -798,10 +830,34 @@ mod tdd_w075_tests {
     #[tokio::test]
     async fn summary_scope_filtering_and_stale_or_orphan_embeddings_are_excluded() {
         let (_dir, db) = seeded_db();
-        seed_summary(&db, "glob", "garden summary", "garden summary", 1, None, None);
-        seed_summary(&db, "scoped", "garden scoped", "garden scoped", 2, Some("c1"), Some("u1"));
+        seed_summary(
+            &db,
+            "glob",
+            "garden summary",
+            "garden summary",
+            1,
+            None,
+            None,
+        );
+        seed_summary(
+            &db,
+            "scoped",
+            "garden scoped",
+            "garden scoped",
+            2,
+            Some("c1"),
+            Some("u1"),
+        );
         // Embedding text no longer matches the live summary: must not surface.
-        seed_summary(&db, "stale", "garden summary", "completely different", 3, None, None);
+        seed_summary(
+            &db,
+            "stale",
+            "garden summary",
+            "completely different",
+            3,
+            None,
+            None,
+        );
         // Orphan embedding with no live summary row at all.
         MemoryEmbeddingRepo::new(db.clone())
             .upsert(&anima_store::MemoryEmbeddingRecord {
@@ -814,7 +870,10 @@ mod tdd_w075_tests {
             .unwrap();
 
         let retrieval = MemoryRetrieval::new(db, Arc::new(PanicEmbedder));
-        let default_hits = retrieval.search("garden", Some("summary"), 10).await.unwrap();
+        let default_hits = retrieval
+            .search("garden", Some("summary"), 10)
+            .await
+            .unwrap();
         assert_eq!(
             hit_ids(&default_hits),
             BTreeSet::from(["summary:glob".to_string()])

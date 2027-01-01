@@ -141,14 +141,20 @@ mod tdd_w066_tests {
     #[test]
     fn cjk_chars_cost_one_token_each_via_estimate() {
         // 4 BMP CJK chars: 4 + ceil(0/4) = 4, vs 4 ascii = 1
-        let four_cjk: String = [0x4E00, 0x9FFF, 0x3400, 0xAC00].iter().map(|&c| s(c)).collect();
+        let four_cjk: String = [0x4E00, 0x9FFF, 0x3400, 0xAC00]
+            .iter()
+            .map(|&c| s(c))
+            .collect();
         assert_eq!(estimate_tokens(&four_cjk), 4);
         // 8 hiragana (0x3040 block) = 8
         assert_eq!(estimate_tokens("あいうえおかきく"), 8);
         // 8 hangul syllables = 8
         assert_eq!(estimate_tokens("가나다라마바사아"), 8);
         // Boundary just-outside chars cost ascii rate: 4 chars -> 1 token
-        let four_out: String = [0xA000, 0xABFF, 0xFB00, 0x3100].iter().map(|&c| s(c)).collect();
+        let four_out: String = [0xA000, 0xABFF, 0xFB00, 0x3100]
+            .iter()
+            .map(|&c| s(c))
+            .collect();
         assert_eq!(estimate_tokens(&four_out), 1);
         // Single Ext-B char: utf16=2, cjk=1 -> 1 + ceil(1/4) = 2
         assert_eq!(estimate_tokens(&s(0x20000).to_string()), 2);

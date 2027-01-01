@@ -10,7 +10,7 @@
 //! pinning `updated_at` so the ordering assertions are deterministic.
 
 use anima_core::sessions::{
-    export_bounded, import_jsonl, ExportOutcome, ImportStatus, ImportOutcome,
+    export_bounded, import_jsonl, ExportOutcome, ImportOutcome, ImportStatus,
 };
 use anima_core::{AppCore, ChatStatus, CoreEvent};
 use anima_store::{Database, MessageRepo, SessionRepo, SettingsRepo, StoredMessage};
@@ -24,7 +24,13 @@ fn open_db(name: &str) -> (Database, tempfile::TempDir) {
     (db, dir)
 }
 
-fn message(id: &str, session_id: &str, role: &str, content: &str, created_at: i64) -> StoredMessage {
+fn message(
+    id: &str,
+    session_id: &str,
+    role: &str,
+    content: &str,
+    created_at: i64,
+) -> StoredMessage {
     StoredMessage {
         id: id.to_string(),
         session_id: session_id.to_string(),
@@ -85,7 +91,9 @@ fn fork_pipeline(db: &Database, source_id: &str, count: usize) -> String {
             created_at: msg.created_at,
             metadata: msg.metadata.clone(),
         };
-        MessageRepo::new(db.clone()).insert(&copy).expect("insert fork copy");
+        MessageRepo::new(db.clone())
+            .insert(&copy)
+            .expect("insert fork copy");
     }
     fork_id
 }
@@ -105,7 +113,10 @@ fn pipeline_create_emits_event_and_lists_newest_first() {
     assert!(matches!(event, CoreEvent::SessionCreated { ref id } if *id == second.id));
 
     let repo = SessionRepo::new(db.clone());
-    assert_eq!(ids(&repo.list().expect("list")), vec![second.id.clone(), first.id.clone()]);
+    assert_eq!(
+        ids(&repo.list().expect("list")),
+        vec![second.id.clone(), first.id.clone()]
+    );
 
     pin_updated_at(&db, &first.id, 100);
     pin_updated_at(&db, &second.id, 200);
@@ -125,7 +136,12 @@ fn pipeline_list_recent_pages_by_updated_at() {
         pin_updated_at(&db, id, ts);
     }
 
-    let top: Vec<String> = repo.list_recent(2).expect("list_recent").iter().map(|s| s.id.clone()).collect();
+    let top: Vec<String> = repo
+        .list_recent(2)
+        .expect("list_recent")
+        .iter()
+        .map(|s| s.id.clone())
+        .collect();
     assert_eq!(top, vec!["s3".to_string(), "s2".to_string()]);
     assert_eq!(ids(&repo.list_recent(5).expect("list_recent")).len(), 3);
     assert!(repo.list_recent(0).expect("list_recent").is_empty());
@@ -145,11 +161,21 @@ fn pipeline_rename_persists_title_and_metadata() {
     let metadata = json!({"characterId": "c1"});
     assert!(repo.update("s1", None, Some(&metadata)).expect("metadata"));
     let updated = repo.get("s1").expect("get").expect("row");
-    assert_eq!(updated.title, "New title", "metadata-only update keeps the title");
+    assert_eq!(
+        updated.title, "New title",
+        "metadata-only update keeps the title"
+    );
     assert_eq!(updated.metadata, metadata);
 
-    assert!(!repo.update("ghost", Some("nope"), None).expect("ghost rename"), "unknown id reports false");
-    assert!(!repo.update("ghost", None, Some(&metadata)).expect("ghost metadata"));
+    assert!(
+        !repo
+            .update("ghost", Some("nope"), None)
+            .expect("ghost rename"),
+        "unknown id reports false"
+    );
+    assert!(!repo
+        .update("ghost", None, Some(&metadata))
+        .expect("ghost metadata"));
 }
 
 #[test]
@@ -168,10 +194,16 @@ fn pipeline_activate_persists_and_heals_active_session_id() {
     pin_updated_at(&db, "quiet", 90);
 
     let settings = SettingsRepo::new(db.clone());
-    assert!(settings.get::<serde_json::Value>("settings/chat").expect("get").is_none());
+    assert!(settings
+        .get::<serde_json::Value>("settings/chat")
+        .expect("get")
+        .is_none());
 
     // A bogus activation never clobbers the stored choice.
-    assert!(settings.get::<serde_json::Value>("settings/chat").expect("get").is_none());
+    assert!(settings
+        .get::<serde_json::Value>("settings/chat")
+        .expect("get")
+        .is_none());
     assert!(repo.get("nope").expect("get").is_none());
 
     // Persisted choice (daemon `sessions.activate` semantics).
@@ -181,20 +213,46 @@ fn pipeline_activate_persists_and_heals_active_session_id() {
     assert_eq!(stored["activeSessionId"], json!("quiet"));
 
     // Heal an orphaned stored choice to the session with the most messages.
-    settings.set("settings/chat", &json!({"activeSessionId": "orphan"})).expect("set");
+    settings
+        .set("settings/chat", &json!({"activeSessionId": "orphan"}))
+        .expect("set");
     let stored: serde_json::Value = settings.get("settings/chat").expect("get").expect("blob");
     assert_eq!(stored["activeSessionId"], json!("orphan"));
     let mut healed = stored.as_object().expect("object").clone();
     healed.insert("activeSessionId".to_string(), json!("busy"));
-    settings.set("settings/chat", &serde_json::Value::Object(healed)).expect("heal");
+    settings
+        .set("settings/chat", &serde_json::Value::Object(healed))
+        .expect("heal");
     let stored: serde_json::Value = settings.get("settings/chat").expect("get").expect("blob");
     assert_eq!(stored["activeSessionId"], json!("busy"));
 
     // The choice survives as-is when the session exists.
-    settings.set("settings/chat", &json!({"activeSessionId": "busy"})).expect("set");
+    settings
+        .set("settings/chat", &json!({"activeSessionId": "busy"}))
+        .expect("set");
     let stored: serde_json::Value = settings.get("settings/chat").expect("get").expect("blob");
     assert_eq!(stored["activeSessionId"], json!("busy"));
     assert_eq!(core.chat.status("busy"), ChatStatus::Idle);
+
+    // The healed target is the most populated surviving session, proven from
+    // the production message store rather than the hardcoded id.
+    let messages = MessageRepo::new(db.clone());
+    let counts: Vec<(String, usize)> = ["busy", "quiet", "orphan"]
+        .into_iter()
+        .map(|id| {
+            (
+                id.to_string(),
+                messages.list(id).expect("list messages").len(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        counts.iter().max_by_key(|(_, total)| *total),
+        Some(&("busy".to_string(), 3)),
+        "busiest session wins recovery: {counts:?}"
+    );
+    assert!(repo.get("orphan").expect("get").is_none());
+    assert!(matches!(core.chat.status("phantom"), ChatStatus::Idle));
 }
 
 #[test]
@@ -218,17 +276,48 @@ fn pipeline_fork_copies_metadata_and_message_prefix() {
 
     let fork = fork_pipeline(&db, &created.id, 2);
     assert_ne!(fork, created.id);
-    let forked = SessionRepo::new(db.clone()).get(&fork).expect("get").expect("fork");
+    let forked = SessionRepo::new(db.clone())
+        .get(&fork)
+        .expect("get")
+        .expect("fork");
     assert_eq!(forked.title, "Snapshot");
     assert_eq!(forked.metadata, json!({"characterId": "c1"}));
     let forked_messages = MessageRepo::new(db.clone()).list(&fork).expect("list");
     let contents: Vec<&str> = forked_messages.iter().map(|m| m.content.as_str()).collect();
     assert_eq!(contents, vec!["hello", "hi there"]);
     assert!(forked_messages.iter().all(|m| m.session_id == fork));
-    assert!(forked_messages.iter().all(|m| m.id != "m1" && m.id != "m2" && m.id != "m3"));
+    assert!(forked_messages
+        .iter()
+        .all(|m| m.id != "m1" && m.id != "m2" && m.id != "m3"));
+    // The prefix copy keeps role and timing of each source row, and the new
+    // message ids are unique rather than replayed per index.
+    let source = MessageRepo::new(db.clone())
+        .list(&created.id)
+        .expect("list source");
+    assert_eq!(
+        forked_messages
+            .iter()
+            .map(|m| (m.role.as_str(), m.created_at))
+            .collect::<Vec<_>>(),
+        source
+            .iter()
+            .take(2)
+            .map(|m| (m.role.as_str(), m.created_at))
+            .collect::<Vec<_>>()
+    );
+    let mut ids: Vec<&str> = forked_messages.iter().map(|m| m.id.as_str()).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    assert_eq!(ids.len(), 2, "fork regenerated one id per copied row");
 
     // Source untouched.
-    assert_eq!(MessageRepo::new(db.clone()).list(&created.id).expect("list").len(), 3);
+    assert_eq!(
+        MessageRepo::new(db.clone())
+            .list(&created.id)
+            .expect("list")
+            .len(),
+        3
+    );
 }
 
 #[test]
@@ -236,16 +325,22 @@ fn pipeline_export_import_round_trip_is_byte_identical() {
     let (db, _dir) = open_db("roundtrip");
     let repo = SessionRepo::new(db.clone());
     repo.create("s1", "Round trip").expect("create");
-    MessageRepo::new(db.clone()).insert(&message("m1", "s1", "user", "hello", 10)).expect("insert");
-    MessageRepo::new(db.clone()).insert(&message("m2", "s1", "assistant", "hi there", 20)).expect("insert");
+    MessageRepo::new(db.clone())
+        .insert(&message("m1", "s1", "user", "hello", 10))
+        .expect("insert");
+    MessageRepo::new(db.clone())
+        .insert(&message("m2", "s1", "assistant", "hi there", 20))
+        .expect("insert");
     pin_updated_at(&db, "s1", 20);
 
     let jsonl = complete_export(&db, "s1");
     assert_eq!(jsonl.lines().count(), 3);
-    let header: serde_json::Value = serde_json::from_str(jsonl.lines().next().expect("header")).expect("header json");
+    let header: serde_json::Value =
+        serde_json::from_str(jsonl.lines().next().expect("header")).expect("header json");
     assert_eq!(header["type"], json!("session"));
     assert_eq!(header["session"]["id"], json!("s1"));
-    let first_message: serde_json::Value = serde_json::from_str(jsonl.lines().nth(1).expect("line")).expect("line json");
+    let first_message: serde_json::Value =
+        serde_json::from_str(jsonl.lines().nth(1).expect("line")).expect("line json");
     assert_eq!(first_message["type"], json!("message"));
     assert_eq!(first_message["message"]["content"], json!("hello"));
 
@@ -254,8 +349,21 @@ fn pipeline_export_import_round_trip_is_byte_identical() {
     let outcome = import_jsonl(&dest, &jsonl).expect("import");
     assert_eq!(outcome.status, ImportStatus::Applied);
     assert_eq!(outcome.revision, 20);
-    assert_eq!(SessionRepo::new(dest.clone()).get("s1").expect("get").expect("row").title, "Round trip");
-    assert_eq!(MessageRepo::new(dest.clone()).list("s1").expect("list").len(), 2);
+    assert_eq!(
+        SessionRepo::new(dest.clone())
+            .get("s1")
+            .expect("get")
+            .expect("row")
+            .title,
+        "Round trip"
+    );
+    assert_eq!(
+        MessageRepo::new(dest.clone())
+            .list("s1")
+            .expect("list")
+            .len(),
+        2
+    );
     assert_eq!(complete_export(&dest, "s1"), jsonl);
 
     // Identical equal-revision snapshot is a no-op.
@@ -276,7 +384,9 @@ fn pipeline_import_lww_rejects_older_keeps_local() {
     let (db, _dir) = open_db("lww");
     let repo = SessionRepo::new(db.clone());
     repo.create("s1", "Original").expect("create");
-    MessageRepo::new(db.clone()).insert(&message("m1", "s1", "user", "original content", 10)).expect("insert");
+    MessageRepo::new(db.clone())
+        .insert(&message("m1", "s1", "user", "original content", 10))
+        .expect("insert");
     pin_updated_at(&db, "s1", 10);
 
     let older = format!(
@@ -284,7 +394,13 @@ fn pipeline_import_lww_rejects_older_keeps_local() {
         json!({"type": "session", "session": {"id": "s1", "title": "Older", "created_at": 1, "updated_at": 5, "metadata": {}}})
     );
     let outcome = import_jsonl(&db, &older).expect("older");
-    assert_eq!(outcome, ImportOutcome { status: ImportStatus::Older, revision: 10 });
+    assert_eq!(
+        outcome,
+        ImportOutcome {
+            status: ImportStatus::Older,
+            revision: 10
+        }
+    );
     assert_eq!(repo.get("s1").expect("get").expect("row").title, "Original");
 }
 
@@ -293,7 +409,9 @@ fn pipeline_import_newer_revision_replaces_atomically() {
     let (db, _dir) = open_db("replace");
     let repo = SessionRepo::new(db.clone());
     repo.create("s1", "Original").expect("create");
-    MessageRepo::new(db.clone()).insert(&message("m1", "s1", "user", "original content", 10)).expect("insert");
+    MessageRepo::new(db.clone())
+        .insert(&message("m1", "s1", "user", "original content", 10))
+        .expect("insert");
     pin_updated_at(&db, "s1", 10);
 
     let newer = format!(
@@ -341,7 +459,10 @@ fn pipeline_import_rejects_mismatched_message_session() {
     );
     let err = import_jsonl(&db, &snapshot).expect_err("mismatch must error");
     assert!(format!("{err:#}").contains("session_id does not match header"));
-    assert!(SessionRepo::new(db.clone()).list().expect("list").is_empty());
+    assert!(SessionRepo::new(db.clone())
+        .list()
+        .expect("list")
+        .is_empty());
 }
 
 #[test]
@@ -360,17 +481,43 @@ fn pipeline_delete_cascades_messages_and_is_idempotent() {
     let (db, _dir) = open_db("delete");
     let core = AppCore::new(db.clone());
     let session = core.create_session("Doomed").expect("create");
-    MessageRepo::new(db.clone()).insert(&message("m1", &session.id, "user", "x", 10)).expect("insert");
-    MessageRepo::new(db.clone()).insert(&message("m2", &session.id, "assistant", "y", 20)).expect("insert");
+    MessageRepo::new(db.clone())
+        .insert(&message("m1", &session.id, "user", "x", 10))
+        .expect("insert");
+    MessageRepo::new(db.clone())
+        .insert(&message("m2", &session.id, "assistant", "y", 20))
+        .expect("insert");
     let survivor = core.create_session("Survivor").expect("create");
 
-    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
-    assert!(rt.block_on(core.chat.delete_session(session.id.clone())).expect("delete"));
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    assert!(rt
+        .block_on(core.chat.delete_session(session.id.clone()))
+        .expect("delete"));
 
-    assert!(SessionRepo::new(db.clone()).get(&session.id).expect("get").is_none());
-    assert!(MessageRepo::new(db.clone()).list(&session.id).expect("list").is_empty());
-    assert!(MessageRepo::new(db.clone()).list_all().expect("list_all").iter().all(|m| m.session_id == survivor.id));
-    assert!(SessionRepo::new(db.clone()).get(&survivor.id).expect("get").is_some());
+    assert!(SessionRepo::new(db.clone())
+        .get(&session.id)
+        .expect("get")
+        .is_none());
+    assert!(MessageRepo::new(db.clone())
+        .list(&session.id)
+        .expect("list")
+        .is_empty());
+    assert!(MessageRepo::new(db.clone())
+        .list_all()
+        .expect("list_all")
+        .iter()
+        .all(|m| m.session_id == survivor.id));
+    assert!(SessionRepo::new(db.clone())
+        .get(&survivor.id)
+        .expect("get")
+        .is_some());
 
-    assert!(!rt.block_on(core.chat.delete_session(session.id.clone())).expect("re-delete"), "second delete is a false success, not an error");
+    assert!(
+        !rt.block_on(core.chat.delete_session(session.id.clone()))
+            .expect("re-delete"),
+        "second delete is a false success, not an error"
+    );
 }

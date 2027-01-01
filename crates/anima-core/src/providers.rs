@@ -1488,6 +1488,29 @@ mod tests {
         assert!(!safe.to_string().contains("CLIENT-SECRET"));
         assert!(!safe.to_string().contains("STORED-SECRET"));
         assert_eq!(safe["maxTokens"], 200);
+
+        // The same merge keeps stored secrets while a camelCase baseUrl still
+        // updates the endpoint the client will use.
+        let stored = serde_json::json!({
+            "api_key": "STORED-SECRET",
+            "base_url": "https://old.test/v1",
+        })
+        .as_object()
+        .unwrap()
+        .clone();
+        let incoming = serde_json::json!({
+            "apiKey": "CLIENT-SECRET",
+            "baseUrl": "https://new.test/v1",
+        })
+        .as_object()
+        .unwrap()
+        .clone();
+        let merged = merge_config_preserving_secrets(&stored, &incoming);
+        let safe = strip_secret_config_keys(&merged);
+        assert!(merged["api_key"].as_str() == Some("STORED-SECRET"));
+        assert_eq!(merged["baseUrl"], "https://new.test/v1");
+        assert!(!safe.to_string().contains("CLIENT-SECRET"));
+        assert!(!safe.to_string().contains("STORED-SECRET"));
     }
 
     #[test]
@@ -1642,6 +1665,16 @@ mod tests {
         assert!(is_secret_storage_key("settings/mcp/config"));
         assert!(!is_secret_storage_key("local:peers/roster"));
         assert!(!is_secret_storage_key("settings/mcp/server-args"));
+
+        // Pattern syntax is not secrecy: a renamed credential key still hits
+        // the published shapes while a neighbouring ordinary setting stays
+        // exportable.
+        assert!(is_secret_storage_key("settings/credentials/openrouter"));
+        assert!(is_secret_storage_key("local:providers/openai"));
+        assert!(is_secret_storage_key("settings/free-hub/token"));
+        assert!(is_secret_storage_key("Local:Peers/Device-Keypair"));
+        assert!(!is_secret_storage_key("settings/general/theme"));
+        assert!(!is_secret_storage_key("settings/mcp/tool-args"));
     }
 
     #[test]
@@ -1677,32 +1710,6 @@ mod tests {
         let second = resolve_provider_selection(empty_env, &rows, "provider-b:b", "").unwrap();
         assert_eq!(second.id, "provider-b");
         assert_eq!(second.model, "model-b");
-    }
-
-    #[test]
-    fn normalized_keys_merge_preserves_stored_secrets() {
-        let stored = serde_json::json!({
-            "api_key": "STORED-SECRET",
-            "base_url": "https://old.test/v1",
-        })
-        .as_object()
-        .unwrap()
-        .clone();
-        // An incoming patch cannot rotate a managed secret by echoing its
-        // camelCase spelling; the shared merge helper keeps the stored value.
-        let incoming = serde_json::json!({
-            "apiKey": "CLIENT-SECRET",
-            "baseUrl": "https://new.test/v1",
-        })
-        .as_object()
-        .unwrap()
-        .clone();
-        let merged = merge_config_preserving_secrets(&stored, &incoming);
-        let safe = strip_secret_config_keys(&merged);
-        assert!(merged["api_key"].as_str() == Some("STORED-SECRET"));
-        assert_eq!(merged["baseUrl"], "https://new.test/v1");
-        assert!(!safe.to_string().contains("CLIENT-SECRET"));
-        assert!(!safe.to_string().contains("STORED-SECRET"));
     }
 }
 #[cfg(test)]

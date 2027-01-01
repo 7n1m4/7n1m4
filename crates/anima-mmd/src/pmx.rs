@@ -1117,11 +1117,17 @@ mod tdd_w128_tests {
         let bytes = record(DEFORM_BDEF4, &bdef4_body);
         let mut cur = Cursor::new(&bytes);
         let v = parse_vertex(&mut cur, 0, 1).expect("BDEF4 vertex");
-        assert_eq!(v.deform, Deform::Bdef4([0, 1, 2, 3], [0.125, 0.25, 0.375, 0.25]));
+        assert_eq!(
+            v.deform,
+            Deform::Bdef4([0, 1, 2, 3], [0.125, 0.25, 0.375, 0.25])
+        );
 
         let mut sdef_body = vec![4u8, 6];
         w128_put_f32(&mut sdef_body, 0.25);
-        w128_put_floats(&mut sdef_body, &[1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]);
+        w128_put_floats(
+            &mut sdef_body,
+            &[1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
+        );
         let bytes = record(DEFORM_SDEF, &sdef_body);
         let mut cur = Cursor::new(&bytes);
         let v = parse_vertex(&mut cur, 0, 1).expect("SDEF vertex");
@@ -1242,8 +1248,8 @@ mod tdd_w128_tests {
             w128_put_floats(&mut payload, &[1.0, 0.5, -0.25, 2.0]);
             let bytes = w128_morph_bytes(morph_type, 1, &payload);
             let mut cur = Cursor::new(&bytes);
-            let morph = parse_morph(&mut cur, PmxEncoding::Utf8, 1, 1, 1, 1)
-                .expect("additional-UV morph");
+            let morph =
+                parse_morph(&mut cur, PmxEncoding::Utf8, 1, 1, 1, 1).expect("additional-UV morph");
             assert_eq!(morph.panel, 4);
             assert_eq!(morph.morph_type, morph_type);
             assert_eq!(

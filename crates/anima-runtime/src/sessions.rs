@@ -588,8 +588,8 @@ impl RuntimeHandle {
         let reviewed = self.history_revision(session_id);
         let session_id = session_id.to_owned();
         async move {
-        let reviewed = reviewed?;
-        self.write(move |services| {
+            let reviewed = reviewed?;
+            self.write(move |services| {
             valid_id(&session_id)?;
             if services.turns.history_revision(&session_id) != reviewed {
                 return Err(SessionError::Changed);

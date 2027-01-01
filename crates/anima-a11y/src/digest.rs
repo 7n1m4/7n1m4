@@ -518,7 +518,13 @@ mod tdd_w117_tests {
     // password/passphrase/secret/token/api-key/api_key/apikey/pin
     #[test]
     fn w117_is_secretish_true_cases_case_insensitive() {
-        for s in ["PASSWORD", "my-Api-Key", "a SECRET here", "session Token", "the PASSPHRASE field"] {
+        for s in [
+            "PASSWORD",
+            "my-Api-Key",
+            "a SECRET here",
+            "session Token",
+            "the PASSPHRASE field",
+        ] {
             assert!(is_secretish(s), "expected secretish: {s:?}");
         }
     }
@@ -526,7 +532,13 @@ mod tdd_w117_tests {
     #[test]
     fn w117_is_secretish_false_for_clean_strings() {
         // "passage" contains "pass" but no needle is a bare "pass".
-        for s in ["username", "welcome message", "passage of time", "", "public label"] {
+        for s in [
+            "username",
+            "welcome message",
+            "passage of time",
+            "",
+            "public label",
+        ] {
             assert!(!is_secretish(s), "expected clean: {s:?}");
         }
     }
@@ -574,11 +586,17 @@ mod tdd_w117_tests {
     #[test]
     fn w117_digest_empty_root_emits_no_line_but_children_walked() {
         let mut root = w117_node("application", "");
-        root.children = vec![w117_node("label", "child kept"), w117_node("button", "second")];
+        root.children = vec![
+            w117_node("label", "child kept"),
+            w117_node("button", "second"),
+        ];
         let d = digest_from_tree("app", "t", Some(&root), &WalkOptions::default());
         assert_eq!(
             d.lines,
-            vec!["label: child kept".to_string(), "button: second".to_string()]
+            vec![
+                "label: child kept".to_string(),
+                "button: second".to_string()
+            ]
         );
     }
 

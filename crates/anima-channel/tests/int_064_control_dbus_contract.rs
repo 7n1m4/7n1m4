@@ -36,12 +36,16 @@ fn status_serializes_exact_field_order_and_keys() {
     assert_eq!(v["lastError"], json!(null));
     assert_eq!(v["adoptedFrom"], json!(null));
     assert_eq!(v["caCertPath"], json!(null));
-    assert_eq!(v["authToken"], json!("deadbeef-0000-4000-8000-000000000000"));
+    assert_eq!(
+        v["authToken"],
+        json!("deadbeef-0000-4000-8000-000000000000")
+    );
 }
 
 #[test]
 fn status_deserializes_absent_optionals_as_none() {
-    let base = r#"{"hostname":"127.0.0.1","port":6121,"tlsEnabled":false,"bound":true,"authToken":"tok"}"#;
+    let base =
+        r#"{"hostname":"127.0.0.1","port":6121,"tlsEnabled":false,"bound":true,"authToken":"tok"}"#;
     let v: GatewayControlStatus = serde_json::from_str(base).unwrap();
     assert_eq!(v.hostname, "127.0.0.1");
     assert_eq!(v.port, 6121);
@@ -138,10 +142,7 @@ fn apply_serialize_skips_none_keeps_some_null() {
 
 #[test]
 fn apply_rejects_wrong_types_and_invalid_json() {
-    assert!(serde_json::from_str::<GatewayControlApply>(
-        r#"{"websocketTlsConfig":}"#
-    )
-    .is_err());
+    assert!(serde_json::from_str::<GatewayControlApply>(r#"{"websocketTlsConfig":}"#).is_err());
     assert!(serde_json::from_str::<GatewayControlApply>(r#"{"authToken":123}"#).is_err());
     assert!(serde_json::from_str::<GatewayControlApply>("not json").is_err());
     assert!(serde_json::from_str::<GatewayControlApply>("[1,2]").is_err());
@@ -161,16 +162,21 @@ fn healed_config_is_loopback_fail_closed_uuidv4() {
     assert_eq!(a.auth_token.len(), 36);
     assert_eq!(a.auth_token.matches('-').count(), 4);
     assert_eq!(&a.auth_token[14..15], "4", "UUIDv4 version nibble");
-    assert!(
-        a.auth_token.chars().all(|c| c == '-' || c.is_ascii_hexdigit())
-    );
+    assert!(a
+        .auth_token
+        .chars()
+        .all(|c| c == '-' || c.is_ascii_hexdigit()));
     assert_ne!(a.auth_token, b.auth_token, "fresh tokens must differ");
 }
 
 #[test]
 fn load_or_heal_missing_file_creates_and_preserves_token() {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("nested").join("server-channel").join("config.json");
+    let path = dir
+        .path()
+        .join("nested")
+        .join("server-channel")
+        .join("config.json");
 
     let cfg = load_or_heal(&path).unwrap();
     assert_eq!(cfg.hostname, DEFAULT_HOSTNAME);

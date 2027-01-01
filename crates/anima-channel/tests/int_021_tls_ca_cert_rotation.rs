@@ -10,12 +10,12 @@
 
 use std::fs;
 
-use anima_channel::{
-    certs_exist, ca_cert_pem, get_or_create_certs, install_default_crypto_provider, san_domains,
-    CertsError,
-};
 use anima_channel::certs::{rustls_certs, rustls_key, server_config};
 use anima_channel::config::load_or_heal;
+use anima_channel::{
+    ca_cert_pem, certs_exist, get_or_create_certs, install_default_crypto_provider, san_domains,
+    CertsError,
+};
 
 /// Mint a fresh CA + leaf and assert every store file is produced with a
 /// well-formed bundle.
@@ -35,8 +35,10 @@ fn mint_ca_and_leaf_creates_all_store_files() {
     expected.dedup();
     assert_eq!(bundle.domains, expected);
     assert!(certs_exist(dir), "all four cert files must exist");
-    assert!(fs::read_to_string(dir.join(anima_channel::certs::DOMAINS_FILE)).is_ok(),
-        "sidecar must exist");
+    assert!(
+        fs::read_to_string(dir.join(anima_channel::certs::DOMAINS_FILE)).is_ok(),
+        "sidecar must exist"
+    );
 
     assert!(bundle.cert_pem.contains("BEGIN CERTIFICATE"));
     assert!(bundle.key_pem.contains("PRIVATE KEY"));
@@ -76,11 +78,8 @@ fn san_change_rotates_leaf_only_reuses_ca() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
 
-    let first = get_or_create_certs(
-        dir,
-        &["localhost".to_string(), "127.0.0.1".to_string()],
-    )
-    .unwrap();
+    let first =
+        get_or_create_certs(dir, &["localhost".to_string(), "127.0.0.1".to_string()]).unwrap();
     assert!(first.generated && first.ca_generated);
 
     let second = get_or_create_certs(
@@ -94,7 +93,10 @@ fn san_change_rotates_leaf_only_reuses_ca() {
     .unwrap();
     assert!(second.generated, "SAN drift must re-mint the leaf");
     assert!(!second.ca_generated, "CA must be reused across rotation");
-    assert_eq!(first.ca_cert_pem, second.ca_cert_pem, "CA PEM must be unchanged");
+    assert_eq!(
+        first.ca_cert_pem, second.ca_cert_pem,
+        "CA PEM must be unchanged"
+    );
     assert_ne!(first.cert_pem, second.cert_pem, "leaf PEM must change");
     assert_eq!(second.domains.len(), 3);
     assert!(second.domains.contains(&"::1".to_string()));
@@ -118,7 +120,10 @@ fn deleted_leaf_regenerates_without_rotating_ca() {
     let rotated = get_or_create_certs(dir, &domains).unwrap();
     assert!(rotated.generated, "missing leaf must be re-minted");
     assert!(!rotated.ca_generated, "CA must survive leaf deletion");
-    assert_eq!(first.ca_cert_pem, rotated.ca_cert_pem, "CA PEM must be unchanged");
+    assert_eq!(
+        first.ca_cert_pem, rotated.ca_cert_pem,
+        "CA PEM must be unchanged"
+    );
     assert_ne!(first.cert_pem, rotated.cert_pem, "leaf PEM must change");
 }
 
@@ -174,7 +179,10 @@ fn san_domains_covers_loopback_ips_and_extras() {
         "localhost must appear exactly once"
     );
     assert_eq!(
-        domains.iter().filter(|d| d.as_str() == "myhost.local").count(),
+        domains
+            .iter()
+            .filter(|d| d.as_str() == "myhost.local")
+            .count(),
         1,
         "myhost.local must appear exactly once"
     );
@@ -217,8 +225,8 @@ fn missing_files_and_invalid_pem_reported() {
 fn leaf_verifies_against_local_ca_and_builds_server_config() {
     install_default_crypto_provider();
     let tmp = tempfile::tempdir().unwrap();
-    let bundle = get_or_create_certs(tmp.path(), &san_domains(&["myhost.local".to_string()]))
-        .unwrap();
+    let bundle =
+        get_or_create_certs(tmp.path(), &san_domains(&["myhost.local".to_string()])).unwrap();
 
     let ca_certs = rustls_certs(&bundle.ca_cert_pem);
     assert_eq!(ca_certs.len(), 1, "CA PEM must decode to one cert");
@@ -235,8 +243,7 @@ fn leaf_verifies_against_local_ca_and_builds_server_config() {
         .first()
         .cloned()
         .expect("leaf cert present");
-    let leaf = rustls::server::ParsedCertificate::try_from(&leaf_der)
-        .expect("leaf cert parses");
+    let leaf = rustls::server::ParsedCertificate::try_from(&leaf_der).expect("leaf cert parses");
     let mut roots = rustls::RootCertStore::empty();
     roots
         .add(ca_certs.first().cloned().expect("CA cert present"))

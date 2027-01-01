@@ -7,7 +7,10 @@
 //! The envelope checks use `McpError` as the concrete JSON-RPC error.
 //! Malformed payload recovery also exercises a child copy of this test over stdio.
 
-use anima_jsonrpc::{encode_line, jsonrpc_error_from, map_method_not_found, normalize_response_id, response_to_result, JsonRpcNotification, JsonRpcRequest, METHOD_NOT_FOUND};
+use anima_jsonrpc::{
+    encode_line, jsonrpc_error_from, map_method_not_found, normalize_response_id,
+    response_to_result, JsonRpcNotification, JsonRpcRequest, METHOD_NOT_FOUND,
+};
 use anima_mcp::{McpError, JSONRPC_METHOD_NOT_FOUND};
 use serde_json::{json, Value};
 
@@ -42,8 +45,9 @@ fn jsonrpc_notification_frame_has_no_id() {
 
 #[test]
 fn encode_line_is_single_newline_terminated_line() {
-    let line: String = encode_line::<McpError>(&JsonRpcRequest::new(3, "ping", json!({"x": "a\nb"})))
-        .expect("encode succeeds");
+    let line: String =
+        encode_line::<McpError>(&JsonRpcRequest::new(3, "ping", json!({"x": "a\nb"})))
+            .expect("encode succeeds");
 
     assert!(line.ends_with('\n'));
     assert_eq!(line.matches('\n').count(), 1);
@@ -198,7 +202,10 @@ fn response_to_result_returns_success_payload_and_defaults_missing_result_to_nul
     );
 
     let missing = json!({"jsonrpc": "2.0", "id": 1});
-    assert_eq!(response_to_result::<McpError>(&missing).unwrap(), Value::Null);
+    assert_eq!(
+        response_to_result::<McpError>(&missing).unwrap(),
+        Value::Null
+    );
 }
 
 #[test]
@@ -212,7 +219,11 @@ fn response_to_result_propagates_structured_jsonrpc_error() {
     let err = response_to_result::<McpError>(&error_resp).unwrap_err();
     assert!(matches!(err, McpError::JsonRpc { .. }));
     match err {
-        McpError::JsonRpc { code, message, data } => {
+        McpError::JsonRpc {
+            code,
+            message,
+            data,
+        } => {
             assert_eq!(code, METHOD_NOT_FOUND_CODE);
             assert_eq!(message, "method not found");
             assert_eq!(data, Some(json!({"retry": false})));
@@ -226,7 +237,11 @@ fn jsonrpc_error_from_tolerates_missing_code_message_and_data() {
     let bare = json!({"error": {}});
     let err = jsonrpc_error_from::<McpError>(&bare);
     match err {
-        McpError::JsonRpc { code, message, data } => {
+        McpError::JsonRpc {
+            code,
+            message,
+            data,
+        } => {
             assert_eq!(code, 0);
             assert_eq!(message, "unknown error");
             assert_eq!(data, None);
@@ -239,7 +254,10 @@ fn jsonrpc_error_from_tolerates_missing_code_message_and_data() {
 fn response_to_result_rejects_non_object_as_protocol_error() {
     let err = response_to_result::<McpError>(&json!(42)).unwrap_err();
     assert!(matches!(err, McpError::Protocol(_)));
-    assert_eq!(err.to_string(), "MCP protocol violation: response is not a JSON object");
+    assert_eq!(
+        err.to_string(),
+        "MCP protocol violation: response is not a JSON object"
+    );
 }
 
 #[test]
@@ -249,8 +267,8 @@ fn map_method_not_found_maps_minus_32601_to_unsupported_and_passes_other_errors_
         "id": 1,
         "error": {"code": METHOD_NOT_FOUND_CODE, "message": "no such method"}
     }));
-    let mapped = map_method_not_found(not_found, "tools/list", |method| {
-        McpError::Unsupported { method }
+    let mapped = map_method_not_found(not_found, "tools/list", |method| McpError::Unsupported {
+        method,
     });
     match mapped {
         Err(McpError::Unsupported { method }) => assert_eq!(method, "tools/list"),
@@ -262,8 +280,8 @@ fn map_method_not_found_maps_minus_32601_to_unsupported_and_passes_other_errors_
         "id": 1,
         "error": {"code": -32603, "message": "internal error"}
     }));
-    let passed = map_method_not_found(other_error, "tools/list", |method| {
-        McpError::Unsupported { method }
+    let passed = map_method_not_found(other_error, "tools/list", |method| McpError::Unsupported {
+        method,
     });
     assert!(passed.is_err());
     match passed.unwrap_err() {

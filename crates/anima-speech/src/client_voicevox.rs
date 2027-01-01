@@ -175,9 +175,7 @@ mod tdd_w020_tests {
     use futures_util::StreamExt;
     use serde_json::{json, Map, Value};
 
-    use super::{
-        query_encode, set_number, VoicevoxClient,
-    };
+    use super::{query_encode, set_number, VoicevoxClient};
     use crate::error::SpeechError;
     use crate::synth::SpeechSynthesizer;
     use crate::test_http::{MockHttpServer, MockResponse};
@@ -210,13 +208,15 @@ mod tdd_w020_tests {
         out
     }
 
-    const QUERY_JSON: &str =
-        r#"{"speedScale":0.5,"pitchScale":9.0,"intonationScale":9.0,"volumeScale":9.0,"accentPhrases":[],"kana":"テスト","outputSamplingRate":24000}"#;
+    const QUERY_JSON: &str = r#"{"speedScale":0.5,"pitchScale":9.0,"intonationScale":9.0,"volumeScale":9.0,"accentPhrases":[],"kana":"テスト","outputSamplingRate":24000}"#;
 
     #[test]
     fn query_encode_leaves_unreserved_and_encodes_reserved_and_unicode() {
         assert_eq!(query_encode("AZaz09-_.~"), "AZaz09-_.~");
-        assert_eq!(query_encode("a b&c=d?e/f+g%h"), "a%20b%26c%3Dd%3Fe%2Ff%2Bg%25h");
+        assert_eq!(
+            query_encode("a b&c=d?e/f+g%h"),
+            "a%20b%26c%3Dd%3Fe%2Ff%2Bg%25h"
+        );
         assert_eq!(query_encode(""), "");
         // Hand-checked UTF-8 percent encoding: テ = E3 83 86.
         assert_eq!(query_encode("テ"), "%E3%83%86");
@@ -247,7 +247,10 @@ mod tdd_w020_tests {
     fn endpoint_encodes_keys_values_and_joins_params() {
         let c = client("http://127.0.0.1:50021/".to_string());
         assert_eq!(
-            c.endpoint("audio_query", &[("speaker", "3"), ("text", "hi there&you?")]),
+            c.endpoint(
+                "audio_query",
+                &[("speaker", "3"), ("text", "hi there&you?")]
+            ),
             "http://127.0.0.1:50021/audio_query?speaker=3&text=hi%20there%26you%3F"
         );
         assert_eq!(
@@ -268,8 +271,15 @@ mod tdd_w020_tests {
             .await
             .err()
             .expect("500 must error");
-        assert!(matches!(&err, SpeechError::Provider(m) if m.contains("VOICEVOX answered 500")), "{err:?}");
-        assert_eq!(server.requests().len(), 1, "synthesis stops after audio_query");
+        assert!(
+            matches!(&err, SpeechError::Provider(m) if m.contains("VOICEVOX answered 500")),
+            "{err:?}"
+        );
+        assert_eq!(
+            server.requests().len(),
+            1,
+            "synthesis stops after audio_query"
+        );
     }
 
     #[test]
@@ -516,17 +526,11 @@ mod tdd_w020_tests {
             reqs[0].path,
             "/audio_query?speaker=3&text=%E3%83%86%E3%82%B9%E3%83%88%E3%81%A7%E3%81%99"
         );
-        assert_eq!(
-            reqs[0].header("content-type"),
-            Some("application/json")
-        );
+        assert_eq!(reqs[0].header("content-type"), Some("application/json"));
         assert!(reqs[0].body.is_empty(), "audio_query sends no body");
         assert_eq!(reqs[1].method, "POST");
         assert_eq!(reqs[1].path, "/synthesis?speaker=3");
-        assert_eq!(
-            reqs[1].header("content-type"),
-            Some("application/json")
-        );
+        assert_eq!(reqs[1].header("content-type"), Some("application/json"));
         let sent = reqs[1].body_json();
         assert_eq!(sent["speedScale"], json!(1.0));
         assert_eq!(sent["pitchScale"], json!(0.0));
@@ -557,10 +561,18 @@ mod tdd_w020_tests {
             // pitch/intonation fall back to provider_params from extra.
             ..Default::default()
         };
-        let audio = collect(c.synthesize("hi & bye?", " 42 ", &opts).await.expect("synth")).await;
+        let audio = collect(
+            c.synthesize("hi & bye?", " 42 ", &opts)
+                .await
+                .expect("synth"),
+        )
+        .await;
         assert_eq!(audio, vec![9, 8, 7]);
         let reqs = server.requests();
-        assert_eq!(reqs[0].path, "/audio_query?speaker=42&text=hi%20%26%20bye%3F");
+        assert_eq!(
+            reqs[0].path,
+            "/audio_query?speaker=42&text=hi%20%26%20bye%3F"
+        );
         assert_eq!(reqs[1].path, "/synthesis?speaker=42");
         let sent = reqs[1].body_json();
         assert_eq!(sent["speedScale"], json!(2.0), "option wins over extra");
@@ -589,11 +601,8 @@ mod tdd_w020_tests {
 
     #[tokio::test]
     async fn happy_empty_wav_synthesis_returns_empty_stream() {
-        let server = MockHttpServer::start([
-            MockResponse::json(200, "{}"),
-            MockResponse::empty(200),
-        ])
-        .await;
+        let server =
+            MockHttpServer::start([MockResponse::json(200, "{}"), MockResponse::empty(200)]).await;
         let c = client(server.base_url());
         let audio = collect(
             c.synthesize("x", "3", &SynthesizeOptions::default())
@@ -607,7 +616,12 @@ mod tdd_w020_tests {
 
     #[tokio::test]
     async fn step1_4xx_and_5xx_provider_error_only_one_request() {
-        for (status, body) in [(400u16, "bad speaker"), (401, "unauthorized"), (500, "engine down"), (503, "busy")] {
+        for (status, body) in [
+            (400u16, "bad speaker"),
+            (401, "unauthorized"),
+            (500, "engine down"),
+            (503, "busy"),
+        ] {
             let server = MockHttpServer::start([MockResponse::text(status, body)]).await;
             let c = client(server.base_url());
             let err = c
@@ -624,13 +638,21 @@ mod tdd_w020_tests {
                 }
                 other => panic!("status {status}: got {other:?}"),
             }
-            assert_eq!(server.requests().len(), 1, "status {status} must not reach synthesis");
+            assert_eq!(
+                server.requests().len(),
+                1,
+                "status {status} must not reach synthesis"
+            );
         }
     }
 
     #[tokio::test]
     async fn step2_4xx_and_5xx_provider_error_after_two_requests() {
-        for (status, body) in [(400u16, "bad query"), (500, "synth exploded"), (502, "bad gw")] {
+        for (status, body) in [
+            (400u16, "bad query"),
+            (500, "synth exploded"),
+            (502, "bad gw"),
+        ] {
             let server = MockHttpServer::start([
                 MockResponse::json(200, QUERY_JSON),
                 MockResponse::text(status, body),

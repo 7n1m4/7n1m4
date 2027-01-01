@@ -12,8 +12,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use anima_render::contract::{CueStamp, TextureFormat, TextureRegistry};
 use anima_render::vrm_native::{
     anima_vrm_create, anima_vrm_destroy, anima_vrm_load, anima_vrm_load_vrma,
-    anima_vrm_play_motion, anima_vrm_stop_motion, VrmCInstance, VrmNativeError,
-    VrmNativeRenderer, OUTPUT_SIZE,
+    anima_vrm_play_motion, anima_vrm_stop_motion, VrmCInstance, VrmNativeError, VrmNativeRenderer,
+    OUTPUT_SIZE,
 };
 
 #[path = "support/minimal_vrm.rs"]
@@ -81,7 +81,10 @@ fn load_missing_file_returns_load_error() {
     let err = renderer
         .load("/nonexistent/does-not-exist.vrm")
         .expect_err("a missing file must fail loudly");
-    assert!(matches!(err, VrmNativeError::Load(_)), "unexpected error: {err}");
+    assert!(
+        matches!(err, VrmNativeError::Load(_)),
+        "unexpected error: {err}"
+    );
     assert!(!err.to_string().is_empty());
     assert_eq!(harness.registered(), 0);
     assert_eq!(harness.released(), 0);
@@ -200,7 +203,10 @@ fn emotion_setter_clamps_and_records_metadata() {
         .load(file.path().to_str().unwrap())
         .expect("minimal VRM should load");
 
-    let stamp = CueStamp { seq: 7, ts_ms: 1_234_567 };
+    let stamp = CueStamp {
+        seq: 7,
+        ts_ms: 1_234_567,
+    };
 
     // Intensity above 1 clamps to 1.
     renderer
@@ -265,18 +271,14 @@ fn motion_unknown_and_invalid_fail_loudly_via_c_abi() {
 
     let mut id: u64 = 0;
     let mut texture_id: u32 = 0;
-    let ret = unsafe {
-        anima_vrm_load(renderer, path.as_ptr(), &mut id, &mut texture_id)
-    };
+    let ret = unsafe { anima_vrm_load(renderer, path.as_ptr(), &mut id, &mut texture_id) };
     assert_eq!(ret, VRM_OK);
     assert_ne!(id, 0);
     assert_ne!(texture_id, 0);
 
     // Playing an unknown motion fails loudly.
     let name = CString::new("nonexistent").unwrap();
-    let ret = unsafe {
-        anima_vrm_play_motion(renderer, id, name.as_ptr(), 0, 0.5, 1.0)
-    };
+    let ret = unsafe { anima_vrm_play_motion(renderer, id, name.as_ptr(), 0, 0.5, 1.0) };
     assert_eq!(ret, VRM_ERR);
 
     // Stopping with nothing playing is a no-op (succeeds).
@@ -289,10 +291,11 @@ fn motion_unknown_and_invalid_fail_loudly_via_c_abi() {
     std::fs::write(&invalid, b"not a vrma at all").expect("write invalid");
     let invalid_name = CString::new("bad-clip").unwrap();
     let invalid_path = CString::new(invalid.to_str().unwrap()).unwrap();
-    let ret = unsafe {
-        anima_vrm_load_vrma(renderer, id, invalid_name.as_ptr(), invalid_path.as_ptr())
-    };
+    let ret =
+        unsafe { anima_vrm_load_vrma(renderer, id, invalid_name.as_ptr(), invalid_path.as_ptr()) };
     assert_eq!(ret, VRM_ERR);
 
-    unsafe { anima_vrm_destroy(renderer); }
+    unsafe {
+        anima_vrm_destroy(renderer);
+    }
 }

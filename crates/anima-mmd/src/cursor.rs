@@ -444,7 +444,10 @@ mod tdd_w125_tests {
         // Length prefix itself truncated: reports the section.
         let mut short_len = Cursor::new(&[3, 0]);
         short_len.set_section("materials");
-        assert!(is_truncated_at(short_len.string(PmxEncoding::Utf8), "materials"));
+        assert!(is_truncated_at(
+            short_len.string(PmxEncoding::Utf8),
+            "materials"
+        ));
         assert_eq!(short_len.remaining(), 2);
 
         // Declared payload longer than remaining: Truncated at the section.
@@ -475,9 +478,7 @@ mod tdd_w125_tests {
         assert_eq!(empty.u8().unwrap(), 0x7E);
 
         // UTF-16LE with a surrogate pair: "A" + U+1F600 (D83D DE00).
-        let mut utf16 = Cursor::new(&[
-            6, 0, 0, 0, 0x41, 0x00, 0x3D, 0xD8, 0x00, 0xDE,
-        ]);
+        let mut utf16 = Cursor::new(&[6, 0, 0, 0, 0x41, 0x00, 0x3D, 0xD8, 0x00, 0xDE]);
         assert_eq!(utf16.string(PmxEncoding::Utf16Le).unwrap(), "A\u{1F600}");
         assert_eq!(utf16.remaining(), 0);
 

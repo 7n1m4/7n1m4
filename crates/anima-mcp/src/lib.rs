@@ -61,12 +61,12 @@ mod sse;
 mod types;
 
 pub use client::McpStdioClient;
-pub use error::{JSONRPC_METHOD_NOT_FOUND, McpError};
-pub use http::{ACCEPT_HEADER_VALUE, McpHttpClient, SESSION_ID_HEADER};
-pub use registry::{DEFAULT_REGISTRY_BASE_URL, RegistryEntry, list_registry_servers};
+pub use error::{McpError, JSONRPC_METHOD_NOT_FOUND};
+pub use http::{McpHttpClient, ACCEPT_HEADER_VALUE, SESSION_ID_HEADER};
+pub use registry::{list_registry_servers, RegistryEntry, DEFAULT_REGISTRY_BASE_URL};
 pub use types::{
-    CLIENT_NAME, DEFAULT_REQUEST_TIMEOUT, MCP_PROTOCOL_VERSION, McpInitializeResult, McpServerInfo,
-    McpToolContent, McpToolDescriptor, McpToolResult, TOOL_NAME_SEPARATOR,
+    McpInitializeResult, McpServerInfo, McpToolContent, McpToolDescriptor, McpToolResult,
+    CLIENT_NAME, DEFAULT_REQUEST_TIMEOUT, MCP_PROTOCOL_VERSION, TOOL_NAME_SEPARATOR,
 };
 
 /// The connection-test step that failed. No transport configuration is exposed.

@@ -371,11 +371,8 @@ fn run_generation(
 
     // ---- Build the prompt ------------------------------------------------
     append_inline_tool_calls(&mut req.messages);
-    let prompt_messages = build_template_messages(
-        req.system.as_deref(),
-        &req.messages,
-        tools_block.as_deref(),
-    );
+    let prompt_messages =
+        build_template_messages(req.system.as_deref(), &req.messages, tools_block.as_deref());
     let mut template_messages: Vec<LlamaChatMessage> = Vec::with_capacity(prompt_messages.len());
     for message in prompt_messages {
         match LlamaChatMessage::new(message.role.to_string(), message.content) {
@@ -417,11 +414,7 @@ fn run_generation(
                 "llama-cpp-local: model has no usable chat template; \
                  falling back to the generic prompt (documented deviation)"
             );
-            fallback_prompt_with_tools(
-                req.system.as_deref(),
-                &req.messages,
-                tools_block.as_deref(),
-            )
+            fallback_prompt_with_tools(req.system.as_deref(), &req.messages, tools_block.as_deref())
         }
     };
 
@@ -738,10 +731,7 @@ mod tdd_w031_tests {
     use anima_llm::{ChatMessage, ImagePart, Role};
 
     fn text_request() -> ChatRequest {
-        ChatRequest::new(
-            PROVIDER_ID,
-            vec![ChatMessage::text(Role::User, "hi")],
-        )
+        ChatRequest::new(PROVIDER_ID, vec![ChatMessage::text(Role::User, "hi")])
     }
 
     fn err_message(err: &LlmError) -> String {
@@ -775,10 +765,7 @@ mod tdd_w031_tests {
         value
             .as_object_mut()
             .expect("config serializes as object")
-            .insert(
-                "someFutureKey".to_string(),
-                serde_json::json!("ignored"),
-            );
+            .insert("someFutureKey".to_string(), serde_json::json!("ignored"));
         let roundtrip: LocalLlmConfig =
             serde_json::from_value(value).expect("unknown keys must be tolerated");
         assert_eq!(roundtrip, config);
@@ -899,7 +886,10 @@ mod tdd_w031_tests {
         let a = LocalLlmConfig::new("/models/shared-a.gguf");
         let first = LlamaChatProvider::shared(a.clone());
         let again = LlamaChatProvider::shared(a);
-        assert!(Arc::ptr_eq(&first, &again), "equal config must reuse the warm provider");
+        assert!(
+            Arc::ptr_eq(&first, &again),
+            "equal config must reuse the warm provider"
+        );
         let other_config = LocalLlmConfig::new("/models/shared-b.gguf");
         let replaced = LlamaChatProvider::shared(other_config.clone());
         assert!(!Arc::ptr_eq(&first, &replaced));
@@ -946,7 +936,10 @@ mod tdd_w031_tests {
             .err()
             .expect("whitespace-only path must be rejected");
         assert!(matches!(err, LlmError::InvalidConfig(_)), "got {err:?}");
-        assert!(err_message(&err).contains("model path is empty"), "got {err:?}");
+        assert!(
+            err_message(&err).contains("model path is empty"),
+            "got {err:?}"
+        );
     }
 
     #[tokio::test]
@@ -962,7 +955,10 @@ mod tdd_w031_tests {
         assert!(matches!(err, LlmError::InvalidConfig(_)), "got {err:?}");
         let msg = err_message(&err);
         assert!(msg.contains("model file not found"), "got {msg}");
-        assert!(msg.contains(&dir.to_string_lossy().into_owned()), "got {msg}");
+        assert!(
+            msg.contains(&dir.to_string_lossy().into_owned()),
+            "got {msg}"
+        );
     }
 
     #[tokio::test]
@@ -972,11 +968,9 @@ mod tdd_w031_tests {
             data_b64: "AAAA".to_string(),
         };
         let mut request = text_request();
-        request.messages.push(ChatMessage::with_images(
-            Role::User,
-            "",
-            vec![image],
-        ));
+        request
+            .messages
+            .push(ChatMessage::with_images(Role::User, "", vec![image]));
         // Empty path would normally yield InvalidConfig; the image check
         // runs first and must win so images are never silently dropped.
         let provider = LlamaChatProvider::new(LocalLlmConfig::new(""));

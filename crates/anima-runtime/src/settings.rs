@@ -956,7 +956,10 @@ impl crate::RuntimeHandle {
                 .iter_mut()
                 .find(|row| row.get("id").and_then(Value::as_str) == Some(id.as_str()))
             {
-                let mut merged = existing.as_object().cloned().ok_or(SettingsError::Invalid)?;
+                let mut merged = existing
+                    .as_object()
+                    .cloned()
+                    .ok_or(SettingsError::Invalid)?;
                 merged.extend(incoming);
                 saved = merged;
                 *existing = Value::Object(saved.clone());

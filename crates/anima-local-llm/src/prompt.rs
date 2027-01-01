@@ -437,7 +437,10 @@ mod tdd_w032_tests {
     #[test]
     fn unicode_content_is_preserved_verbatim() {
         assert_eq!(
-            fallback_prompt(Some("日本語のシステム"), &[msg(Role::User, "こんにちは 🌸 café")]),
+            fallback_prompt(
+                Some("日本語のシステム"),
+                &[msg(Role::User, "こんにちは 🌸 café")]
+            ),
             "### System:\n日本語のシステム\n\n### User:\nこんにちは 🌸 café\n\n### Assistant:\n"
         );
     }
@@ -594,7 +597,10 @@ mod tdd_w032_tests {
             "plain prompt",
             "\u{00a0}<s>nbsp prefix",
         ] {
-            assert!(!prompt_has_bos_marker(prompt), "unexpected BOS in {prompt:?}");
+            assert!(
+                !prompt_has_bos_marker(prompt),
+                "unexpected BOS in {prompt:?}"
+            );
         }
     }
 
@@ -614,7 +620,10 @@ mod tdd_w032_tests {
             "<|BEGIN_OF_TEXT|>",
             "<|Start_Of_Text|>",
         ] {
-            assert!(!prompt_has_bos_marker(prompt), "unexpected BOS in {prompt:?}");
+            assert!(
+                !prompt_has_bos_marker(prompt),
+                "unexpected BOS in {prompt:?}"
+            );
         }
     }
 
@@ -663,7 +672,10 @@ mod a15_tools_prompt_tests {
             block.contains("Look up current weather by city"),
             "missing description: {block}"
         );
-        assert!(block.contains("\"required\":[\"city\"]"), "missing schema: {block}");
+        assert!(
+            block.contains("\"required\":[\"city\"]"),
+            "missing schema: {block}"
+        );
         assert!(block.contains("time::now"), "missing tool 2: {block}");
     }
 
@@ -733,11 +745,8 @@ mod a15_tools_prompt_tests {
         assert_eq!(with_hist_sys[1].role, "user");
 
         // Case 3: no system prompt at all -> prepends a leading system message.
-        let without_sys = build_template_messages(
-            None,
-            &[ChatMessage::text(Role::User, "hi")],
-            Some(&block),
-        );
+        let without_sys =
+            build_template_messages(None, &[ChatMessage::text(Role::User, "hi")], Some(&block));
         assert_eq!(without_sys.len(), 2);
         assert_eq!(without_sys[0].role, "system");
         assert_eq!(without_sys[0].content, block);

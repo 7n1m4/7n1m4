@@ -176,7 +176,10 @@ fn vision_provider_model_and_context_window_save_without_a_temperature_edit() {
     });
     let mut app = Editor::new(&row);
     let tree = app.open();
-    assert_eq!(value(node(&tree, "vision-provider").unwrap()), Some("openai"));
+    assert_eq!(
+        value(node(&tree, "vision-provider").unwrap()),
+        Some("openai")
+    );
     assert_eq!(value(node(&tree, "vision-model").unwrap()), Some("image"));
     assert_eq!(
         value(node(&tree, "vision-context-window").unwrap()),

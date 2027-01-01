@@ -4,8 +4,8 @@
 use anima_a11y::focus::{
     apply_focus_update, parse_focus_signal, FocusCache, FocusUpdate, FOCUS_MATCH_RULES,
 };
-use dbus::Message;
 use dbus::strings::{BusName, Path};
+use dbus::Message;
 
 const OBJECT_IFACE: &str = "org.a11y.atspi.Event.Object";
 const WINDOW_IFACE: &str = "org.a11y.atspi.Event.Window";
@@ -180,7 +180,11 @@ fn same_object_sender_titleless_duplicate_keeps_title_clears_app() {
     apply_focus_update(&mut cache, &update); // rapid duplicate, idempotent
     assert_eq!(cache.path.as_deref(), Some("/a"));
     assert_eq!(cache.sender.as_deref(), Some(":1.1"));
-    assert_eq!(cache.title.as_deref(), Some("Kept"), "same object+sender keeps title");
+    assert_eq!(
+        cache.title.as_deref(),
+        Some("Kept"),
+        "same object+sender keeps title"
+    );
     assert_eq!(cache.app, None, "app is re-resolved on every update");
     assert!(cache.has_focus());
 }
@@ -216,7 +220,11 @@ fn best_title_empty_filtered_whitespace_kept_has_focus_matrix() {
     c.title = Some(String::new());
     assert_eq!(c.best_title(), None);
     c.title = Some("  ".to_string());
-    assert_eq!(c.best_title(), Some("  "), "whitespace-only is kept per !is_empty filter");
+    assert_eq!(
+        c.best_title(),
+        Some("  "),
+        "whitespace-only is kept per !is_empty filter"
+    );
     c.title = Some("Doc".to_string());
     assert_eq!(c.best_title(), Some("Doc"));
     c.path = Some("/a".into());

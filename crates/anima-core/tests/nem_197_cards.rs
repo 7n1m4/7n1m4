@@ -8,7 +8,7 @@
 use std::collections::BTreeMap;
 
 use anima_core::cards::{
-    parse_card_json, extract_card_from_png, card_to_json_bytes, AiriOutfitType, CardSpec,
+    card_to_json_bytes, extract_card_from_png, parse_card_json, AiriOutfitType, CardSpec,
     CharacterCard,
 };
 
@@ -106,7 +106,10 @@ fn ccv3_parses_with_airi_outfits_and_defaults_missing_fields() {
     assert_eq!(outfits[0].id, "casual");
     assert_eq!(outfits[0].name, "Casual");
     assert_eq!(outfits[0].outfit_type, Some(AiriOutfitType::Base));
-    assert_eq!(outfits[0].meshes.as_ref(), Some(&vec!["body".to_string(), "head".to_string()]));
+    assert_eq!(
+        outfits[0].meshes.as_ref(),
+        Some(&vec!["body".to_string(), "head".to_string()])
+    );
     assert_eq!(
         outfits[0].expressions.as_ref(),
         Some(&BTreeMap::from([("smile".to_string(), 0.8)]))
@@ -120,7 +123,10 @@ fn ccv3_parses_with_airi_outfits_and_defaults_missing_fields() {
     let pacing = acting.pacing.as_ref().expect("pacing present");
     assert!(pacing.enabled);
     assert_eq!(pacing.k_fast, Some(0.5));
-    assert_eq!(pacing.pacing_profile, Some(anima_core::cards::AiriPacingProfile::Snappy));
+    assert_eq!(
+        pacing.pacing_profile,
+        Some(anima_core::cards::AiriPacingProfile::Snappy)
+    );
 }
 
 #[test]
@@ -174,7 +180,7 @@ fn malformed_json_and_garbage_are_rejected_without_panic() {
         b"not json at all".to_vec(),
         b"".to_vec(),
         br#"{"spec":"chara_card_v2","data":{"name":"X""#.to_vec(), // truncated
-        br#"{"spec":"bogus","data":{"name":"X"}"#.to_vec(),      // invalid spec
+        br#"{"spec":"bogus","data":{"name":"X"}"#.to_vec(),        // invalid spec
         vec![0xff, 0xfe],
         b"{".to_vec(),
         b"[]".to_vec(),
@@ -192,8 +198,7 @@ fn malformed_json_and_garbage_are_rejected_without_panic() {
 #[test]
 fn unknown_extra_fields_in_extensions_survive_round_trip() {
     let mut json = v3_card_json();
-    json["data"]["extensions"]["airi"]["x_vendor_probe"] =
-        serde_json::json!({"nested": [1, 2, 3]});
+    json["data"]["extensions"]["airi"]["x_vendor_probe"] = serde_json::json!({"nested": [1, 2, 3]});
     json["data"]["extensions"]["vendor_key"] = serde_json::json!("vendor");
 
     let card: CharacterCard =
@@ -234,10 +239,7 @@ fn card_to_json_bytes_round_trip_preserves_all_fields() {
     assert_eq!(reparsed.name(), "Vee Three");
     assert_eq!(reparsed.nickname(), Some("Vee"));
     let reparsed_airi = reparsed.airi_extension().expect("airi present");
-    assert_eq!(
-        reparsed_airi.outfits.as_ref().unwrap().len(),
-        2
-    );
+    assert_eq!(reparsed_airi.outfits.as_ref().unwrap().len(), 2);
 }
 
 #[test]
@@ -264,7 +266,10 @@ fn png_invalid_png_bytes_error_without_panic() {
         let err_text = format!("{value:?}");
         let result = std::panic::catch_unwind(move || extract_card_from_png(&value));
         assert!(result.is_ok(), "extract_card_from_png must not panic");
-        assert!(result.unwrap().is_err(), "invalid PNG must error: {err_text}");
+        assert!(
+            result.unwrap().is_err(),
+            "invalid PNG must error: {err_text}"
+        );
     }
 }
 
@@ -283,7 +288,9 @@ fn minimal_png_with_text_chunk(keyword: &str, text: &str) -> Vec<u8> {
         let mut encoder = png::Encoder::new(&mut out, 1, 1);
         encoder.set_color(png::ColorType::Rgb);
         encoder.set_depth(png::BitDepth::Eight);
-        encoder.add_text_chunk(keyword.to_string(), text.to_string()).unwrap();
+        encoder
+            .add_text_chunk(keyword.to_string(), text.to_string())
+            .unwrap();
         let mut writer = encoder.write_header().unwrap();
         writer.write_image_data(&[0, 0, 0]).unwrap();
     }

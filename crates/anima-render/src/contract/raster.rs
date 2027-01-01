@@ -275,7 +275,12 @@ mod tdd_w162_tests {
     use std::cell::RefCell;
 
     fn sample(u: f32, v: f32, depth: f32) -> Sample {
-        Sample { u, v, normal: [0.0, 0.0, 1.0], depth }
+        Sample {
+            u,
+            v,
+            normal: [0.0, 0.0, 1.0],
+            depth,
+        }
     }
 
     fn indices(ids: &[u32]) -> Vec<u8> {
@@ -284,7 +289,12 @@ mod tdd_w162_tests {
 
     fn px(t: &RasterTarget, x: usize, y: usize) -> [u8; 4] {
         let o = (y * t.width as usize + x) * 4;
-        [t.pixels[o], t.pixels[o + 1], t.pixels[o + 2], t.pixels[o + 3]]
+        [
+            t.pixels[o],
+            t.pixels[o + 1],
+            t.pixels[o + 2],
+            t.pixels[o + 3],
+        ]
     }
 
     #[test]
@@ -350,9 +360,18 @@ mod tdd_w162_tests {
     fn sample_base_color_none_and_missing_page_return_factor() {
         let pages = vec![Image::new(2, 2).with_pixels(vec![255u8; 16])];
         let s = sample(0.2, 0.3, 0.0);
-        assert_eq!(sample_base_color(&pages, None, [0.1, 0.2, 0.3, 0.4], &s), [0.1, 0.2, 0.3, 0.4]);
-        assert_eq!(sample_base_color(&pages, Some(9), [0.1, 0.2, 0.3, 0.4], &s), [0.1, 0.2, 0.3, 0.4]);
-        assert_eq!(sample_base_color(&[], Some(0), [0.1, 0.2, 0.3, 0.4], &s), [0.1, 0.2, 0.3, 0.4]);
+        assert_eq!(
+            sample_base_color(&pages, None, [0.1, 0.2, 0.3, 0.4], &s),
+            [0.1, 0.2, 0.3, 0.4]
+        );
+        assert_eq!(
+            sample_base_color(&pages, Some(9), [0.1, 0.2, 0.3, 0.4], &s),
+            [0.1, 0.2, 0.3, 0.4]
+        );
+        assert_eq!(
+            sample_base_color(&[], Some(0), [0.1, 0.2, 0.3, 0.4], &s),
+            [0.1, 0.2, 0.3, 0.4]
+        );
     }
 
     #[test]
@@ -365,7 +384,10 @@ mod tdd_w162_tests {
         let c = sample_base_color(&pages, Some(0), f, &sample(0.1, 0.0, 0.0));
         assert_eq!(c, [0.5, 0.0, 0.0, 1.0]);
         // wrap: u=1.1 -> 0.1 -> texel0; u=-0.4 -> 0.6 -> texel1
-        assert_eq!(sample_base_color(&pages, Some(0), f, &sample(1.1, 0.0, 0.0)), [0.5, 0.0, 0.0, 1.0]);
+        assert_eq!(
+            sample_base_color(&pages, Some(0), f, &sample(1.1, 0.0, 0.0)),
+            [0.5, 0.0, 0.0, 1.0]
+        );
         let c = sample_base_color(&pages, Some(0), f, &sample(-0.4, 0.0, 0.0));
         assert_eq!(c[0], 0.0);
         assert!((c[1] - 0.5).abs() < 1e-6 && (c[3] - 128.0 / 255.0).abs() < 1e-6);
@@ -380,14 +402,29 @@ mod tdd_w162_tests {
         move |i| {
             let pos = [[-2.0, 2.0, 0.0], [2.0, 2.0, 0.0], [-2.0, -2.0, 0.0]][i];
             let us = [0.0f32, 1.0, 0.0][i];
-            (pos, Sample { u: us, v: 0.0, normal: [0.0, 0.0, 1.0], depth: depths[i] })
+            (
+                pos,
+                Sample {
+                    u: us,
+                    v: 0.0,
+                    normal: [0.0, 0.0, 1.0],
+                    depth: depths[i],
+                },
+            )
         }
     }
 
     #[test]
     fn rasterize_draws_triangle_and_leaves_outside_clear() {
         let mut t = RasterTarget::new(4, 4);
-        rasterize_primitive(&mut t, 3, &indices(&[0, 1, 2]), &Camera::default(), tri_vertices([0.5, 0.5, 0.5]), &|_| [10, 20, 30, 255]);
+        rasterize_primitive(
+            &mut t,
+            3,
+            &indices(&[0, 1, 2]),
+            &Camera::default(),
+            tri_vertices([0.5, 0.5, 0.5]),
+            &|_| [10, 20, 30, 255],
+        );
         assert_eq!(px(&t, 0, 0), [10, 20, 30, 255]);
         assert_ne!(px(&t, 2, 0), [0, 0, 0, 0]);
         assert_eq!(px(&t, 3, 3), [0, 0, 0, 0]); // outside triangle
@@ -398,15 +435,43 @@ mod tdd_w162_tests {
     fn rasterize_depth_nearer_wins_farther_and_equal_lose() {
         let mut t = RasterTarget::new(4, 4);
         let cam = Camera::default();
-        rasterize_primitive(&mut t, 3, &indices(&[0, 1, 2]), &cam, tri_vertices([0.5, 0.5, 0.5]), &|_| [255, 0, 0, 255]);
+        rasterize_primitive(
+            &mut t,
+            3,
+            &indices(&[0, 1, 2]),
+            &cam,
+            tri_vertices([0.5, 0.5, 0.5]),
+            &|_| [255, 0, 0, 255],
+        );
         // farther (larger z) must not overwrite
-        rasterize_primitive(&mut t, 3, &indices(&[0, 1, 2]), &cam, tri_vertices([0.9, 0.9, 0.9]), &|_| [0, 0, 255, 255]);
+        rasterize_primitive(
+            &mut t,
+            3,
+            &indices(&[0, 1, 2]),
+            &cam,
+            tri_vertices([0.9, 0.9, 0.9]),
+            &|_| [0, 0, 255, 255],
+        );
         assert_eq!(px(&t, 0, 0), [255, 0, 0, 255]);
         // equal depth must not overwrite (>= test)
-        rasterize_primitive(&mut t, 3, &indices(&[0, 1, 2]), &cam, tri_vertices([0.5, 0.5, 0.5]), &|_| [0, 255, 0, 255]);
+        rasterize_primitive(
+            &mut t,
+            3,
+            &indices(&[0, 1, 2]),
+            &cam,
+            tri_vertices([0.5, 0.5, 0.5]),
+            &|_| [0, 255, 0, 255],
+        );
         assert_eq!(px(&t, 0, 0), [255, 0, 0, 255]);
         // nearer overwrites
-        rasterize_primitive(&mut t, 3, &indices(&[0, 1, 2]), &cam, tri_vertices([0.1, 0.1, 0.1]), &|_| [0, 255, 0, 255]);
+        rasterize_primitive(
+            &mut t,
+            3,
+            &indices(&[0, 1, 2]),
+            &cam,
+            tri_vertices([0.1, 0.1, 0.1]),
+            &|_| [0, 255, 0, 255],
+        );
         assert_eq!(px(&t, 0, 0), [0, 255, 0, 255]);
         assert!((t.depth[0] - 0.1).abs() < 1e-6, "depth[0]={}", t.depth[0]);
     }
@@ -416,27 +481,55 @@ mod tdd_w162_tests {
         let cam = Camera::default();
         // out-of-bounds index
         let mut t = RasterTarget::new(4, 4);
-        rasterize_primitive(&mut t, 3, &indices(&[0, 1, 99]), &cam, tri_vertices([0.5; 3]), &|_| [1, 1, 1, 255]);
+        rasterize_primitive(
+            &mut t,
+            3,
+            &indices(&[0, 1, 99]),
+            &cam,
+            tri_vertices([0.5; 3]),
+            &|_| [1, 1, 1, 255],
+        );
         assert!(t.pixels.iter().all(|p| *p == 0));
         // degenerate (collinear / repeated) triangle
         let flat = |i: usize| {
             let pos = [-2.0 + i as f32, 0.0, 0.0];
-            (pos, Sample { u: 0.0, v: 0.0, normal: [0.0, 0.0, 1.0], depth: 0.5 })
+            (
+                pos,
+                Sample {
+                    u: 0.0,
+                    v: 0.0,
+                    normal: [0.0, 0.0, 1.0],
+                    depth: 0.5,
+                },
+            )
         };
         let mut t = RasterTarget::new(4, 4);
-        rasterize_primitive(&mut t, 3, &indices(&[0, 1, 2]), &cam, flat, &|_| [1, 1, 1, 255]);
+        rasterize_primitive(&mut t, 3, &indices(&[0, 1, 2]), &cam, flat, &|_| {
+            [1, 1, 1, 255]
+        });
         assert!(t.pixels.iter().all(|p| *p == 0));
         // empty indices, and trailing bytes not forming a full u32 / triangle
         let mut t = RasterTarget::new(4, 4);
-        rasterize_primitive(&mut t, 3, &[], &cam, tri_vertices([0.5; 3]), &|_| [1, 1, 1, 255]);
+        rasterize_primitive(&mut t, 3, &[], &cam, tri_vertices([0.5; 3]), &|_| {
+            [1, 1, 1, 255]
+        });
         assert!(t.pixels.iter().all(|p| *p == 0));
         let mut partial = indices(&[0, 1]);
         partial.extend([9, 9]);
-        rasterize_primitive(&mut t, 3, &partial, &cam, tri_vertices([0.5; 3]), &|_| [1, 1, 1, 255]);
+        rasterize_primitive(&mut t, 3, &partial, &cam, tri_vertices([0.5; 3]), &|_| {
+            [1, 1, 1, 255]
+        });
         assert!(t.pixels.iter().all(|p| *p == 0));
         // vertex_count = 0 with an index buffer must not panic/draw
         let mut t = RasterTarget::new(4, 4);
-        rasterize_primitive(&mut t, 0, &indices(&[0, 1, 2]), &cam, tri_vertices([0.5; 3]), &|_| [1, 1, 1, 255]);
+        rasterize_primitive(
+            &mut t,
+            0,
+            &indices(&[0, 1, 2]),
+            &cam,
+            tri_vertices([0.5; 3]),
+            &|_| [1, 1, 1, 255],
+        );
         assert!(t.pixels.iter().all(|p| *p == 0));
     }
 
@@ -468,10 +561,9 @@ mod tdd_w162_tests {
         // u interpolates 0..1 across triangle; depth likewise; some fragment mid-range exists
         assert!(seen.iter().any(|(u, _)| *u > 0.2 && *u < 0.8));
         assert!(seen.iter().any(|(_, d)| *d > 0.2 && *d < 0.8));
-        assert!(
-            seen.iter()
-                .all(|(u, d)| (0.0..=1.0).contains(u) && (0.0..=1.0).contains(d))
-        );
+        assert!(seen
+            .iter()
+            .all(|(u, d)| (0.0..=1.0).contains(u) && (0.0..=1.0).contains(d)));
         // Screen vertices (0,0), (4,0), (0,4) give u=x/4, v=y/4,
         // depth=x/4 at pixel centers, independently of traversal order.
         let samples = samples.into_inner();
@@ -501,7 +593,14 @@ mod tdd_w162_tests {
             (pos, sample(0.0, 0.0, 0.5))
         };
         let mut t = RasterTarget::new(4, 4);
-        rasterize_primitive(&mut t, 3, &indices(&[0, 1, 2]), &Camera::default(), v, &|_| [5, 5, 5, 255]);
+        rasterize_primitive(
+            &mut t,
+            3,
+            &indices(&[0, 1, 2]),
+            &Camera::default(),
+            v,
+            &|_| [5, 5, 5, 255],
+        );
         assert_eq!(px(&t, 0, 0), [5, 5, 5, 255]);
         assert_eq!(px(&t, 3, 3), [0, 0, 0, 0]);
         // Fully off-screen: no draw, no panic
@@ -510,20 +609,32 @@ mod tdd_w162_tests {
             (pos, sample(0.0, 0.0, 0.5))
         };
         let mut t = RasterTarget::new(4, 4);
-        rasterize_primitive(&mut t, 3, &indices(&[0, 1, 2]), &Camera::default(), v2, &|_| [5, 5, 5, 255]);
+        rasterize_primitive(
+            &mut t,
+            3,
+            &indices(&[0, 1, 2]),
+            &Camera::default(),
+            v2,
+            &|_| [5, 5, 5, 255],
+        );
         assert!(t.pixels.iter().all(|p| *p == 0));
     }
 
     #[test]
     fn rasterize_respects_camera_center_and_scale() {
         // scale 2, centre (0,0): triangle (-1,1),(1,1),(-1,-1) -> screen (0,0),(4,0),(0,4)
-        let cam = Camera { center: [0.0, 0.0], scale: 2.0 };
+        let cam = Camera {
+            center: [0.0, 0.0],
+            scale: 2.0,
+        };
         let v = |i: usize| {
             let pos = [[-1.0, 1.0, 0.0], [1.0, 1.0, 0.0], [-1.0, -1.0, 0.0]][i];
             (pos, sample(0.0, 0.0, 0.5))
         };
         let mut t = RasterTarget::new(4, 4);
-        rasterize_primitive(&mut t, 3, &indices(&[0, 1, 2]), &cam, v, &|_| [7, 7, 7, 255]);
+        rasterize_primitive(&mut t, 3, &indices(&[0, 1, 2]), &cam, v, &|_| {
+            [7, 7, 7, 255]
+        });
         assert_eq!(px(&t, 0, 0), [7, 7, 7, 255]);
         // same geometry at scale 1 only covers (1,1)-ish pixel area -> (0,0) stays clear
         let v1 = |i: usize| {
@@ -531,7 +642,14 @@ mod tdd_w162_tests {
             (pos, sample(0.0, 0.0, 0.5))
         };
         let mut t1 = RasterTarget::new(4, 4);
-        rasterize_primitive(&mut t1, 3, &indices(&[0, 1, 2]), &Camera::default(), v1, &|_| [7, 7, 7, 255]);
+        rasterize_primitive(
+            &mut t1,
+            3,
+            &indices(&[0, 1, 2]),
+            &Camera::default(),
+            v1,
+            &|_| [7, 7, 7, 255],
+        );
         assert_eq!(px(&t1, 0, 0), [0, 0, 0, 0]);
         assert_eq!(px(&t1, 1, 1), [7, 7, 7, 255]);
     }

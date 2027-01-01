@@ -91,11 +91,7 @@ fn degenerate_zero_area_triangle() {
 
 #[test]
 fn extreme_float_positions_pass_through() {
-    let bin = f32s(&[
-        1e30, 1e-30, 0.0,
-        -1e30, 0.0, 1e-30,
-        0.0, -1e-30, 0.0,
-    ]);
+    let bin = f32s(&[1e30, 1e-30, 0.0, -1e30, 0.0, 1e-30, 0.0, -1e-30, 0.0]);
     let doc = doc_from_json(
         serde_json::json!({
             "asset": {"version": "2.0"},
@@ -133,16 +129,12 @@ fn default_normals_and_uvs_when_missing() {
     // v0: pos [1,2,3], default normal [0,0,1], uv [0,0], joints [0;4], weights [1,0,0,0]
     assert_eq!(
         &g.vertices[0..16],
-        &[
-            1.0, 2.0, 3.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0,
-        ]
+        &[1.0, 2.0, 3.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0,]
     );
     // v1: pos [4,5,6], same defaults
     assert_eq!(
         &g.vertices[16..32],
-        &[
-            4.0, 5.0, 6.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0,
-        ]
+        &[4.0, 5.0, 6.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0,]
     );
 }
 
@@ -186,4 +178,3 @@ fn morph_slot_attached_to_matching_primitive_only() {
     assert_eq!(out[0].morphs[0].preset, "happy");
     assert_eq!(out[1].morphs.len(), 0);
 }
-

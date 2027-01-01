@@ -1097,7 +1097,10 @@ mod tdd_w095_tests {
         s
     }
     fn parse(out: &SessionOutcome) -> Vec<Value> {
-        out.replies.iter().map(|r| serde_json::from_str(r).unwrap()).collect()
+        out.replies
+            .iter()
+            .map(|r| serde_json::from_str(r).unwrap())
+            .collect()
     }
 
     #[test]
@@ -1135,7 +1138,10 @@ mod tdd_w095_tests {
             assert!(!s.is_authenticated());
             let v = parse(&out);
             let code = v[0]["error"]["code"].as_str().unwrap();
-            assert!(code == "bad_message" || code == "bad_auth_message", "raw={raw} code={code}");
+            assert!(
+                code == "bad_message" || code == "bad_auth_message",
+                "raw={raw} code={code}"
+            );
         }
     }
 
@@ -1152,17 +1158,22 @@ mod tdd_w095_tests {
         let out = s.handle_text(r#"{"noType":true}"#);
         assert!(out.close.is_none());
         assert_eq!(parse(&out)[0]["error"]["code"], "bad_message");
-        assert!(parse(&out)[0]["error"]["message"].as_str().unwrap().contains("missing 'type'"));
+        assert!(parse(&out)[0]["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("missing 'type'"));
     }
 
     #[test]
     fn heartbeat_non_ping_is_silent_and_ping_shape_pongs() {
         let mut s = auth_session();
-        let out = s.handle_text(r#"{"type":"transport:connection:heartbeat","data":{"kind":"pong"}}"#);
+        let out =
+            s.handle_text(r#"{"type":"transport:connection:heartbeat","data":{"kind":"pong"}}"#);
         assert!(out.replies.is_empty() && out.close.is_none());
         let out = s.handle_text(r#"{"type":"transport:connection:heartbeat","data":{}}"#);
         assert!(out.replies.is_empty());
-        let out = s.handle_text(r#"{"type":"transport:connection:heartbeat","data":{"kind":"ping"}}"#);
+        let out =
+            s.handle_text(r#"{"type":"transport:connection:heartbeat","data":{"kind":"ping"}}"#);
         let v = parse(&out);
         assert_eq!(v.len(), 1);
         assert_eq!(v[0]["type"], "transport:connection:heartbeat");
@@ -1174,7 +1185,11 @@ mod tdd_w095_tests {
     #[test]
     fn rpc_missing_or_blank_action_is_invalid_rpc_and_stays_open() {
         let mut s = auth_session();
-        for raw in [r#"{"type":"rpc"}"#, r#"{"type":"rpc","action":"  "}"#, r#"{"type":"rpc","action":7}"#] {
+        for raw in [
+            r#"{"type":"rpc"}"#,
+            r#"{"type":"rpc","action":"  "}"#,
+            r#"{"type":"rpc","action":7}"#,
+        ] {
             let out = s.handle_text(raw);
             assert!(out.close.is_none());
             assert_eq!(parse(&out)[0]["error"]["code"], "invalid_rpc", "raw={raw}");

@@ -221,17 +221,16 @@ mod tests {
         });
         let vectors = parse_embeddings_response(&body, 2).unwrap();
         assert_eq!(vectors, vec![vec![1.0, 0.0], vec![0.5, 0.25]]);
-    }
 
-    #[test]
-    fn reversed_batch_preserves_vector_ownership() {
-        let body = serde_json::json!({
+        // Reversed rows carrying negative three-component vectors keep the
+        // request order and the signed values intact.
+        let reversed = serde_json::json!({
             "data": [
                 { "index": 1, "embedding": [7.0, 8.0, 9.0] },
                 { "index": 0, "embedding": [-1.0, -2.0, -3.0] },
             ]
         });
-        let vectors = parse_embeddings_response(&body, 2).unwrap();
+        let vectors = parse_embeddings_response(&reversed, 2).unwrap();
         assert_eq!(vectors[0], vec![-1.0, -2.0, -3.0]);
         assert_eq!(vectors[1], vec![7.0, 8.0, 9.0]);
     }
@@ -295,10 +294,35 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn default_model_selected_when_empty() {
+    #[tokio::test]
+    async fn default_model_selected_when_empty() {
         let client = EmbeddingClient::new("http://127.0.0.1:1".into(), None, "");
         assert_eq!(client.model(), DEFAULT_EMBEDDING_MODEL);
+
+        // An empty model must reach the provider request body as the default.
+        let mut server = mockito::Server::new_async().await;
+        let mock = server
+            .mock("POST", "/v1/embeddings")
+            .match_body(mockito::Matcher::Json(serde_json::json!({
+                "model": DEFAULT_EMBEDDING_MODEL,
+                "input": ["default model query"],
+            })))
+            .expect(1)
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(r#"{"data":[{"index":0,"embedding":[0.5,0.25]}]}"#)
+            .create_async()
+            .await;
+        let client = EmbeddingClient::new(format!("{}/v1", server.url()), None, "");
+        let vectors = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            client.embed(&["default model query".to_owned()]),
+        )
+        .await
+        .expect("local embedding request must finish")
+        .unwrap();
+        assert_eq!(vectors, vec![vec![0.5, 0.25]]);
+        mock.assert_async().await;
     }
 
     #[tokio::test]

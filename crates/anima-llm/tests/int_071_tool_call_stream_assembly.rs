@@ -68,11 +68,15 @@ fn accumulate_tool_calls(items: &[SseItem]) -> Vec<ToolCall> {
     let mut calls: Vec<ToolCall> = Vec::new();
 
     for item in items {
-        let SseItem::Frame(frame) = item else { continue };
+        let SseItem::Frame(frame) = item else {
+            continue;
+        };
         let Ok(payload): Result<Value, _> = serde_json::from_str(&frame.data) else {
             continue;
         };
-        let Some(delta) = payload.get("delta") else { continue };
+        let Some(delta) = payload.get("delta") else {
+            continue;
+        };
         let Some(tc) = delta.get("tool_calls").and_then(|t| t.as_array()) else {
             continue;
         };
@@ -432,7 +436,7 @@ fn multi_tool_call_arguments_interleaved_across_splits() {
 #[test]
 fn text_and_tool_calls_mixed_across_splits() {
     use anima_llm::{
-        ChatMessage, ChatRequest, ProviderConfig, ProviderRegistry, Role, ToolSpec, build_client,
+        build_client, ChatMessage, ChatRequest, ProviderConfig, ProviderRegistry, Role, ToolSpec,
     };
     use futures_util::StreamExt as _;
     use mockito::{Matcher, Server};
@@ -652,7 +656,11 @@ fn multi_line_data_joined_with_newline_across_splits() {
     for split in 0..=stream.len() {
         let mut p = SseParser::new();
         let data = frame_data(&mut p, stream, split.max(1));
-        assert_eq!(data, vec!["first\nsecond\n spaced"], "split at byte {split}");
+        assert_eq!(
+            data,
+            vec!["first\nsecond\n spaced"],
+            "split at byte {split}"
+        );
     }
 }
 
@@ -725,10 +733,7 @@ async fn stream_accumulator_assembles_text_and_multi_tool_calls() {
         extra_json: serde_json::Map::new(),
     };
     let client = build_client(def, config).unwrap();
-    let request = ChatRequest::new(
-        "test-model",
-        vec![ChatMessage::text(Role::User, "Say hi")],
-    );
+    let request = ChatRequest::new("test-model", vec![ChatMessage::text(Role::User, "Say hi")]);
     let mut response = client.stream(request).await.unwrap();
 
     let mut text = String::new();

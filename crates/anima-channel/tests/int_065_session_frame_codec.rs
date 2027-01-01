@@ -23,7 +23,11 @@ fn decode_all(bytes: &[u8], max: u64) -> Result<Vec<Frame>, DecodeError> {
 #[test]
 fn frame_codec_round_trip_masked_client_to_server() {
     // Client -> server: mask bit set; decoder unmasks the payload.
-    let masked = encode_frame(OP_TEXT, b"hello masked world", Some([0xde, 0xad, 0xbe, 0xef]));
+    let masked = encode_frame(
+        OP_TEXT,
+        b"hello masked world",
+        Some([0xde, 0xad, 0xbe, 0xef]),
+    );
     assert_eq!(masked[0], 0x80 | OP_TEXT);
     assert_eq!(masked[1] & 0x80, 0x80);
     let frames = decode_all(&masked, MAX_WS_PAYLOAD_BYTES).expect("decode masked");
@@ -91,10 +95,7 @@ fn frame_codec_close_payload_code_and_reason() {
 fn frame_codec_oversized_frame_rejected() {
     let wire = encode_frame(OP_TEXT, &[1u8; 100], None);
     let err = decode_all(&wire, 50).expect_err("oversized should error");
-    assert_eq!(
-        err,
-        DecodeError::FrameTooLarge { len: 100, max: 50 }
-    );
+    assert_eq!(err, DecodeError::FrameTooLarge { len: 100, max: 50 });
 }
 
 #[test]
@@ -132,7 +133,10 @@ fn frame_codec_partial_feed_delivers_only_when_complete() {
         d.push(&[b]);
         let result = d.next_frame().expect("no decode error");
         if index + 1 < wire.len() {
-            assert!(result.is_none(), "frame must not be complete before byte {index}");
+            assert!(
+                result.is_none(),
+                "frame must not be complete before byte {index}"
+            );
         } else {
             let f = result.expect("frame complete on final byte");
             assert!(f.fin && f.opcode == OP_TEXT && f.payload == b"partial");

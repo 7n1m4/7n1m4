@@ -135,14 +135,20 @@ mod tdd_w051_tests {
         // Same unknown message: both buses agree it is not theirs, so a
         // session signal cannot leak through the system chain (or vice versa).
         let msg = signal("/com/example", "com.example.Nope", "Bogus");
-        assert_eq!(parse_signal(Bus::Session, &msg), parse_signal(Bus::System, &msg));
+        assert_eq!(
+            parse_signal(Bus::Session, &msg),
+            parse_signal(Bus::System, &msg)
+        );
         assert_eq!(parse_signal(Bus::Session, &msg), None);
     }
 
     #[test]
     fn match_rules_route_each_source_to_its_documented_bus() {
         let bus_for = |needle: Source| -> Option<Bus> {
-            MATCH_RULES.iter().find(|(s, _, _)| *s == needle).map(|(_, b, _)| *b)
+            MATCH_RULES
+                .iter()
+                .find(|(s, _, _)| *s == needle)
+                .map(|(_, b, _)| *b)
         };
         assert_eq!(bus_for(Source::Media), Some(Bus::Session));
         assert_eq!(bus_for(Source::Lock), Some(Bus::Session));
@@ -158,7 +164,10 @@ mod tdd_w051_tests {
         for (i, (_, _, rule)) in MATCH_RULES.iter().enumerate() {
             assert!(!rule.trim().is_empty(), "rule {i} empty");
             assert!(
-                MATCH_RULES.iter().enumerate().all(|(j, other)| j == i || other.2 != *rule),
+                MATCH_RULES
+                    .iter()
+                    .enumerate()
+                    .all(|(j, other)| j == i || other.2 != *rule),
                 "rule {i} duplicated"
             );
         }

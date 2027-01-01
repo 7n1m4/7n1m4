@@ -138,19 +138,54 @@ fn build_client_openai_compatible_requires_base_url() {
 
 #[test]
 fn build_client_valid_construction_no_network() {
-    // Valid config constructs a real client locally; no HTTP is issued at
-    // build time, so no live endpoint is needed.
+    // No HTTP is issued at build time: both a hosted row and a keyless local
+    // row construct locally against an unresolvable endpoint.
     let client = build_client(
         def("openai"),
         cfg(Some("sk-test"), Some("https://example.invalid/v1")),
     )
     .expect("openai with api_key + base_url must build");
     assert_eq!(client.id(), "openai");
+    assert_eq!(
+        def("openai").base_url.as_deref(),
+        Some("https://api.openai.com/v1"),
+        "explicit routing keeps the hosted row's own default"
+    );
 
     // Same for a registry row whose default base_url is used (ollama is
     // keyless; local server kind with default base_url).
     let client = build_client(def("ollama"), cfg(None, None)).expect("ollama must build");
     assert_eq!(client.id(), "ollama");
+    assert_eq!(
+        def("ollama").base_url.as_deref(),
+        Some("http://localhost:11434/v1"),
+        "keyless local row falls back to its registry endpoint"
+    );
+}
+
+#[tokio::test]
+async fn build_client_ollama_request_is_keyless_against_loopback() {
+    let mut server = mockito::Server::new_async().await;
+    let mock = server
+        .mock("GET", "/v1/models")
+        .match_header("authorization", mockito::Matcher::Missing)
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_body(r#"{"object":"list","data":[{"id":"llama3"}]}"#)
+        .create_async()
+        .await;
+
+    let client = build_client(
+        def("ollama"),
+        cfg(None, Some(&format!("{}/v1", server.url()))),
+    )
+    .expect("ollama must build without a key");
+    assert_eq!(client.id(), "ollama");
+
+    let models = client.models().await.expect("ollama models must parse");
+    assert_eq!(models.len(), 1);
+    assert_eq!(models[0].id, "llama3");
+    mock.assert_async().await;
 }
 
 #[test]

@@ -12,10 +12,7 @@ use anima_render::contract::ffi::airi_render_handle;
 use anima_render::contract::frame::RenderFrame;
 
 fn handle(id: u64) -> airi_render_handle {
-    airi_render_handle {
-        id,
-        texture_id: 42,
-    }
+    airi_render_handle { id, texture_id: 42 }
 }
 
 /// A minimal stub that deliberately overrides none of the trait's default
@@ -42,10 +39,7 @@ impl RendererBackend for StubBackend {
         self.kind_value
     }
 
-    fn load(
-        &mut self,
-        asset_path: &str,
-    ) -> anyhow::Result<(airi_render_handle, RenderFrame)> {
+    fn load(&mut self, asset_path: &str) -> anyhow::Result<(airi_render_handle, RenderFrame)> {
         self.loaded_paths.push(asset_path.to_owned());
         let id = self.next_id;
         self.next_id += 1;
@@ -67,11 +61,7 @@ impl RendererBackend for StubBackend {
         Ok(RenderFrame::default())
     }
 
-    fn set_lip_sync(
-        &mut self,
-        _handle: airi_render_handle,
-        _weight: f32,
-    ) -> anyhow::Result<()> {
+    fn set_lip_sync(&mut self, _handle: airi_render_handle, _weight: f32) -> anyhow::Result<()> {
         Ok(())
     }
 
@@ -111,7 +101,11 @@ fn backend_kind_wire_round_trip_for_every_variant() {
     ];
     for (kind, wire) in cases {
         assert_eq!(kind.to_wire(), wire, "to_wire mismatch for {kind:?}");
-        assert_eq!(BackendKind::from_wire(wire), Some(kind), "from_wire mismatch for wire {wire}");
+        assert_eq!(
+            BackendKind::from_wire(wire),
+            Some(kind),
+            "from_wire mismatch for wire {wire}"
+        );
         assert_eq!(BackendKind::from_wire(kind.to_wire()), Some(kind));
     }
 

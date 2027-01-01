@@ -356,6 +356,7 @@ dependencies = [
  "futures-util",
  "ort",
  "reqwest",
+ "rune-audio",
  "serde",
  "serde_json",
  "sha2",

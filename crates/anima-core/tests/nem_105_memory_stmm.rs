@@ -9,14 +9,19 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use anima_core::memory::short_term::{MAX_SOURCE_CHARS_PER_DAY, estimate_tokens_by_words};
+use anima_core::memory::short_term::{estimate_tokens_by_words, MAX_SOURCE_CHARS_PER_DAY};
 use anima_core::memory::{
     bucket_sessions_by_day, format_local_day_key, local_day_key, session_matches_scope,
-    session_scope, DayKey, RebuildResult, ShortTermMemoryConfig, ShortTermMemoryService,
-    SessionBucket,
+    session_scope, DayKey, RebuildResult, SessionBucket, ShortTermMemoryConfig,
+    ShortTermMemoryService,
 };
-use anima_llm::{ChatChunk, ChatProvider, ChatRequest, ChatStream, LlmError, ModelInfo, ProviderConfig};
-use anima_store::{Database, MessageRepo, SessionRepo, StoredMessage, StoredSession, StoredSummary, SummaryRepo, SummaryScope};
+use anima_llm::{
+    ChatChunk, ChatProvider, ChatRequest, ChatStream, LlmError, ModelInfo, ProviderConfig,
+};
+use anima_store::{
+    Database, MessageRepo, SessionRepo, StoredMessage, StoredSession, StoredSummary, SummaryRepo,
+    SummaryScope,
+};
 use anyhow::Result;
 use async_trait::async_trait;
 use tempfile::tempdir;
@@ -96,9 +101,10 @@ fn summary_upsert_list_delete_round_trip() {
         universe_id: Some("u1".to_string()),
     };
 
-    // Upsert then list.
+    // Upsert then reopen through a fresh repo in the same scope.
     repo.upsert(&row).unwrap();
-    let listed = repo.list_by_day("2026-11-10").unwrap();
+    let reopened = SummaryRepo::new(db.clone());
+    let listed = reopened.list_by_day("2026-11-10").unwrap();
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0], row);
 
@@ -108,15 +114,15 @@ fn summary_upsert_list_delete_round_trip() {
         ..row.clone()
     };
     repo.upsert(&updated).unwrap();
-    let listed = repo.list_by_day("2026-11-10").unwrap();
+    let listed = reopened.list_by_day("2026-11-10").unwrap();
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].content, "revised summary");
 
     // Delete removes the row; deleting again is a no-op false.
     assert!(repo.delete("s1").unwrap());
-    assert!(repo.list_by_day("2026-11-10").unwrap().is_empty());
+    assert!(reopened.list_by_day("2026-11-10").unwrap().is_empty());
     assert!(!repo.delete("s1").unwrap());
-    assert_eq!(repo.count().unwrap(), 0);
+    assert_eq!(reopened.count().unwrap(), 0);
 }
 
 #[tokio::test]
@@ -131,9 +137,16 @@ async fn token_budget_trims_persisted_summary() {
             max_days: 365,
         },
     );
-    svc.register_client("mock", Arc::new(MockProvider::new("one two three four five six seven")));
+    svc.register_client(
+        "mock",
+        Arc::new(MockProvider::new("one two three four five six seven")),
+    );
 
-    let session = seed_session(&db, "s1", &[("user", "some content here", 1_700_000_000_000)]);
+    let session = seed_session(
+        &db,
+        "s1",
+        &[("user", "some content here", 1_700_000_000_000)],
+    );
 
     let summary = svc
         .summarize_day_scoped(
@@ -271,16 +284,11 @@ fn day_key_and_bucketing() {
             ("assistant", "second", 1_700_000_000_000),
         ],
     );
-    let s2 = seed_session(
-        &db,
-        "s2",
-        &[("user", "third-day", 1_700_172_800_000)],
-    );
+    let s2 = seed_session(&db, "s2", &[("user", "third-day", 1_700_172_800_000)]);
 
-    let buckets: Vec<(DayKey, Vec<SessionBucket>)> = bucket_sessions_by_day(
-        &[s2, s1],
-        &|id| MessageRepo::new(db.clone()).list(id).unwrap_or_default(),
-    );
+    let buckets: Vec<(DayKey, Vec<SessionBucket>)> = bucket_sessions_by_day(&[s2, s1], &|id| {
+        MessageRepo::new(db.clone()).list(id).unwrap_or_default()
+    });
     assert_eq!(buckets.len(), 2);
     assert_eq!(buckets[0].0, "2023-11-14");
     assert_eq!(buckets[0].1.len(), 1);
@@ -351,14 +359,9 @@ async fn prune_and_rebuild_today_counters() {
     let (_dir, db) = test_db("prune");
     let repo = SummaryRepo::new(db.clone());
 
-    for (i, day) in [
-        "2026-11-10",
-        "2026-11-11",
-        "2026-11-12",
-        "2026-11-13",
-    ]
-    .iter()
-    .enumerate()
+    for (i, day) in ["2026-11-10", "2026-11-11", "2026-11-12", "2026-11-13"]
+        .iter()
+        .enumerate()
     {
         repo.insert(&StoredSummary {
             id: format!("s{i}"),

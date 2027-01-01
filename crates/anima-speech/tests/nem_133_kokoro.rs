@@ -11,7 +11,7 @@
 
 #![cfg(feature = "kokoro")]
 
-use anima_speech::{KokoroConfig, KokoroSynthesizer, SynthesizeOptions};
+use anima_speech::{KokoroConfig, KokoroSynthesizer, SpeechSynthesizer, SynthesizeOptions};
 
 fn kokoro_config(dir: &std::path::Path, voice: &str) -> KokoroConfig {
     KokoroConfig {
@@ -28,13 +28,18 @@ fn kokoro_config(dir: &std::path::Path, voice: &str) -> KokoroConfig {
 fn kokoro_missing_model_loud_failure_no_fake_pcm() {
     let dir = tempfile::tempdir().expect("tempdir");
     // No model file, auto-download disabled: construction must fail loudly.
-    let err = KokoroSynthesizer::with_config(kokoro_config(dir.path(), "af_heart"))
-        .unwrap_err()
-        .to_string();
+    let err = KokoroSynthesizer::with_config(kokoro_config(dir.path(), "af_heart")).unwrap_err();
+    let display = err.to_string();
+    let debug = format!("{err:?}");
     assert!(
-        err.contains("not found") || err.contains("auto-download disabled"),
-        "expected missing-model error, got {err:?}"
+        display.contains("not found") || display.contains("auto-download disabled"),
+        "expected missing-model error, got {display:?}"
     );
+    assert!(
+        debug.starts_with("Provider("),
+        "Debug must name the Provider variant, got: {debug}"
+    );
+    assert!(!display.is_empty());
 }
 
 #[tokio::test]
@@ -42,16 +47,22 @@ async fn kokoro_async_missing_model_loud_failure() {
     let dir = tempfile::tempdir().expect("tempdir");
     let err = KokoroSynthesizer::with_config_async(kokoro_config(dir.path(), "af_heart"))
         .await
-        .unwrap_err()
-        .to_string();
+        .unwrap_err();
+    let display = err.to_string();
+    let debug = format!("{err:?}");
     assert!(
-        err.contains("not found") || err.contains("auto-download disabled"),
-        "expected missing-model error, got {err:?}"
+        display.contains("not found") || display.contains("auto-download disabled"),
+        "expected missing-model error, got {display:?}"
     );
+    assert!(
+        debug.starts_with("Provider("),
+        "Debug must name the Provider variant, got: {debug}"
+    );
+    assert!(!display.is_empty());
 }
 
-#[test]
-fn kokoro_dummy_model_degraded_mode() {
+#[tokio::test]
+async fn kokoro_dummy_model_degraded_mode() {
     let dir = tempfile::tempdir().expect("tempdir");
     let model_path = kokoro_config(dir.path(), "af_heart").model_path;
     std::fs::write(&model_path, b"dummy").expect("write dummy model");
@@ -61,9 +72,27 @@ fn kokoro_dummy_model_degraded_mode() {
         synth.is_degraded(),
         "expected degraded mode without espeak-ng"
     );
+    assert!(
+        synth.degraded_reason().is_some(),
+        "degraded mode must surface a reason to callers"
+    );
     let debug = format!("{synth:?}");
     assert!(debug.contains("kokoro-v1.0.onnx"), "{debug}");
     assert!(debug.contains("af_heart"), "{debug}");
+    // Diagnostics keep the model identity but never the cache directory.
+    let dir_text = dir.path().display().to_string();
+    assert!(!debug.contains(&dir_text), "path leaked: {debug}");
+    // Degraded mode must not hand back fake PCM: a dummy model plus a missing
+    // voice embedding fails loudly instead of yielding audio.
+    let err = synth
+        .synthesize("hello", "af_heart", &Default::default())
+        .await
+        .err()
+        .expect("dummy model must not produce audio");
+    assert!(
+        err.to_string().contains("af_heart.bin"),
+        "expected missing voice embedding, got {err}"
+    );
 }
 
 #[tokio::test]
@@ -79,8 +108,8 @@ async fn kokoro_ensure_model_ok_when_model_exists() {
         .expect("ensure_model ok when model file exists");
 }
 
-#[test]
-fn kokoro_config_voice_and_speed_bounds() {
+#[tokio::test]
+async fn kokoro_config_voice_and_speed_bounds() {
     // KokoroConfig stores any voice string; validation is deferred to synthesize.
     for voice in ["af_heart", "af_bella", "", "AM_MICHAEL", "a_b_c", "x"] {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -101,6 +130,42 @@ fn kokoro_config_voice_and_speed_bounds() {
 
     let defaults = SynthesizeOptions::default();
     assert_eq!(defaults.speed, None);
+
+    // Voice validation is deferred to synthesize: invalid ids are rejected
+    // before any model work, valid ids proceed to the voice lookup.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let model_path = kokoro_config(dir.path(), "af_heart").model_path;
+    std::fs::write(&model_path, b"dummy").expect("write dummy model");
+    let synth = KokoroSynthesizer::with_config(kokoro_config(dir.path(), "af_heart"))
+        .expect("builds with dummy model present");
+    for bad in ["AM_MICHAEL", "a b", "../bad"] {
+        let err = synth
+            .synthesize("hello", bad, &Default::default())
+            .await
+            .err()
+            .expect("invalid voice must be rejected");
+        assert!(
+            err.to_string().contains("invalid voice id"),
+            "expected invalid voice error for {bad:?}, got {err}"
+        );
+    }
+    // Boundary speeds are clamped rather than rejected: synthesis proceeds to
+    // the same voice-embedding lookup for every out-of-range speed.
+    for speed in [0.0, 10.0, -3.0] {
+        let opts = SynthesizeOptions {
+            speed: Some(speed),
+            ..Default::default()
+        };
+        let err = synth
+            .synthesize("hello", "af_heart", &opts)
+            .await
+            .err()
+            .expect("missing voice embedding must fail");
+        assert!(
+            err.to_string().contains("af_heart.bin"),
+            "expected voice lookup after clamping speed {speed}, got {err}"
+        );
+    }
 }
 
 #[test]
@@ -110,4 +175,19 @@ fn kokoro_debug_representation() {
     let debug = format!("{cfg:?}");
     assert!(debug.contains("af_heart"), "{debug}");
     assert!(debug.contains("kokoro-v1.0.onnx"), "{debug}");
+
+    // The synthesizer's diagnostics keep the model identity and voice but
+    // never expose the cache directory.
+    let model_path = cfg.model_path.clone();
+    std::fs::write(&model_path, b"dummy").expect("write dummy model");
+    let synth = KokoroSynthesizer::with_config(kokoro_config(dir.path(), "af_heart"))
+        .expect("builds with dummy model present");
+    let synth_debug = format!("{synth:?}");
+    assert!(synth_debug.contains("KokoroSynthesizer"), "{synth_debug}");
+    assert!(synth_debug.contains("kokoro-v1.0.onnx"), "{synth_debug}");
+    assert!(synth_debug.contains("af_heart"), "{synth_debug}");
+    assert!(
+        !synth_debug.contains(&dir.path().display().to_string()),
+        "diagnostics leaked the cache directory: {synth_debug}"
+    );
 }

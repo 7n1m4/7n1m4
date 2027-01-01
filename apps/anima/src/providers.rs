@@ -1224,7 +1224,12 @@ fn edit_design(s: &mut State, index: usize) {
     let Some(editor) = s.providers.editor.as_mut() else {
         return;
     };
-    let Some(record) = editor.designs.as_ref().and_then(|list| list.get(index)).cloned() else {
+    let Some(record) = editor
+        .designs
+        .as_ref()
+        .and_then(|list| list.get(index))
+        .cloned()
+    else {
         return;
     };
     let Some(id) = record.get("id").and_then(serde_json::Value::as_str) else {
@@ -1350,9 +1355,7 @@ fn confirm_design_delete(s: &mut State) {
                     editor.design_error = Some("That voice design is no longer saved.");
                     load_details(s);
                 }
-                Err(_) => {
-                    editor.design_error = Some("Could not delete this voice design.")
-                }
+                Err(_) => editor.design_error = Some("Could not delete this voice design."),
             }
         },
     );
@@ -2476,7 +2479,10 @@ fn editor_view(s: &State, editor: &Editor) -> El {
                         ));
                 } else if editor.design_editing.as_deref() == Some(id) {
                     row = row
-                        .child(theme::hint(t, "Editing this design. Change its name or prompt and save."))
+                        .child(theme::hint(
+                            t,
+                            "Editing this design. Change its name or prompt and save.",
+                        ))
                         .child(theme::button(
                             t,
                             "provider-design-editing-cancel",
@@ -2506,7 +2512,11 @@ fn editor_view(s: &State, editor: &Editor) -> El {
                 body = body.child(row);
             }
             if let Some(message) = editor.design_error {
-                body = body.child(theme::hint(t, message).key("provider-design-error").role("alert"));
+                body = body.child(
+                    theme::hint(t, message)
+                        .key("provider-design-error")
+                        .role("alert"),
+                );
             }
             match &editor.design_editing {
                 Some(_) => {

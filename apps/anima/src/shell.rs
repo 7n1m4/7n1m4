@@ -11,10 +11,10 @@ use anima_core::{
     settings::{
         AudioDeviceSettings, CaptionsSettings, CardsSettings, ChatProviderSettings, ChatSettings,
         ConsciousnessSettings, ControlStripSettings, DatingSimSettings, FactorioSettings,
-        GeneralSettings,
-        HearingSettings, Live2dSettings, LocalLlmSettings, MmdSettings, OnboardingSettings,
-        PositioningSettings, SettingsSection, SpeechSettings, SpineSettings, StageModelSettings,
-        StageWindowSettings, ThemeSettings, UserProfileSettings, VisionSettings,
+        GeneralSettings, HearingSettings, Live2dSettings, LocalLlmSettings, MmdSettings,
+        OnboardingSettings, PositioningSettings, SettingsSection, SpeechSettings, SpineSettings,
+        StageModelSettings, StageWindowSettings, ThemeSettings, UserProfileSettings,
+        VisionSettings,
     },
 };
 use anima_runtime::{
@@ -1340,8 +1340,7 @@ impl State {
                         || self.settings.editing(settings::StagePage::Discover)))
                 || ((vision_editor || providers)
                     && self.settings.editing(settings::StagePage::Vision))
-                || (factorio_editor
-                    && self.settings.editing(settings::StagePage::Factorio)))
+                || (factorio_editor && self.settings.editing(settings::StagePage::Factorio)))
         {
             settings::apply_snapshot(self);
         }

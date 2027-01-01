@@ -60,7 +60,10 @@ async fn core_status_and_runtime_ping_shapes() {
 
     // No secret-bearing fields in the reply.
     let raw = status.to_string();
-    assert!(!raw.contains(daemon.auth_token()), "core.status must not leak auth token");
+    assert!(
+        !raw.contains(daemon.auth_token()),
+        "core.status must not leak auth token"
+    );
     assert!(status.get("authToken").is_none());
     assert!(status.get("token").is_none());
 
@@ -82,15 +85,23 @@ async fn event_subscribe_unsubscribe_topics_and_errors() {
     let mut client = daemon.connect().await;
 
     // Subscribe to both target topics.
-    let sub = client.subscribe(&["presence.changed", "settings.changed"]).await;
+    let sub = client
+        .subscribe(&["presence.changed", "settings.changed"])
+        .await;
     let topics: Vec<&str> = sub["topics"]
         .as_array()
         .expect("topics array")
         .iter()
         .filter_map(Value::as_str)
         .collect();
-    assert!(topics.contains(&"presence.changed"), "presence.changed must be in subscribed set");
-    assert!(topics.contains(&"settings.changed"), "settings.changed must be in subscribed set");
+    assert!(
+        topics.contains(&"presence.changed"),
+        "presence.changed must be in subscribed set"
+    );
+    assert!(
+        topics.contains(&"settings.changed"),
+        "settings.changed must be in subscribed set"
+    );
 
     // Unsubscribe from presence.changed only.
     let unsub = client.unsubscribe(&["presence.changed"]).await;
@@ -119,7 +130,11 @@ async fn event_subscribe_unsubscribe_topics_and_errors() {
 
     // Error: topics field is not an array.
     client
-        .rpc_expect_err("event.unsubscribe", json!({ "topics": 123 }), "rpc_bad_topics")
+        .rpc_expect_err(
+            "event.unsubscribe",
+            json!({ "topics": 123 }),
+            "rpc_bad_topics",
+        )
         .await;
 
     client.close().await;
@@ -190,7 +205,10 @@ async fn onboarding_commit_starter_creates_card_and_flags() {
 
     let doc = starter_card_doc("Aria");
     let reply = client
-        .rpc_expect_ok("onboarding.commit_starter", json!({ "name": "Aria", "document": doc }))
+        .rpc_expect_ok(
+            "onboarding.commit_starter",
+            json!({ "name": "Aria", "document": doc }),
+        )
         .await;
 
     let card_id = reply["id"].as_str().expect("card id in reply");
@@ -198,8 +216,12 @@ async fn onboarding_commit_starter_creates_card_and_flags() {
     assert_eq!(reply["name"], "Aria");
 
     // Card is retrievable via cards.get; reply is {card: {...}}.
-    let fetched = client.rpc_expect_ok("cards.get", json!({ "id": card_id })).await;
-    let card_doc = fetched["card"].as_object().expect("card object in cards.get reply");
+    let fetched = client
+        .rpc_expect_ok("cards.get", json!({ "id": card_id }))
+        .await;
+    let card_doc = fetched["card"]
+        .as_object()
+        .expect("card object in cards.get reply");
     assert_eq!(card_doc["data"]["name"], "Aria");
 
     // Onboarding settings now reflect completed=true, skipped=false.
@@ -207,7 +229,9 @@ async fn onboarding_commit_starter_creates_card_and_flags() {
         .rpc_expect_ok("settings.get", json!({ "section": "onboarding" }))
         .await;
     let stored: Value = serde_json::from_str(
-        onboard_settings["settings"].as_str().expect("settings string"),
+        onboard_settings["settings"]
+            .as_str()
+            .expect("settings string"),
     )
     .expect("onboarding settings valid json");
     assert_eq!(stored["onboarding/v3-completed"], true);
@@ -255,7 +279,10 @@ async fn control_strip_dispatch_toggle_and_unknown_action() {
 
     // Explicit set: stage visible=true.
     let r1 = client
-        .rpc_expect_ok("control_strip.dispatch", json!({ "action": "stage", "visible": true }))
+        .rpc_expect_ok(
+            "control_strip.dispatch",
+            json!({ "action": "stage", "visible": true }),
+        )
         .await;
     assert_eq!(r1["action"], "stage");
     assert_eq!(r1["visible"], true);
@@ -282,7 +309,10 @@ async fn control_strip_dispatch_toggle_and_unknown_action() {
 
     // Caption explicit set.
     let r3 = client
-        .rpc_expect_ok("control_strip.dispatch", json!({ "action": "caption", "visible": true }))
+        .rpc_expect_ok(
+            "control_strip.dispatch",
+            json!({ "action": "caption", "visible": true }),
+        )
         .await;
     assert_eq!(r3["action"], "caption");
     assert_eq!(r3["visible"], true);
@@ -313,7 +343,10 @@ async fn gated_verbs_blocked_when_allow_actions_false() {
     let mut client = daemon.connect().await;
 
     for (action, payload) in [
-        ("control_strip.dispatch", json!({ "action": "stage", "visible": true })),
+        (
+            "control_strip.dispatch",
+            json!({ "action": "stage", "visible": true }),
+        ),
         (
             "onboarding.commit_starter",
             json!({ "name": "X", "document": starter_card_doc("X") }),

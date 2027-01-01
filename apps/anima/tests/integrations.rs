@@ -47,7 +47,7 @@ fn until(rt: &mut Runtime<State>, predicate: impl Fn(&Runtime<State>) -> bool) {
 ///
 /// A stop publishes UI state before the child process finishes exiting, so an
 /// immediate `try_lock` can still see its OS lock.
-fn released(path: &std::path::Path) {
+fn released(path: &std::path::Path) -> Result<(), std::fs::TryLockError> {
     let deadline = Instant::now() + Duration::from_secs(3);
     loop {
         let lock = std::fs::OpenOptions::new()
@@ -56,7 +56,7 @@ fn released(path: &std::path::Path) {
             .open(path)
             .unwrap();
         match lock.try_lock() {
-            Ok(()) => return,
+            Ok(()) => return Ok(()),
             Err(std::fs::TryLockError::WouldBlock) if Instant::now() < deadline => {
                 std::thread::yield_now();
             }
@@ -3597,13 +3597,8 @@ fn acp_start_failure_is_safe_and_retry_requires_fresh_confirmation() {
     fn reaped(rt: &mut Runtime<State>, root: &Path, pid: u64) {
         let process = std::path::PathBuf::from(format!("/proc/{pid}"));
         until(rt, |_| !process.exists());
-        let alive = std::fs::OpenOptions::new()
-            .write(true)
-            .open(root.join(format!("agent-{pid}.alive")))
-            .unwrap();
-        alive
-            .try_lock()
-            .expect("Start test retained an owned agent child");
+        let alive_path = root.join(format!("agent-{pid}.alive"));
+        released(&alive_path).expect("Start test retained an owned agent child");
         assert!(!process.exists(), "Start test child was not reaped");
     }
 
@@ -6783,13 +6778,8 @@ fn agent_start_and_manual_selection_never_relabel_another_sessions_reply() {
         }
         let startup: Json = serde_json::from_str(text.lines().next().unwrap()).unwrap();
         assert_eq!(startup["event"], "startup");
-        let alive = std::fs::OpenOptions::new()
-            .write(true)
-            .open(wire.with_extension("alive"))
-            .unwrap();
-        alive
-            .try_lock()
-            .expect("cancellation test retained an owned agent child");
+        let alive_path = wire.with_extension("alive");
+        released(&alive_path).expect("cancellation test retained an owned agent child");
         #[cfg(target_os = "linux")]
         {
             let pid = startup["pid"].as_u64().unwrap();
@@ -9434,9 +9424,8 @@ fn acp_two_pending_permissions_keep_independent_cards_and_route_each_decision() 
             Err(e) => panic!("profile release: {e:?}"),
         }
     });
-    alive
-        .try_lock()
-        .expect("Quit retained two-permission child");
+    let alive_path = log.with_extension("alive");
+    released(&alive_path).expect("Quit retained two-permission child");
     assert!(!std::path::Path::new(&format!("/proc/{pid}")).exists());
     let reopened = reopen_profile(&paths, ownership);
     drop(rt);

@@ -40,7 +40,11 @@ fn assert_uuid_v4_shape(id: &str) {
     }
     // Version nibble (first char of 3rd group) must be '4'; variant nibble
     // (first char of 4th group) must be 8/9/a/b.
-    assert_eq!(groups[2].chars().next(), Some('4'), "version nibble in {id:?}");
+    assert_eq!(
+        groups[2].chars().next(),
+        Some('4'),
+        "version nibble in {id:?}"
+    );
     assert!(
         matches!(
             groups[3].chars().next(),

@@ -5,7 +5,9 @@
 //! `AUDIT_DIR_NAME`, and `default_audit_path`. No secret redaction surface exists
 //! in this module (it is a path-only contract), so redaction is not applicable.
 
-use anima_channel::audit::{AUDIT_APP_DIR_NAME, AUDIT_DIR_NAME, AUDIT_FILE_NAME, default_audit_path};
+use anima_channel::audit::{
+    default_audit_path, AUDIT_APP_DIR_NAME, AUDIT_DIR_NAME, AUDIT_FILE_NAME,
+};
 
 #[test]
 fn audit_constants_have_expected_values() {
@@ -16,10 +18,7 @@ fn audit_constants_have_expected_values() {
 
 #[test]
 fn default_audit_path_matches_data_dir_presence() {
-    assert_eq!(
-        default_audit_path().is_some(),
-        dirs::data_dir().is_some()
-    );
+    assert_eq!(default_audit_path().is_some(), dirs::data_dir().is_some());
 }
 
 #[test]

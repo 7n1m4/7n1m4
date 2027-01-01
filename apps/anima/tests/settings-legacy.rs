@@ -166,12 +166,7 @@ fn every_hub_row_has_one_readable_label_and_opens_its_own_controls() {
             Screen::Settings,
             "render-spine-scale",
         ),
-        (
-            "factorio",
-            "Factorio",
-            Screen::Settings,
-            "factorio-save",
-        ),
+        ("factorio", "Factorio", Screen::Settings, "factorio-save"),
         ("area-card", "Character Cards", Screen::Cards, "card-new"),
         ("area-stage", "Companion Stage", Screen::Stage, "stage-chat"),
         (

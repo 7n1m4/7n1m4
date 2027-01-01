@@ -643,10 +643,7 @@ mod tdd_w093_tests {
         // 127-length form with MSB set.
         let mut bad = vec![0x81, 127];
         bad.extend_from_slice(&[0x80, 0, 0, 0, 0, 0, 0, 0]);
-        assert_eq!(
-            decode_all(&bad, 1024),
-            Err(DecodeError::InvalidLength)
-        );
+        assert_eq!(decode_all(&bad, 1024), Err(DecodeError::InvalidLength));
     }
 
     #[test]

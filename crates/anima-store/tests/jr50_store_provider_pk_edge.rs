@@ -33,6 +33,78 @@ fn opening_fresh_in_memory_store_applies_all_migrations() {
         })
         .expect("read user_version");
     assert_eq!(version, 15, "expected all v1..v15 migrations to apply");
+
+    // The v15 composite primary key is what makes two instances of one
+    // provider id storable, so the migrated table must accept both.
+    let repo = ProviderRepo::new(db);
+    repo.upsert(&provider("prov-a", "", "default", 1000))
+        .unwrap();
+    repo.upsert(&provider("prov-a", "second", "second", 1001))
+        .unwrap();
+    let listed = repo.list().unwrap();
+    assert_eq!(listed.len(), 2);
+    assert!(listed
+        .iter()
+        .any(|p| p.instance_id.is_empty() && p.label == "default"));
+    assert!(listed
+        .iter()
+        .any(|p| p.instance_id == "second" && p.label == "second"));
+}
+
+#[test]
+fn v14_store_migrates_to_composite_provider_key() {
+    // A v14 store has a single-column `providers` primary key and no instance
+    // columns. Reopening migrates it in place: the legacy row survives and
+    // gains the composite `(id, instance_id)` key.
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("legacy-v14.sqlite");
+    {
+        let db = Database::open(&path).expect("open db");
+        db.with_connection(|conn| {
+            conn.execute_batch(
+                "alter table providers rename to providers_v15;
+                 create table providers (
+                     id text primary key,
+                     kind text not null,
+                     config text not null,
+                     enabled integer not null default 1,
+                     updated_at integer not null
+                 );
+                 insert into providers (id, kind, config, enabled, updated_at)
+                 values ('legacy', 'open-ai-compatible', '{\"api_key\":\"sk-legacy\"}', 1, 7);
+                 drop table providers_v15;",
+            )?;
+            conn.pragma_update(None, "user_version", 14_i32)?;
+            Ok(())
+        })
+        .expect("downgrade to v14");
+    }
+
+    let migrated = Database::open(&path).expect("reopen and migrate");
+    let version: i32 = migrated
+        .with_connection(|conn| {
+            conn.query_row("PRAGMA user_version", [], |row| row.get(0))
+                .map_err(Into::into)
+        })
+        .expect("read migrated user_version");
+    assert_eq!(version, 15, "v14 must migrate to v15");
+
+    let repo = ProviderRepo::new(migrated.clone());
+    let row = repo
+        .get_instance("legacy", "")
+        .unwrap()
+        .expect("legacy provider row survived the migration");
+    assert_eq!(row.updated_at, 7);
+    assert_eq!(row.instance_id, "");
+    assert_eq!(row.label, "");
+    assert!(!row.is_primary);
+    assert_eq!(row.config["api_key"], json!("sk-legacy"));
+
+    // The composite key now allows a sibling instance beside the migrated row.
+    repo.upsert_instance(&provider("legacy", "inst-2", "Second", 8))
+        .unwrap();
+    assert!(repo.get_instance("legacy", "inst-2").unwrap().is_some());
+    assert_eq!(repo.list().unwrap().len(), 2);
 }
 
 #[test]
@@ -86,8 +158,10 @@ fn updating_one_instance_leaves_sibling_untouched() {
     let db = mem_db();
     let repo = ProviderRepo::new(db.clone());
 
-    repo.upsert(&provider("prov-a", "inst-1", "alpha", 1000)).unwrap();
-    repo.upsert(&provider("prov-a", "inst-2", "beta", 1001)).unwrap();
+    repo.upsert(&provider("prov-a", "inst-1", "alpha", 1000))
+        .unwrap();
+    repo.upsert(&provider("prov-a", "inst-2", "beta", 1001))
+        .unwrap();
 
     let mut updated = repo.get_instance("prov-a", "inst-1").unwrap().unwrap();
     updated.label = "alpha-prime".to_string();
@@ -105,11 +179,16 @@ fn deleting_one_instance_deletes_only_that_instance() {
     let db = mem_db();
     let repo = ProviderRepo::new(db.clone());
 
-    repo.upsert(&provider("prov-a", "inst-1", "alpha", 1000)).unwrap();
-    repo.upsert(&provider("prov-a", "inst-2", "beta", 1001)).unwrap();
+    repo.upsert(&provider("prov-a", "inst-1", "alpha", 1000))
+        .unwrap();
+    repo.upsert(&provider("prov-a", "inst-2", "beta", 1001))
+        .unwrap();
 
     let deleted = repo.delete_instance("prov-a", "inst-1").unwrap();
-    assert!(deleted, "delete_instance should report true for an existing row");
+    assert!(
+        deleted,
+        "delete_instance should report true for an existing row"
+    );
 
     assert!(repo.get_instance("prov-a", "inst-1").unwrap().is_none());
 
@@ -151,8 +230,10 @@ fn listing_providers_returns_both_instances_deterministically() {
     let db = mem_db();
     let repo = ProviderRepo::new(db.clone());
 
-    repo.upsert(&provider("prov-a", "inst-1", "alpha", 1000)).unwrap();
-    repo.upsert(&provider("prov-a", "inst-2", "beta", 2000)).unwrap();
+    repo.upsert(&provider("prov-a", "inst-1", "alpha", 1000))
+        .unwrap();
+    repo.upsert(&provider("prov-a", "inst-2", "beta", 2000))
+        .unwrap();
 
     let all = repo.list().unwrap();
     assert_eq!(all.len(), 2);

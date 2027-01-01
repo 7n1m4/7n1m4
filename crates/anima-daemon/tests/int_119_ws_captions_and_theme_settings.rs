@@ -48,7 +48,10 @@ async fn set_section(client: &mut common::WsClient, section: &str, patch: Value)
             json!({ "section": section, "settings": patch }),
         )
         .await;
-    assert_eq!(reply["ok"], true, "settings.set({section}) must succeed: {reply}");
+    assert_eq!(
+        reply["ok"], true,
+        "settings.set({section}) must succeed: {reply}"
+    );
 }
 
 /// The four sections this lane owns must fail closed as unknown when absent
@@ -109,7 +112,9 @@ async fn int_119_captions_theme_control_strip_and_stage_model_sections_roundtrip
     let theme_default = get_section(&mut client, "theme").await;
     assert_eq!(theme_default["hueDynamic"], false);
     assert_eq!(theme_default["dark"], true);
-    let default_hue = theme_default["hue"].as_f64().expect("theme.hue is a number");
+    let default_hue = theme_default["hue"]
+        .as_f64()
+        .expect("theme.hue is a number");
     let default_chroma = theme_default["chromaMultiplier"]
         .as_f64()
         .expect("theme.chromaMultiplier is a number");

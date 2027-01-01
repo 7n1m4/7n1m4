@@ -77,9 +77,7 @@ fn load_bad_magic_errors() {
     let err = VrmDocument::load(&path).expect_err("bad magic must fail");
     let text = err_chain_text(&err);
     assert!(
-        text.contains("expected value")
-            || text.contains("json")
-            || text.contains("serde"),
+        text.contains("expected value") || text.contains("json") || text.contains("serde"),
         "expected json/serde wording, got: {text}"
     );
     let _ = std::fs::remove_file(&path);
@@ -88,12 +86,14 @@ fn load_bad_magic_errors() {
 #[test]
 fn load_bad_version_errors() {
     // Valid magic but version != 2.
-    let path = temp_vrm(&[
-        b"glTF".as_slice(),
-        &3u32.to_le_bytes(),
-        &12u32.to_le_bytes(),
-    ]
-    .concat());
+    let path = temp_vrm(
+        &[
+            b"glTF".as_slice(),
+            &3u32.to_le_bytes(),
+            &12u32.to_le_bytes(),
+        ]
+        .concat(),
+    );
     let err = VrmDocument::load(&path).expect_err("bad version must fail");
     let text = err_chain_text(&err);
     assert!(
@@ -107,12 +107,14 @@ fn load_bad_version_errors() {
 fn load_missing_json_chunk_errors() {
     // Header only: length == header size, no chunks follow; reading the JSON
     // chunk header runs past the end of the buffer.
-    let path = temp_vrm(&[
-        b"glTF".as_slice(),
-        &2u32.to_le_bytes(),
-        &12u32.to_le_bytes(),
-    ]
-    .concat());
+    let path = temp_vrm(
+        &[
+            b"glTF".as_slice(),
+            &2u32.to_le_bytes(),
+            &12u32.to_le_bytes(),
+        ]
+        .concat(),
+    );
     let err = VrmDocument::load(&path).expect_err("missing JSON chunk must fail");
     let text = err_chain_text(&err);
     assert!(

@@ -1006,12 +1006,25 @@ mod tdd_w154_tests {
             } else {
                 BlendModeKind::Normal
             };
-            assert_eq!(BlendModeKind::from_flags(flags), expected, "flags={flags:#04x}");
+            assert_eq!(
+                BlendModeKind::from_flags(flags),
+                expected,
+                "flags={flags:#04x}"
+            );
         }
         // Spot-check masking-irrelevant bits explicitly.
-        assert_eq!(BlendModeKind::from_flags(0b0000_1100), BlendModeKind::Normal);
-        assert_eq!(BlendModeKind::from_flags(0b1111_1110), BlendModeKind::Multiplicative);
-        assert_eq!(BlendModeKind::from_flags(0b1111_1111), BlendModeKind::Additive);
+        assert_eq!(
+            BlendModeKind::from_flags(0b0000_1100),
+            BlendModeKind::Normal
+        );
+        assert_eq!(
+            BlendModeKind::from_flags(0b1111_1110),
+            BlendModeKind::Multiplicative
+        );
+        assert_eq!(
+            BlendModeKind::from_flags(0b1111_1111),
+            BlendModeKind::Additive
+        );
     }
 
     #[test]
@@ -1047,10 +1060,16 @@ mod tdd_w154_tests {
     #[test]
     fn validate_drawable_rejects_even_but_mismatched_counts() {
         // 4 positions vs 3 uvs: both even, counts differ.
-        let fewer_uvs = drawable(vec![0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0], vec![0.0, 0.0, 1.0, 0.0, 1.0, 1.0]);
+        let fewer_uvs = drawable(
+            vec![0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0],
+            vec![0.0, 0.0, 1.0, 0.0, 1.0, 1.0],
+        );
         let err = validate_drawable(&fewer_uvs).expect_err("count mismatch rejected");
         assert!(err.to_string().contains("differ"), "msg: {err}");
-        assert!(!err.to_string().contains("even-length"), "distinct from odd-length msg: {err}");
+        assert!(
+            !err.to_string().contains("even-length"),
+            "distinct from odd-length msg: {err}"
+        );
 
         // Reverse direction: 2 positions vs 4 uvs.
         let more_uvs = drawable(vec![0.0, 0.0], vec![0.0, 0.0, 1.0, 1.0]);
@@ -1120,12 +1139,22 @@ mod tdd_w154_tests {
 
         // Multiplicative with black src at full alpha blacks out colour, keeps alpha.
         let mut dst = vec![200u8, 100, 50, 255];
-        blend_pixel(&mut dst, 0, [0.0, 0.0, 0.0, 1.0], BlendModeKind::Multiplicative);
+        blend_pixel(
+            &mut dst,
+            0,
+            [0.0, 0.0, 0.0, 1.0],
+            BlendModeKind::Multiplicative,
+        );
         assert_eq!(dst, vec![0, 0, 0, 255]);
 
         // Multiplicative at sa=0 leaves dst untouched.
         let mut dst = vec![200u8, 100, 50, 255];
-        blend_pixel(&mut dst, 0, [0.0, 0.0, 0.0, 0.0], BlendModeKind::Multiplicative);
+        blend_pixel(
+            &mut dst,
+            0,
+            [0.0, 0.0, 0.0, 0.0],
+            BlendModeKind::Multiplicative,
+        );
         assert_eq!(dst, vec![200, 100, 50, 255]);
 
         // Additive respects the offset: only the addressed pixel changes.

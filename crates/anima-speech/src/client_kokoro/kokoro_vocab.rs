@@ -193,11 +193,17 @@ mod tdd_w010_tests {
     use std::collections::HashSet;
 
     fn lookup(ch: char) -> Option<i64> {
-        PHONEME_VOCAB.iter().find(|&&(c, _)| c == ch).map(|&(_, id)| id)
+        PHONEME_VOCAB
+            .iter()
+            .find(|&&(c, _)| c == ch)
+            .map(|&(_, id)| id)
     }
 
     fn char_at_id(id: i64) -> Option<char> {
-        PHONEME_VOCAB.iter().find(|&&(_, i)| i == id).map(|&(c, _)| c)
+        PHONEME_VOCAB
+            .iter()
+            .find(|&&(_, i)| i == id)
+            .map(|&(c, _)| c)
     }
 
     #[test]
@@ -251,7 +257,11 @@ mod tdd_w010_tests {
     fn boundary_and_apostrophe_special_tokens() {
         assert_eq!(lookup('$'), Some(0), "$ is the sentence boundary");
         assert_eq!(char_at_id(0), Some('$'));
-        assert_eq!(lookup('\''), Some(176), "ASCII apostrophe must be encodable");
+        assert_eq!(
+            lookup('\''),
+            Some(176),
+            "ASCII apostrophe must be encodable"
+        );
         assert_eq!(char_at_id(176), Some('\''));
         assert_eq!(lookup(' '), Some(16), "space must be encodable");
     }
@@ -330,14 +340,26 @@ mod tdd_w010_tests {
     fn non_vocabulary_characters_are_absent() {
         // Digits are never spelled phonemically in this table, and symbols
         // outside the Kokoro set must be skippable by the encoder.
-        for ch in ['0', '1', '9', '#', '@', '%', '&', '*', '(', ')', '-', '+', '=', '~', '`', '/', '\\', '|', '<', '>', '^'] {
+        for ch in [
+            '0', '1', '9', '#', '@', '%', '&', '*', '(', ')', '-', '+', '=', '~', '`', '/', '\\',
+            '|', '<', '>', '^',
+        ] {
             assert_eq!(lookup(ch), None, "{ch:?} unexpectedly in vocab");
         }
     }
 
     #[test]
     fn control_and_non_latin_characters_are_absent() {
-        for ch in ['\t', '\n', '\r', '\u{200D}', '\u{2603}', '\u{4E2D}', '\u{1F600}', '\u{0301}'] {
+        for ch in [
+            '\t',
+            '\n',
+            '\r',
+            '\u{200D}',
+            '\u{2603}',
+            '\u{4E2D}',
+            '\u{1F600}',
+            '\u{0301}',
+        ] {
             assert_eq!(lookup(ch), None, "{ch:?} unexpectedly in vocab");
         }
     }
@@ -353,7 +375,9 @@ mod tdd_w010_tests {
             assert_eq!(PHONEME_VOCAB[idx], (ch, id));
             assert_eq!(char_at_id(id), Some(ch), "id {id} decodes to its glyph");
         }
-        assert!(PHONEME_VOCAB.binary_search_by_key(&174, |&(_, i)| i).is_err());
+        assert!(PHONEME_VOCAB
+            .binary_search_by_key(&174, |&(_, i)| i)
+            .is_err());
         assert_eq!(char_at_id(174), None);
     }
 }

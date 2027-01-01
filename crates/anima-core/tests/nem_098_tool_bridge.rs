@@ -8,8 +8,8 @@
 #[path = "../src/tool_bridge.rs"]
 mod tool_bridge;
 
-use tool_bridge::parse_bridge_arguments;
 use serde_json::json;
+use tool_bridge::parse_bridge_arguments;
 
 #[test]
 fn empty_and_blank_arguments_yield_empty_map() {

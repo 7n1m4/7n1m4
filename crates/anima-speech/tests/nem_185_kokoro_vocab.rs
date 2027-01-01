@@ -12,7 +12,10 @@ use kokoro_vocab::PHONEME_VOCAB;
 use std::collections::HashSet;
 
 fn lookup(ch: char) -> Option<i64> {
-    PHONEME_VOCAB.iter().find(|&&(c, _)| c == ch).map(|&(_, id)| id)
+    PHONEME_VOCAB
+        .iter()
+        .find(|&&(c, _)| c == ch)
+        .map(|&(_, id)| id)
 }
 
 fn char_at_id(id: i64) -> Option<char> {
@@ -64,8 +67,27 @@ fn chars_and_ids_unique_and_round_trip() {
     assert_eq!(ids.len(), PHONEME_VOCAB.len(), "duplicate token id");
     for &(ch, id) in PHONEME_VOCAB {
         assert_eq!(lookup(ch), Some(id), "lookup round-trip for {ch:?}");
-        assert_eq!(char_at_id(id), Some(ch), "char_at_id round-trip for id {id}");
+        assert_eq!(
+            char_at_id(id),
+            Some(ch),
+            "char_at_id round-trip for id {id}"
+        );
     }
+
+    // Known words encode to the model's expected token ids, wrapped by the
+    // sentence boundary id 0 exactly like the production encoder.
+    let encode = |ipa: &str| -> Vec<i64> {
+        std::iter::once(0)
+            .chain(ipa.chars().map(|ch| {
+                lookup(ch).unwrap_or_else(|| panic!("glyph {ch:?} not encodable for {ipa:?}"))
+            }))
+            .chain(std::iter::once(0))
+            .collect()
+    };
+    // "hello" through the degraded rule-based G2P: h ɛ l l o.
+    assert_eq!(encode("h\u{025B}llo"), vec![0, 50, 86, 54, 54, 57, 0]);
+    // "ship" through the degraded rule-based G2P: ʃ ɪ p.
+    assert_eq!(encode("\u{0283}\u{026A}p"), vec![0, 131, 102, 58, 0]);
 }
 
 #[test]
@@ -127,9 +149,9 @@ fn ipa_phoneme_lookup_table() {
 
 #[test]
 fn unicode_punctuation_and_prosody_marks() {
-    assert_eq!(lookup('\u{00A1}'), Some(7));  // ¡
-    assert_eq!(lookup('\u{00BF}'), Some(8));  // ¿
-    assert_eq!(lookup('\u{2014}'), Some(9));  // — em dash
+    assert_eq!(lookup('\u{00A1}'), Some(7)); // ¡
+    assert_eq!(lookup('\u{00BF}'), Some(8)); // ¿
+    assert_eq!(lookup('\u{2014}'), Some(9)); // — em dash
     assert_eq!(lookup('\u{2026}'), Some(10)); // … ellipsis
     assert_eq!(lookup('\u{00AB}'), Some(12)); // «
     assert_eq!(lookup('\u{00BB}'), Some(13)); // »
@@ -143,23 +165,37 @@ fn unicode_punctuation_and_prosody_marks() {
 #[test]
 fn tail_entries_after_gap_are_exact() {
     assert_eq!(PHONEME_VOCAB[174], ('\u{0329}', 175)); // combining hook above
-    assert_eq!(PHONEME_VOCAB[175], ('\'', 176));       // apostrophe
+    assert_eq!(PHONEME_VOCAB[175], ('\'', 176)); // apostrophe
     assert_eq!(PHONEME_VOCAB[176], ('\u{1D7B}', 177)); // mathematical bold small z
 }
 
 #[test]
 fn absent_characters_and_gap() {
     // Digits and symbols outside the Kokoro set must be skippable by the encoder.
-    for ch in ['0', '1', '9', '#', '@', '%', '&', '*', '(', ')', '-', '+', '=', '~', '`', '/', '\\', '|', '<', '>', '^'] {
+    for ch in [
+        '0', '1', '9', '#', '@', '%', '&', '*', '(', ')', '-', '+', '=', '~', '`', '/', '\\', '|',
+        '<', '>', '^',
+    ] {
         assert_eq!(lookup(ch), None, "{ch:?} unexpectedly in vocab");
     }
     // Control and non-Latin characters are absent.
-    for ch in ['\t', '\n', '\r', '\u{200D}', '\u{2603}', '\u{4E2D}', '\u{1F600}', '\u{0301}'] {
+    for ch in [
+        '\t',
+        '\n',
+        '\r',
+        '\u{200D}',
+        '\u{2603}',
+        '\u{4E2D}',
+        '\u{1F600}',
+        '\u{0301}',
+    ] {
         assert_eq!(lookup(ch), None, "{ch:?} unexpectedly in vocab");
     }
     // The reserved gap id is present in neither direction.
     assert_eq!(char_at_id(174), None);
-    assert!(PHONEME_VOCAB.binary_search_by_key(&174, |&(_, i)| i).is_err());
+    assert!(PHONEME_VOCAB
+        .binary_search_by_key(&174, |&(_, i)| i)
+        .is_err());
     // Out-of-range ids resolve to nothing.
     assert_eq!(char_at_id(-1), None);
     assert_eq!(char_at_id(178), None);

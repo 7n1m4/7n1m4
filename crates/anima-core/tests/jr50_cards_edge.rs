@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 
 use anima_core::cards::{
-    parse_card_json, extract_card_from_png, AiriOutfit, AiriOutfitType, CardSpec, CharacterCard,
+    extract_card_from_png, parse_card_json, AiriOutfit, AiriOutfitType, CardSpec, CharacterCard,
 };
 
 fn ccv2_json() -> serde_json::Value {
@@ -58,8 +58,8 @@ fn ccv3_json() -> serde_json::Value {
 
 #[test]
 fn ccv2_parses_preserving_name_description_system_prompt() {
-    let card: CharacterCard = parse_card_json(&serde_json::to_vec(&ccv2_json()).unwrap())
-        .expect("ccv2 json parses");
+    let card: CharacterCard =
+        parse_card_json(&serde_json::to_vec(&ccv2_json()).unwrap()).expect("ccv2 json parses");
     assert_eq!(card.spec, CardSpec::V2);
     assert_eq!(card.name(), "Edge V2");
     assert_eq!(card.data.description, "a v2 description");
@@ -68,8 +68,8 @@ fn ccv2_parses_preserving_name_description_system_prompt() {
 
 #[test]
 fn ccv3_parses_outfits_and_acting_pacing_metadata() {
-    let card: CharacterCard = parse_card_json(&serde_json::to_vec(&ccv3_json()).unwrap())
-        .expect("ccv3 json parses");
+    let card: CharacterCard =
+        parse_card_json(&serde_json::to_vec(&ccv3_json()).unwrap()).expect("ccv3 json parses");
     assert_eq!(card.spec, CardSpec::V3);
     assert_eq!(card.name(), "Edge V3");
     assert_eq!(card.data.system_prompt, "You are edge v3.");
@@ -80,8 +80,14 @@ fn ccv3_parses_outfits_and_acting_pacing_metadata() {
     let outfit = &outfits[0];
     assert_eq!(outfit.id, "casual");
     assert_eq!(outfit.name, "Casual");
-    assert_eq!(outfit.meshes.as_ref(), Some(&vec!["body".to_string(), "head".to_string()]));
-    assert_eq!(outfit.expressions.as_ref(), Some(&BTreeMap::from([("smile".to_string(), 0.8)])));
+    assert_eq!(
+        outfit.meshes.as_ref(),
+        Some(&vec!["body".to_string(), "head".to_string()])
+    );
+    assert_eq!(
+        outfit.expressions.as_ref(),
+        Some(&BTreeMap::from([("smile".to_string(), 0.8)]))
+    );
     assert_eq!(outfit.default_enabled, Some(true));
     assert_eq!(outfit.outfit_type, Some(AiriOutfitType::Base));
 
@@ -89,7 +95,10 @@ fn ccv3_parses_outfits_and_acting_pacing_metadata() {
     let pacing = acting.pacing.as_ref().expect("pacing present");
     assert!(pacing.enabled);
     assert_eq!(pacing.k_fast, Some(0.5));
-    assert_eq!(pacing.pacing_profile, Some(anima_core::cards::AiriPacingProfile::Snappy));
+    assert_eq!(
+        pacing.pacing_profile,
+        Some(anima_core::cards::AiriPacingProfile::Snappy)
+    );
 }
 
 #[test]
@@ -98,21 +107,23 @@ fn malformed_json_returns_err_no_panic() {
         b"not json at all".to_vec(),
         b"".to_vec(),
         br#"{"spec":"chara_card_v2","data":{"name":"X""#.to_vec(), // truncated
-        br#"{"spec":"bogus","data":{"name":"X"}"#.to_vec(),      // invalid spec
+        br#"{"spec":"bogus","data":{"name":"X"}"#.to_vec(),        // invalid spec
         vec![0xff, 0xfe],
     ] {
         let value = bytes.clone();
         let result = std::panic::catch_unwind(move || parse_card_json(&value));
         assert!(result.is_ok(), "parse_card_json must not panic");
-        assert!(result.unwrap().is_err(), "malformed input must error: {bytes:?}");
+        assert!(
+            result.unwrap().is_err(),
+            "malformed input must error: {bytes:?}"
+        );
     }
 }
 
 #[test]
 fn unknown_extra_fields_in_extensions_survive_round_trip() {
     let mut json = ccv3_json();
-    json["data"]["extensions"]["airi"]["x_vendor_probe"] =
-        serde_json::json!({"nested": [1, 2, 3]});
+    json["data"]["extensions"]["airi"]["x_vendor_probe"] = serde_json::json!({"nested": [1, 2, 3]});
     json["data"]["extensions"]["vendor_key"] = serde_json::json!("vendor");
 
     let card: CharacterCard = parse_card_json(&serde_json::to_vec(&json).unwrap())
@@ -168,8 +179,14 @@ fn airi_outfit_serde_round_trip_preserves_fields() {
     assert_eq!(reparsed, outfit);
     assert_eq!(reparsed.id, "formal");
     assert_eq!(reparsed.name, "Formal");
-    assert_eq!(reparsed.meshes.as_ref(), Some(&vec!["jacket".to_string(), "tie".to_string()]));
-    assert_eq!(reparsed.expressions.as_ref(), Some(&BTreeMap::from([("serious".to_string(), 0.9)])));
+    assert_eq!(
+        reparsed.meshes.as_ref(),
+        Some(&vec!["jacket".to_string(), "tie".to_string()])
+    );
+    assert_eq!(
+        reparsed.expressions.as_ref(),
+        Some(&BTreeMap::from([("serious".to_string(), 0.9)]))
+    );
     assert_eq!(reparsed.outfit_type, Some(AiriOutfitType::Overlay));
     assert_eq!(reparsed.default_enabled, Some(false));
     assert_eq!(reparsed.extra["x_probe"], 7);
@@ -185,6 +202,9 @@ fn empty_and_invalid_png_bytes_return_err() {
         let value = bytes.clone();
         let result = std::panic::catch_unwind(move || extract_card_from_png(&value));
         assert!(result.is_ok(), "extract_card_from_png must not panic");
-        assert!(result.unwrap().is_err(), "invalid PNG bytes must error: {bytes:?}");
+        assert!(
+            result.unwrap().is_err(),
+            "invalid PNG bytes must error: {bytes:?}"
+        );
     }
 }

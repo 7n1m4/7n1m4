@@ -4,6 +4,7 @@
 
 use anima_core::dating_sim::{
     evaluate_with_settings, narrative_prompt_with_settings, DatingSim, MoodState, Variable,
+    Variables,
 };
 use anima_core::dating_sim_choices::evaluate_parameters;
 use anima_core::settings::DatingSimSettings;
@@ -13,7 +14,7 @@ fn default_state_has_valid_mood_intimacy_turn_bounds() {
     let sim = DatingSim::default();
     assert!(!sim.enabled, "default sim is disabled");
 
-    let v = sim.variables;
+    let v = sim.variables.clone();
     assert_eq!(v.intimacy, 0.0);
     assert_eq!(v.tension, 50.0);
     assert_eq!(v.action_points, 5.0);
@@ -37,17 +38,26 @@ fn default_state_has_valid_mood_intimacy_turn_bounds() {
         );
     }
     assert_eq!(v.get(Variable::TurnsElapsed), 0.0);
+
+    // A disabled sim keeps its metrics untouched through lifecycle calls; the
+    // first enabled turn then starts from the documented initial values.
+    let mut sim = sim;
+    sim.disable();
+    assert!(!sim.enabled);
+    assert_eq!(sim.variables, Variables::default());
+    sim.enable();
+    assert!(sim.enabled);
+    assert_eq!(sim.variables.get(Variable::Intimacy), 0.0);
+    assert_eq!(sim.variables.get(Variable::Tension), 50.0);
+    assert_eq!(sim.variables.get(Variable::ActionPoints), 5.0);
+    assert_eq!(sim.variables.get(Variable::TurnsElapsed), 0.0);
 }
 
 #[test]
 fn positive_and_negative_deltas_clamp_within_zero_and_one_hundred() {
     // Large positive delta clamps at 100, not the advertised +/-20 window.
-    let high = evaluate_parameters(
-        r#"{"intimacyChange":999,"tensionChange":999}"#,
-        30.0,
-        40.0,
-    )
-    .unwrap();
+    let high =
+        evaluate_parameters(r#"{"intimacyChange":999,"tensionChange":999}"#, 30.0, 40.0).unwrap();
     assert_eq!(high.intimacy, 100.0);
     assert_eq!(high.tension, 100.0);
 
@@ -67,12 +77,7 @@ fn positive_and_negative_deltas_clamp_within_zero_and_one_hundred() {
     assert_eq!(none.mood.as_deref(), Some("happy"));
 
     // Partial application: only present keys change.
-    let partial = evaluate_parameters(
-        r#"{"intimacyChange":25}"#,
-        10.0,
-        70.0,
-    )
-    .unwrap();
+    let partial = evaluate_parameters(r#"{"intimacyChange":25}"#, 10.0, 70.0).unwrap();
     assert_eq!(partial.intimacy, 35.0);
     assert_eq!(partial.tension, 70.0);
 }
@@ -97,7 +102,10 @@ fn intimacy_gating_overrides_evaluated_intimacy() {
         ungated_outcome.intimacy, 50.0,
         "ungated keeps the input intimacy, not the evaluated value"
     );
-    assert_eq!(ungated_outcome.tension, 50.0, "tension is independent of gating");
+    assert_eq!(
+        ungated_outcome.tension, 50.0,
+        "tension is independent of gating"
+    );
 }
 
 #[test]
@@ -111,8 +119,7 @@ fn settings_fields_shape_narrative_prompt_hints() {
         ..DatingSimSettings::default()
     };
     let context = "A\nB\nC\nD\nE";
-    let (system, user) =
-        narrative_prompt_with_settings(context, Some(50.0), Some(30.0), &settings);
+    let (system, user) = narrative_prompt_with_settings(context, Some(50.0), Some(30.0), &settings);
 
     assert!(system.contains("Game mode: goal_driven"), "{system}");
     assert!(system.contains("Maximum score: 42"), "{system}");
@@ -130,8 +137,7 @@ fn settings_fields_shape_narrative_prompt_hints() {
         context_depth: 0,
         ..DatingSimSettings::default()
     };
-    let (_system2, user2) =
-        narrative_prompt_with_settings(context, None, None, &shallow);
+    let (_system2, user2) = narrative_prompt_with_settings(context, None, None, &shallow);
     assert!(user2.contains("E"), "{user2}");
     assert!(!user2.contains("A\nB\nC\nD\n"), "{user2}");
 }
@@ -139,39 +145,23 @@ fn settings_fields_shape_narrative_prompt_hints() {
 #[test]
 fn cap_and_floor_boundaries_hold_at_exact_values() {
     // Reaching exactly 100 stays at 100 (no overshoot beyond the cap).
-    let at_cap = evaluate_parameters(
-        r#"{"intimacyChange":100,"tensionChange":100}"#,
-        0.0,
-        0.0,
-    )
-    .unwrap();
+    let at_cap =
+        evaluate_parameters(r#"{"intimacyChange":100,"tensionChange":100}"#, 0.0, 0.0).unwrap();
     assert_eq!((at_cap.intimacy, at_cap.tension), (100.0, 100.0));
 
     // Already at the cap with a positive delta remains at 100.
-    let past_cap = evaluate_parameters(
-        r#"{"intimacyChange":50,"tensionChange":50}"#,
-        100.0,
-        100.0,
-    )
-    .unwrap();
+    let past_cap =
+        evaluate_parameters(r#"{"intimacyChange":50,"tensionChange":50}"#, 100.0, 100.0).unwrap();
     assert_eq!((past_cap.intimacy, past_cap.tension), (100.0, 100.0));
 
     // Reaching exactly 0 stays at 0 (no undershoot below the floor).
-    let at_floor = evaluate_parameters(
-        r#"{"intimacyChange":-50,"tensionChange":-50}"#,
-        50.0,
-        50.0,
-    )
-    .unwrap();
+    let at_floor =
+        evaluate_parameters(r#"{"intimacyChange":-50,"tensionChange":-50}"#, 50.0, 50.0).unwrap();
     assert_eq!((at_floor.intimacy, at_floor.tension), (0.0, 0.0));
 
     // Already at the floor with a negative delta remains at 0.
-    let past_floor = evaluate_parameters(
-        r#"{"intimacyChange":-999,"tensionChange":-999}"#,
-        0.0,
-        0.0,
-    )
-    .unwrap();
+    let past_floor =
+        evaluate_parameters(r#"{"intimacyChange":-999,"tensionChange":-999}"#, 0.0, 0.0).unwrap();
     assert_eq!((past_floor.intimacy, past_floor.tension), (0.0, 0.0));
 }
 

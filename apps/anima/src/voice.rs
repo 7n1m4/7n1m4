@@ -151,10 +151,18 @@ struct RecordingReview {
 
 impl RecordingReview {
     fn disclosure(&self) -> String {
-        let input = if self.input.is_empty() { "No microphone selected" } else { &self.input };
+        let input = if self.input.is_empty() {
+            "No microphone selected"
+        } else {
+            &self.input
+        };
         let destination = match &self.destination {
-            TranscriptionDestination::LocalWhisper => "Whisper on this device. Audio stays on this device.".to_owned(),
-            TranscriptionDestination::Remote { selector } => format!("Audio goes to remote account {selector} for transcription."),
+            TranscriptionDestination::LocalWhisper => {
+                "Whisper on this device. Audio stays on this device.".to_owned()
+            }
+            TranscriptionDestination::Remote { selector } => {
+                format!("Audio goes to remote account {selector} for transcription.")
+            }
         };
         format!("Saved input · {input}\n{destination}")
     }
@@ -469,13 +477,23 @@ impl VoiceView {
         if self.load_errors[1] || self.load_errors[2] {
             return Err("Reload your listening and device settings before trying again.");
         }
-        let audio = self.audio.as_ref().ok_or("Load audio settings before listening.")?;
+        let audio = self
+            .audio
+            .as_ref()
+            .ok_or("Load audio settings before listening.")?;
         let input = &audio.selected_input_device;
-        if !input.is_empty() && (!is_safe_recording_label(input) || ambiguous(&self.input_devices, input)) {
-            return Err("Choose a uniquely named microphone with a readable name in Listening and save it.");
+        if !input.is_empty()
+            && (!is_safe_recording_label(input) || ambiguous(&self.input_devices, input))
+        {
+            return Err(
+                "Choose a uniquely named microphone with a readable name in Listening and save it.",
+            );
         }
         let destination = self.destination.clone().ok_or("Cannot verify the saved transcription account. Check the account and model in Listening before recording.")?;
-        Ok(RecordingReview { input: input.clone(), destination })
+        Ok(RecordingReview {
+            input: input.clone(),
+            destination,
+        })
     }
 
     fn request_mic(&mut self, target: DraftTarget) {
@@ -504,8 +522,7 @@ impl VoiceView {
 
     // A queued Allow or Cancel belongs only to the prompt that rendered it.
     fn take_mic_request(&mut self, id: u64) -> Option<MicRequest> {
-        self.pending_mic
-            .take_if(|request| request.id == id)
+        self.pending_mic.take_if(|request| request.id == id)
     }
 
     fn playground_input_busy(&self) -> bool {
@@ -685,7 +702,13 @@ pub(crate) fn refresh(s: &mut State) {
                 runtime.settings::<HearingSettings>(),
                 runtime.settings::<AudioDeviceSettings>(),
                 runtime.audition_accounts(),
-                async { review_route.as_ref()?.transcription_destination().await.ok() },
+                async {
+                    review_route
+                        .as_ref()?
+                        .transcription_destination()
+                        .await
+                        .ok()
+                },
             );
             Some((ticket, hearing, audio, accounts, destination))
         },
@@ -2079,16 +2102,16 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .w_full()
                 .gap(16.0);
             if request.review.is_some() || v.loading.is_some() {
-                actions = actions.child(theme::primary(
-                    t,
-                    "voice-mic-allow",
-                    "Allow and listen",
-                    move |s| allow_mic(s, id),
-                ).disabled(v.loading.is_some() || request.review.is_none()));
+                actions = actions.child(
+                    theme::primary(t, "voice-mic-allow", "Allow and listen", move |s| {
+                        allow_mic(s, id)
+                    })
+                    .disabled(v.loading.is_some() || request.review.is_none()),
+                );
             }
             actions = actions.child(theme::button(t, "voice-mic-cancel", "Not now", move |s| {
-                    s.voice.take_mic_request(id);
-                }));
+                s.voice.take_mic_request(id);
+            }));
             let disclosure = if v.loading.is_some() {
                 "Checking your saved microphone and transcription account…".to_owned()
             } else if let Some(review) = &request.review {

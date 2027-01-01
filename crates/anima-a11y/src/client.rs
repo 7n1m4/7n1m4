@@ -641,7 +641,11 @@ mod tdd_w116_tests {
             self.names.borrow_mut().insert(path.into(), name.into());
         }
         fn calls_for(&self, member: &str) -> usize {
-            self.calls.borrow().iter().filter(|c| c.ends_with(&format!("/{member}"))).count()
+            self.calls
+                .borrow()
+                .iter()
+                .filter(|c| c.ends_with(&format!("/{member}")))
+                .count()
         }
         fn called_paths(&self, member: &str) -> Vec<String> {
             self.calls
@@ -672,7 +676,12 @@ mod tdd_w116_tests {
             let reply = Message::new_signal("/fixture", "org.example.Fixture", "Reply").unwrap();
             match member.as_str() {
                 "GetRoleName" => {
-                    let role = self.roles.borrow().get(&path).cloned().unwrap_or_else(|| "unknown".into());
+                    let role = self
+                        .roles
+                        .borrow()
+                        .get(&path)
+                        .cloned()
+                        .unwrap_or_else(|| "unknown".into());
                     Ok(reply.append1(role))
                 }
                 "Get" => {
@@ -709,10 +718,7 @@ mod tdd_w116_tests {
                         .get(&path)
                         .cloned()
                         .ok_or_else(|| "unexpected".to_string())?;
-                    Ok(reply.append1((
-                        app.0,
-                        dbus::strings::Path::new(app.1).unwrap(),
-                    )))
+                    Ok(reply.append1((app.0, dbus::strings::Path::new(app.1).unwrap())))
                 }
                 "GetChildren" => {
                     let kids = self
@@ -727,7 +733,12 @@ mod tdd_w116_tests {
                     Ok(reply.append1(kids))
                 }
                 "GetInterfaces" => {
-                    let ifaces = self.interfaces.borrow().get(&path).cloned().unwrap_or_default();
+                    let ifaces = self
+                        .interfaces
+                        .borrow()
+                        .get(&path)
+                        .cloned()
+                        .unwrap_or_default();
                     Ok(reply.append1(ifaces))
                 }
                 "GetText" => {
@@ -761,7 +772,9 @@ mod tdd_w116_tests {
         let bus = FakeBus::new();
         bus.node("/leaf", "push button", "Save");
         bus.node("/app", "application", "MyApp");
-        bus.apps.borrow_mut().insert("/leaf".into(), (":1.2".into(), "/app".into()));
+        bus.apps
+            .borrow_mut()
+            .insert("/leaf".into(), (":1.2".into(), "/app".into()));
         let cap = Capture::new(&bus, ":1.1", "/leaf");
         assert_eq!(cap.resolve_app_name(":1.1", "/leaf").unwrap(), "MyApp");
     }
@@ -772,8 +785,12 @@ mod tdd_w116_tests {
         bus.node("/leaf", "push button", "Save");
         bus.node("/fakeapp", "frame", "NotAnApp");
         bus.node("/app", "Application", "RealApp");
-        bus.apps.borrow_mut().insert("/leaf".into(), (":1.2".into(), "/fakeapp".into()));
-        bus.parents.borrow_mut().insert("/leaf".into(), (":1.1".into(), "/app".into()));
+        bus.apps
+            .borrow_mut()
+            .insert("/leaf".into(), (":1.2".into(), "/fakeapp".into()));
+        bus.parents
+            .borrow_mut()
+            .insert("/leaf".into(), (":1.1".into(), "/app".into()));
         let cap = Capture::new(&bus, ":1.1", "/leaf");
         assert_eq!(cap.resolve_app_name(":1.1", "/leaf").unwrap(), "RealApp");
     }
@@ -792,10 +809,17 @@ mod tdd_w116_tests {
         bus.node("/leaf", "push button", "Save");
         bus.node("/win", "window", "Document - Editor");
         bus.node("/app", "application", "MyApp");
-        bus.parents.borrow_mut().insert("/leaf".into(), (":1.1".into(), "/win".into()));
-        bus.parents.borrow_mut().insert("/win".into(), (":1.1".into(), "/app".into()));
+        bus.parents
+            .borrow_mut()
+            .insert("/leaf".into(), (":1.1".into(), "/win".into()));
+        bus.parents
+            .borrow_mut()
+            .insert("/win".into(), (":1.1".into(), "/app".into()));
         let cap = Capture::new(&bus, ":1.1", "/leaf");
-        assert_eq!(cap.resolve_title(":1.1", "/leaf"), Some("Document - Editor".into()));
+        assert_eq!(
+            cap.resolve_title(":1.1", "/leaf"),
+            Some("Document - Editor".into())
+        );
     }
 
     #[test]
@@ -804,8 +828,12 @@ mod tdd_w116_tests {
         bus.node("/leaf", "text", "LeafText");
         bus.node("/app", "application", "");
         bus.node("/desktop", "frame", "DesktopFrameMustNotLeak");
-        bus.parents.borrow_mut().insert("/leaf".into(), (":1.1".into(), "/app".into()));
-        bus.parents.borrow_mut().insert("/app".into(), (":1.1".into(), "/desktop".into()));
+        bus.parents
+            .borrow_mut()
+            .insert("/leaf".into(), (":1.1".into(), "/app".into()));
+        bus.parents
+            .borrow_mut()
+            .insert("/app".into(), (":1.1".into(), "/desktop".into()));
         let cap = Capture::new(&bus, ":1.1", "/leaf");
         assert_eq!(cap.resolve_title(":1.1", "/leaf"), Some("LeafText".into()));
     }
@@ -827,7 +855,10 @@ mod tdd_w116_tests {
         bus.node("/ok", "label", "Visible");
         bus.children.borrow_mut().insert(
             "/root".into(),
-            vec![(":1.1".into(), "/secret".into()), (":1.1".into(), "/ok".into())],
+            vec![
+                (":1.1".into(), "/secret".into()),
+                (":1.1".into(), "/ok".into()),
+            ],
         );
         bus.children.borrow_mut().insert(
             "/secret".into(),
@@ -841,7 +872,10 @@ mod tdd_w116_tests {
         assert_eq!(tree.children.len(), 2);
         assert!(tree.children[0].children.is_empty());
         assert_eq!(tree.children[1].name, "Visible");
-        assert!(!bus.called_paths("GetRoleName").iter().any(|p| p == "/secret/child"));
+        assert!(!bus
+            .called_paths("GetRoleName")
+            .iter()
+            .any(|p| p == "/secret/child"));
     }
 
     #[test]
@@ -850,12 +884,21 @@ mod tdd_w116_tests {
         bus.node("/root", "application", "App");
         bus.node("/mid", "frame", "Mid");
         bus.node("/leaf", "text", "Leaf");
-        bus.children.borrow_mut().insert("/root".into(), vec![(":1.1".into(), "/mid".into())]);
-        bus.children.borrow_mut().insert("/mid".into(), vec![(":1.1".into(), "/leaf".into())]);
+        bus.children
+            .borrow_mut()
+            .insert("/root".into(), vec![(":1.1".into(), "/mid".into())]);
+        bus.children
+            .borrow_mut()
+            .insert("/mid".into(), vec![(":1.1".into(), "/leaf".into())]);
         let cap = Capture::new(&bus, ":1.1", "/root");
-        let opts = WalkOptions { max_depth: 1, ..Default::default() };
+        let opts = WalkOptions {
+            max_depth: 1,
+            ..Default::default()
+        };
         let mut budget = 20;
-        let tree = cap.build_tree(":1.1", "/root", 0, &opts, &mut budget).unwrap();
+        let tree = cap
+            .build_tree(":1.1", "/root", 0, &opts, &mut budget)
+            .unwrap();
         assert_eq!(tree.children.len(), 1);
         assert!(tree.children[0].children.is_empty());
         assert_eq!(bus.calls_for("GetChildren"), 1); // only depth-0 node fetches children
@@ -876,7 +919,9 @@ mod tdd_w116_tests {
         let bus = FakeBus::new();
         bus.node("/app", "application", "MyApp");
         let cap = Capture::new(&bus, ":1.1", "/app");
-        let d = cap.digest(Some("  Cached Title  "), &WalkOptions::default()).unwrap();
+        let d = cap
+            .digest(Some("  Cached Title  "), &WalkOptions::default())
+            .unwrap();
         assert_eq!(d.title, "Cached Title");
         assert_eq!(d.app, "MyApp");
     }
@@ -895,7 +940,9 @@ mod tdd_w116_tests {
         let bus = FakeBus::new();
         bus.node("/leaf", "push button", "");
         bus.node("/app", "application", "");
-        bus.parents.borrow_mut().insert("/leaf".into(), (":1.1".into(), "/app".into()));
+        bus.parents
+            .borrow_mut()
+            .insert("/leaf".into(), (":1.1".into(), "/app".into()));
         let cap = Capture::new(&bus, ":1.1", "/leaf");
         let d = cap.digest(Some("   "), &WalkOptions::default()).unwrap();
         assert_eq!(d.title, "untitled");
@@ -958,14 +1005,27 @@ mod tdd_w116_step2_tests {
             let reply = Message::new_signal("/fixture", "org.example.Fixture", "Reply").unwrap();
             match member.as_str() {
                 "GetRoleName" => {
-                    let role = self.roles.borrow().get(&path).cloned().unwrap_or_else(|| "text".into());
+                    let role = self
+                        .roles
+                        .borrow()
+                        .get(&path)
+                        .cloned()
+                        .unwrap_or_else(|| "text".into());
                     Ok(reply.append1(role))
                 }
                 "Get" => {
                     let (_, key) = msg.read2::<String, String>().unwrap();
                     if key == "Parent" {
-                        let parent = self.parents.borrow().get(&path).cloned().ok_or_else(|| "no parent".to_string())?;
-                        return Ok(reply.append1(Variant((parent.0, dbus::strings::Path::new(parent.1).unwrap()))));
+                        let parent = self
+                            .parents
+                            .borrow()
+                            .get(&path)
+                            .cloned()
+                            .ok_or_else(|| "no parent".to_string())?;
+                        return Ok(reply.append1(Variant((
+                            parent.0,
+                            dbus::strings::Path::new(parent.1).unwrap(),
+                        ))));
                     }
                     if self.wrong_type_name && key == "Name" {
                         return Ok(reply.append1(Variant(42i32)));
@@ -978,12 +1038,22 @@ mod tdd_w116_step2_tests {
                     Ok(reply.append1(Variant(value)))
                 }
                 "GetChildren" => {
-                    let kids = self.children.borrow().get(&path).cloned().unwrap_or_default()
-                        .into_iter().map(|(d, p)| (d, dbus::strings::Path::new(p).unwrap())).collect::<Vec<_>>();
+                    let kids = self
+                        .children
+                        .borrow()
+                        .get(&path)
+                        .cloned()
+                        .unwrap_or_default()
+                        .into_iter()
+                        .map(|(d, p)| (d, dbus::strings::Path::new(p).unwrap()))
+                        .collect::<Vec<_>>();
                     Ok(reply.append1(kids))
                 }
                 "GetInterfaces" => Ok(reply.append1(Vec::<String>::new())),
-                "GetApplication" => Ok(reply.append1(("unused".to_string(), dbus::strings::Path::new("/unused").unwrap()))),
+                "GetApplication" => Ok(reply.append1((
+                    "unused".to_string(),
+                    dbus::strings::Path::new("/unused").unwrap(),
+                ))),
                 other => panic!("unexpected request {other}"),
             }
         }
@@ -994,11 +1064,16 @@ mod tdd_w116_step2_tests {
         let bus = Step2Bus::new();
         for i in 0..=20 {
             bus.node(&format!("/n{i}"), "text", "");
-            if i < 20 { bus.parent(&format!("/n{i}"), &format!("/n{}", i + 1)); }
+            if i < 20 {
+                bus.parent(&format!("/n{i}"), &format!("/n{}", i + 1));
+            }
         }
         let cap = Capture::new(&bus, ":1.1", "/n0");
         let err = cap.app_name_via_parent_walk(":1.1", "/n0").unwrap_err();
-        assert!(err.contains("application ancestor chain exceeded 16 levels"), "got: {err}");
+        assert!(
+            err.contains("application ancestor chain exceeded 16 levels"),
+            "got: {err}"
+        );
     }
 
     #[test]
@@ -1010,7 +1085,10 @@ mod tdd_w116_step2_tests {
         bus.parent("/leaf", "/mid");
         bus.parent("/mid", "/gp");
         let cap = Capture::new(&bus, ":1.1", "/leaf");
-        assert_eq!(cap.app_name_via_parent_walk(":1.1", "/leaf").unwrap(), "GrandParentApp");
+        assert_eq!(
+            cap.app_name_via_parent_walk(":1.1", "/leaf").unwrap(),
+            "GrandParentApp"
+        );
     }
 
     #[test]
@@ -1026,12 +1104,21 @@ mod tdd_w116_step2_tests {
     fn slow_bus_hits_capture_deadline_deterministically() {
         let bus = Step2Bus::with_latency(Duration::from_millis(73));
         bus.node("/root", "application", "Editor");
-        bus.children.borrow_mut().insert("/root".into(),
-            (0..10).map(|i| (":1.1".to_string(), format!("/item{i}"))).collect());
-        for i in 0..10 { bus.node(&format!("/item{i}"), "text", "leaf"); }
+        bus.children.borrow_mut().insert(
+            "/root".into(),
+            (0..10)
+                .map(|i| (":1.1".to_string(), format!("/item{i}")))
+                .collect(),
+        );
+        for i in 0..10 {
+            bus.node(&format!("/item{i}"), "text", "leaf");
+        }
         let cap = Capture::new(&bus, ":1.1", "/root");
         let err = cap.digest(None, &WalkOptions::default()).unwrap_err();
-        assert!(err.contains("accessibility capture deadline reached"), "got: {err}");
+        assert!(
+            err.contains("accessibility capture deadline reached"),
+            "got: {err}"
+        );
     }
 
     #[test]
@@ -1040,10 +1127,14 @@ mod tdd_w116_step2_tests {
         bus.wrong_type_name = true;
         bus.node("/leaf", "text", "ShouldNotSurface");
         let cap = Capture::new(&bus, ":1.1", "/leaf");
-        let err = cap.get_property_string(":1.1", "/leaf", "Name").unwrap_err();
+        let err = cap
+            .get_property_string(":1.1", "/leaf", "Name")
+            .unwrap_err();
         assert!(err.contains("property Name missing or not s"), "got: {err}");
         let mut budget = 5;
-        let tree = cap.build_tree(":1.1", "/leaf", 0, &WalkOptions::default(), &mut budget).unwrap();
+        let tree = cap
+            .build_tree(":1.1", "/leaf", 0, &WalkOptions::default(), &mut budget)
+            .unwrap();
         assert_eq!(tree.name, "");
     }
 

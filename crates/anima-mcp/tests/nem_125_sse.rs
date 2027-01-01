@@ -53,10 +53,7 @@ fn initialize_over_sse(server: &mut mockito::ServerGuard, body: &str) {
     let mut client = McpHttpClient::connect(&url).expect("connect builds client");
     let init = client.initialize().expect("initialize succeeds over SSE");
     assert_eq!(init.protocol_version, "2024-11-05");
-    assert_eq!(
-        init.server_info.as_ref().unwrap().name,
-        "mock-http"
-    );
+    assert_eq!(init.server_info.as_ref().unwrap().name, "mock-http");
     client.close();
 }
 
@@ -103,9 +100,7 @@ fn sse_cross_chunk_data_line_rejoins_across_read_chunks() {
 fn sse_crlf_endings_and_comment_lines_are_handled() {
     let mut server = mockito::Server::new();
     let frame = initialize_frame();
-    let body = format!(
-        ": keep-alive\r\n\r\ndata: {frame}\r\n\r\n: another\r\n\r\n"
-    );
+    let body = format!(": keep-alive\r\n\r\ndata: {frame}\r\n\r\n: another\r\n\r\n");
     initialize_over_sse(&mut server, &body);
 }
 
@@ -125,9 +120,7 @@ fn sse_event_and_id_fields_do_not_affect_json_id_routing() {
 fn sse_empty_frames_and_comments_are_skipped() {
     let mut server = mockito::Server::new();
     let frame = initialize_frame();
-    let body = format!(
-        ": ping\n\n\n\n: keep-alive\n\ndata:\n\ndata: \n\ndata: {frame}\n\n"
-    );
+    let body = format!(": ping\n\n\n\n: keep-alive\n\ndata:\n\ndata: \n\ndata: {frame}\n\n");
     initialize_over_sse(&mut server, &body);
 }
 

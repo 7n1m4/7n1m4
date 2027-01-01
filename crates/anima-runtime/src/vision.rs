@@ -98,8 +98,9 @@ impl RuntimeHandle {
                     return Err(VisionError::LocalEngine);
                 }
                 let config: ProviderConfig = match row {
-                    Some(row) => serde_json::from_value(row.config)
-                        .map_err(|_| VisionError::Unavailable)?,
+                    Some(row) => {
+                        serde_json::from_value(row.config).map_err(|_| VisionError::Unavailable)?
+                    }
                     None => ProviderConfig::default(),
                 };
                 let model = if vision.active_model.trim().is_empty() {

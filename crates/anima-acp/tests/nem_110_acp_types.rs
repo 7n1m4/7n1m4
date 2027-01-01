@@ -126,10 +126,7 @@ fn session_agent_prompt_wire_types_construct_and_default() {
     assert_eq!(summary.session_id, "sess-1");
     assert_eq!(summary.cwd, "/workspace");
     assert_eq!(summary.title, Some("My session".to_string()));
-    assert_eq!(
-        summary.updated_at,
-        Some("2026-12-16T00:00:00Z".to_string())
-    );
+    assert_eq!(summary.updated_at, Some("2026-12-16T00:00:00Z".to_string()));
     assert_eq!(summary.additional_directories, vec!["/root".to_string()]);
     assert_eq!(summary.raw, json!({"extra": true}));
 
@@ -314,9 +311,16 @@ fn content_block_session_update_config_value_shapes() {
         raw: json!({"type": "image", "data": "AA=="}),
     };
     assert_ne!(text, img);
-    assert_eq!(text, ContentBlock::Text { text: "hello".to_string() });
+    assert_eq!(
+        text,
+        ContentBlock::Text {
+            text: "hello".to_string()
+        }
+    );
     match &img {
-        ContentBlock::Other { raw, .. } => assert_eq!(*raw, json!({"type": "image", "data": "AA=="})),
+        ContentBlock::Other { raw, .. } => {
+            assert_eq!(*raw, json!({"type": "image", "data": "AA=="}))
+        }
         ContentBlock::Text { .. } => panic!("expected Other variant"),
     }
 

@@ -258,15 +258,20 @@ mod tdd_w136_tests {
 
     fn load_doc(json: serde_json::Value, bin: Vec<u8>, tag: &str) -> VrmDocument {
         let glb = gltf::binary::Glb {
-            header: gltf::binary::Header { magic: *b"glTF", version: 2, length: 0 },
+            header: gltf::binary::Header {
+                magic: *b"glTF",
+                version: 2,
+                length: 0,
+            },
             json: serde_json::to_vec(&json).unwrap().into(),
-            bin: if bin.is_empty() { None } else { Some(bin.into()) },
+            bin: if bin.is_empty() {
+                None
+            } else {
+                Some(bin.into())
+            },
         };
-        let path = std::env::temp_dir().join(format!(
-            "tdd_w136_{}_{}.vrm",
-            tag,
-            std::process::id()
-        ));
+        let path =
+            std::env::temp_dir().join(format!("tdd_w136_{}_{}.vrm", tag, std::process::id()));
         std::fs::write(&path, glb.to_vec().unwrap()).unwrap();
         let doc = VrmDocument::load(PathBuf::from(&path)).expect("fixture glb must load");
         let _ = std::fs::remove_file(&path);
@@ -275,13 +280,19 @@ mod tdd_w136_tests {
 
     fn f32s(vals: &[f32]) -> Vec<u8> {
         let mut v = Vec::new();
-        for x in vals { v.extend_from_slice(&x.to_le_bytes()); }
+        for x in vals {
+            v.extend_from_slice(&x.to_le_bytes());
+        }
         v
     }
 
     #[test]
     fn empty_document_yields_no_geometry() {
-        let doc = load_doc(serde_json::json!({ "asset": { "version": "2.0" } }), vec![], "empty");
+        let doc = load_doc(
+            serde_json::json!({ "asset": { "version": "2.0" } }),
+            vec![],
+            "empty",
+        );
         let out = build_document_geometry(&doc, &[]).unwrap();
         assert_eq!(out.len(), 0);
     }
@@ -301,12 +312,21 @@ mod tdd_w136_tests {
         let out = build_document_geometry(&doc, &[]).unwrap();
         assert_eq!(out.len(), 1);
         let g = &out[0];
-        assert_eq!((g.mesh, g.primitive, g.material, g.vertex_count), (0, 0, None, 2));
+        assert_eq!(
+            (g.mesh, g.primitive, g.material, g.vertex_count),
+            (0, 0, None, 2)
+        );
         assert_eq!(g.indices, vec![0, 1]);
         assert_eq!(g.vertices.len(), 32);
         // v0: pos, default normal [0,0,1], uv [0,0], joints [0;4], weights [1,0,0,0]
-        assert_eq!(&g.vertices[0..16], &[1.0, 2.0, 3.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0]);
-        assert_eq!(&g.vertices[16..32], &[4.0, 5.0, 6.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0]);
+        assert_eq!(
+            &g.vertices[0..16],
+            &[1.0, 2.0, 3.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0]
+        );
+        assert_eq!(
+            &g.vertices[16..32],
+            &[4.0, 5.0, 6.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0]
+        );
         assert!(g.morphs.is_empty());
     }
 
@@ -402,7 +422,10 @@ mod tdd_w136_tests {
         });
         let doc = load_doc(json, bin, "badidx");
         let err = build_document_geometry(&doc, &[]).expect_err("f32 indices must bail");
-        assert!(err.to_string().contains("unsupported index type"), "got: {err}");
+        assert!(
+            err.to_string().contains("unsupported index type"),
+            "got: {err}"
+        );
     }
 
     #[test]
@@ -411,7 +434,9 @@ mod tdd_w136_tests {
         bin.extend_from_slice(&[1u8, 2, 3, 4, 5, 6, 7, 8]); // JOINTS_0 u8 x2 VEC4
         bin.extend_from_slice(&[255u8, 0, 128, 0, 0, 255, 0, 0]); // WEIGHTS_0 u8 x2 VEC4
         let mut idx = Vec::new();
-        for v in [0u16, 1, 0] { idx.extend_from_slice(&v.to_le_bytes()); }
+        for v in [0u16, 1, 0] {
+            idx.extend_from_slice(&v.to_le_bytes());
+        }
         let joints_off = 24usize;
         let weights_off = joints_off + 8;
         let idx_off = weights_off + 8;
@@ -437,15 +462,23 @@ mod tdd_w136_tests {
         let out = build_document_geometry(&doc, &[]).unwrap();
         let g = &out[0];
         assert_eq!(g.indices, vec![0, 1, 0]);
-        assert_eq!(&g.vertices[8..16], &[1.0, 2.0, 3.0, 4.0, 1.0, 0.0, 128.0f32 / 255.0, 0.0]);
-        assert_eq!(&g.vertices[24..32], &[5.0, 6.0, 7.0, 8.0, 0.0, 1.0, 0.0, 0.0]);
+        assert_eq!(
+            &g.vertices[8..16],
+            &[1.0, 2.0, 3.0, 4.0, 1.0, 0.0, 128.0f32 / 255.0, 0.0]
+        );
+        assert_eq!(
+            &g.vertices[24..32],
+            &[5.0, 6.0, 7.0, 8.0, 0.0, 1.0, 0.0, 0.0]
+        );
     }
 
     #[test]
     fn skin_channels_decode_u16_joints_and_f32_weights() {
         let mut bin = f32s(&[0.0, 0.0, 0.0]);
         let mut joints = Vec::new();
-        for v in [300u16, 0, 7, 65535] { joints.extend_from_slice(&v.to_le_bytes()); }
+        for v in [300u16, 0, 7, 65535] {
+            joints.extend_from_slice(&v.to_le_bytes());
+        }
         let weights_off = 12 + joints.len();
         bin.extend_from_slice(&joints);
         bin.extend_from_slice(&f32s(&[0.25, 0.5, 0.125, 0.0]));
@@ -469,6 +502,9 @@ mod tdd_w136_tests {
         let g = &out[0];
         assert_eq!(g.vertex_count, 1);
         assert_eq!(g.indices, vec![0]);
-        assert_eq!(&g.vertices[8..16], &[300.0, 0.0, 7.0, 65535.0, 0.25, 0.5, 0.125, 0.0]);
+        assert_eq!(
+            &g.vertices[8..16],
+            &[300.0, 0.0, 7.0, 65535.0, 0.25, 0.5, 0.125, 0.0]
+        );
     }
 }

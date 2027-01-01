@@ -5,13 +5,12 @@
 //! indirectly through the public formatters.
 
 use anima_core::intrusions::{
-    ArtistryIntrusionInput, ClimaxInput, DEFAULT_ARTISTRY_INTRUSION_PROMPT,
-    DEFAULT_DREAM_INTRUSION_PROMPT, DEFAULT_JOURNAL_INTRUSION_PROMPT,
-    DreamIntrusionInput, JournalIntrusionInput,
+    format_artistry_prompt, format_climax_prompt, format_dream_prompt, format_journal_prompt,
 };
 use anima_core::intrusions::{
-    format_artistry_prompt, format_climax_prompt, format_dream_prompt,
-    format_journal_prompt,
+    ArtistryIntrusionInput, ClimaxInput, DreamIntrusionInput, JournalIntrusionInput,
+    DEFAULT_ARTISTRY_INTRUSION_PROMPT, DEFAULT_DREAM_INTRUSION_PROMPT,
+    DEFAULT_JOURNAL_INTRUSION_PROMPT,
 };
 
 #[test]
@@ -263,7 +262,13 @@ fn dream_timestamp_fallbacks_and_chip_join() {
     let now = 100_000_000;
 
     // Absent / zero / non-finite timestamps fall back to now -> elapsed 1.
-    for ts in [None, Some(0.0), Some(f64::NAN), Some(f64::INFINITY), Some(f64::NEG_INFINITY)] {
+    for ts in [
+        None,
+        Some(0.0),
+        Some(f64::NAN),
+        Some(f64::INFINITY),
+        Some(f64::NEG_INFINITY),
+    ] {
         let out = format_dream_prompt(&DreamIntrusionInput {
             inject_dream_context: Some(true),
             pending_dream_chips: Some(vec!["x".to_string()]),
@@ -379,7 +384,10 @@ fn journal_has_entry_override_and_empty_entry() {
         has_entry: Some(true),
         entry_text: Some("present but suppressed".to_string()),
         timestamp: Some(0.0),
-        template: Some("{journalEntryText}/{journalEntryText}@{timeSinceJournal}/{timeSinceJournal}".to_string()),
+        template: Some(
+            "{journalEntryText}/{journalEntryText}@{timeSinceJournal}/{timeSinceJournal}"
+                .to_string(),
+        ),
         now_ms: 120_000,
     });
     assert_eq!(
@@ -435,7 +443,10 @@ fn deterministic_evaluation_and_default_template_constants() {
     // Same input -> same output across repeated calls (deterministic).
     let input = DreamIntrusionInput {
         inject_dream_context: Some(true),
-        pending_dream_chips: Some(vec!["midnight ocean".to_string(), "shooting star".to_string()]),
+        pending_dream_chips: Some(vec![
+            "midnight ocean".to_string(),
+            "shooting star".to_string(),
+        ]),
         pending_dream_timestamp: Some(99_700_000.0),
         now_ms: 100_000_000,
         template: None,

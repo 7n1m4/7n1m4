@@ -23,7 +23,9 @@ fn tiny_png_bytes() -> Vec<u8> {
     encoder.set_color(png::ColorType::Rgba);
     encoder.set_depth(png::BitDepth::Eight);
     let mut writer = encoder.write_header().expect("png header");
-    writer.write_image_data(&[255, 0, 128, 255]).expect("png pixels");
+    writer
+        .write_image_data(&[255, 0, 128, 255])
+        .expect("png pixels");
     drop(writer);
     out
 }
@@ -35,8 +37,10 @@ async fn e2e_ws_auth_handshake_protocol_and_builtins() {
     // 1. Invalid auth token -> typed error + close 1008.
     {
         let mut raw = WsClient::connect_raw(&daemon.ws_url()).await;
-        raw.send_raw(json!({ "type": "auth", "authToken": "00000000-0000-4000-8000-000000000000" }))
-            .await;
+        raw.send_raw(
+            json!({ "type": "auth", "authToken": "00000000-0000-4000-8000-000000000000" }),
+        )
+        .await;
         let frame = raw
             .recv_frame(Duration::from_secs(5))
             .await
@@ -165,7 +169,9 @@ async fn e2e_ws_auth_handshake_protocol_and_builtins() {
     assert_eq!(reply_with_str_id["id"], "str-id-42");
     assert_eq!(reply_with_str_id["data"]["pong"], true);
     assert!(reply_with_str_id["data"]["time"].as_u64().unwrap_or(0) > 0);
-    assert!(reply_with_str_id["data"]["uptimeSeconds"].as_u64().is_some());
+    assert!(reply_with_str_id["data"]["uptimeSeconds"]
+        .as_u64()
+        .is_some());
 
     let reply_no_id = client.rpc_with_id("runtime.ping", None, None).await;
     assert_eq!(reply_no_id["ok"], true);
@@ -273,10 +279,7 @@ async fn e2e_ws_core_settings_h4_control_strip_and_misc() {
     assert_eq!(status["storeAvailable"], true);
     assert_eq!(status["storeHealth"], "ok");
     assert!(
-        client
-            .recv_frame(Duration::from_millis(150))
-            .await
-            .is_err(),
+        client.recv_frame(Duration::from_millis(150)).await.is_err(),
         "unchanged core.status must be deduplicated without emitting a spurious status.changed"
     );
 
@@ -285,9 +288,12 @@ async fn e2e_ws_core_settings_h4_control_strip_and_misc() {
         .rpc_expect_ok("settings.get", json!({ "section": "general" }))
         .await;
     assert_eq!(general_before["section"], "general");
-    let _: Value =
-        serde_json::from_str(general_before["settings"].as_str().expect("settings string"))
-            .expect("general settings valid json");
+    let _: Value = serde_json::from_str(
+        general_before["settings"]
+            .as_str()
+            .expect("settings string"),
+    )
+    .expect("general settings valid json");
 
     let set1 = client
         .rpc_expect_ok(
@@ -529,14 +535,8 @@ async fn e2e_ws_allow_actions_false_trust_gate() {
             "stickers.put",
             json!({ "id": "s1", "name": "s1", "dataB64": "AQID" }),
         ),
-        (
-            "vault.archive.collect",
-            json!({ "domains": ["chats"] }),
-        ),
-        (
-            "sessions.media.scrub",
-            json!({ "createBackup": false }),
-        ),
+        ("vault.archive.collect", json!({ "domains": ["chats"] })),
+        ("sessions.media.scrub", json!({ "createBackup": false })),
         ("sessions.create", json!({ "title": "Blocked" })),
         (
             "stmm.upsert",
@@ -605,18 +605,9 @@ async fn e2e_ws_allow_actions_false_trust_gate() {
             .await["section"],
         "general"
     );
-    assert!(client
-        .rpc_expect_ok("cards.list", json!({}))
-        .await["cards"]
-        .is_array());
-    assert!(client
-        .rpc_expect_ok("display-model.list", json!({}))
-        .await["models"]
-        .is_array());
-    assert!(client
-        .rpc_expect_ok("stickers.list", json!({}))
-        .await["stickers"]
-        .is_array());
+    assert!(client.rpc_expect_ok("cards.list", json!({})).await["cards"].is_array());
+    assert!(client.rpc_expect_ok("display-model.list", json!({})).await["models"].is_array());
+    assert!(client.rpc_expect_ok("stickers.list", json!({})).await["stickers"].is_array());
     assert_eq!(
         client.rpc_expect_ok("vault.status", json!({})).await["available"],
         true
@@ -625,14 +616,8 @@ async fn e2e_ws_allow_actions_false_trust_gate() {
         .rpc_expect_ok("vault.secret_key_policy", json!({}))
         .await["substrings"]
         .is_array());
-    assert!(client
-        .rpc_expect_ok("sessions.list", json!({}))
-        .await["sessions"]
-        .is_array());
-    assert!(client
-        .rpc_expect_ok("stmm.list", json!({}))
-        .await["summaries"]
-        .is_array());
+    assert!(client.rpc_expect_ok("sessions.list", json!({})).await["sessions"].is_array());
+    assert!(client.rpc_expect_ok("stmm.list", json!({})).await["summaries"].is_array());
     assert!(client
         .rpc_expect_ok("journal.search", json!({ "query": "" }))
         .await["entries"]
@@ -641,10 +626,7 @@ async fn e2e_ws_allow_actions_false_trust_gate() {
         .rpc_expect_ok("echo.list", json!({ "character_id": "none" }))
         .await["chips"]
         .is_array());
-    assert!(client
-        .rpc_expect_ok("event_log.recent", json!({}))
-        .await["events"]
-        .is_array());
+    assert!(client.rpc_expect_ok("event_log.recent", json!({})).await["events"].is_array());
     assert_eq!(
         client.rpc_expect_ok("retrieval.status", json!({})).await["available"],
         true
@@ -716,7 +698,10 @@ async fn e2e_ws_cards_onboarding_models_stickers_vault_and_media_scrub() {
     let fetched = client
         .rpc_expect_ok("cards.get", json!({ "id": card_id }))
         .await;
-    assert_eq!(fetched["card"]["data"]["description"], "Companion test card");
+    assert_eq!(
+        fetched["card"]["data"]["description"],
+        "Companion test card"
+    );
 
     // cards.update
     let updated_doc = json!({
@@ -743,7 +728,10 @@ async fn e2e_ws_cards_onboarding_models_stickers_vault_and_media_scrub() {
     let fetched2 = client
         .rpc_expect_ok("cards.get", json!({ "id": card_id }))
         .await;
-    assert_eq!(fetched2["card"]["data"]["description"], "Updated description");
+    assert_eq!(
+        fetched2["card"]["data"]["description"],
+        "Updated description"
+    );
 
     // cards.metadata & cards.metadata.set
     let meta0 = client
@@ -795,13 +783,19 @@ async fn e2e_ws_cards_onboarding_models_stickers_vault_and_media_scrub() {
     let exported = client
         .rpc_expect_ok("cards.export", json!({ "id": card_id }))
         .await;
-    assert!(exported["json"].as_str().unwrap().contains("Updated description"));
+    assert!(exported["json"]
+        .as_str()
+        .unwrap()
+        .contains("Updated description"));
     assert!(exported["pngBase64"].is_null());
 
     let imported = client
         .rpc_expect_ok("cards.import", json!({ "card": exported["card"] }))
         .await;
-    let imported_id = imported["id"].as_str().expect("imported card id").to_string();
+    let imported_id = imported["id"]
+        .as_str()
+        .expect("imported card id")
+        .to_string();
     assert_ne!(imported_id, card_id);
     assert_eq!(imported["renamed"], true);
     assert!(imported["name"].as_str().unwrap().contains("(2)"));
@@ -856,8 +850,7 @@ async fn e2e_ws_cards_onboarding_models_stickers_vault_and_media_scrub() {
     let ob_settings = client
         .rpc_expect_ok("settings.get", json!({ "section": "onboarding" }))
         .await;
-    let ob_parsed: Value =
-        serde_json::from_str(ob_settings["settings"].as_str().unwrap()).unwrap();
+    let ob_parsed: Value = serde_json::from_str(ob_settings["settings"].as_str().unwrap()).unwrap();
     assert_eq!(ob_parsed["onboarding/v3-completed"], true);
     assert_eq!(ob_parsed["onboarding/v3-skipped"], false);
     let starter_get = client
@@ -948,12 +941,12 @@ async fn e2e_ws_cards_onboarding_models_stickers_vault_and_media_scrub() {
         .rpc_expect_ok("stickers.delete", json!({ "id": "stk-wave" }))
         .await;
     assert_eq!(stk_del2["deleted"], false);
-    assert!(client
-        .rpc_expect_ok("stickers.list", json!({}))
-        .await["stickers"]
-        .as_array()
-        .unwrap()
-        .is_empty());
+    assert!(
+        client.rpc_expect_ok("stickers.list", json!({})).await["stickers"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
 
     // --- 5. Seed session with inline PNG + STMM + journal, then test Vault (5 verbs) & Media Scrub (1 verb) ---
     let inline_img_content = format!("Look at this pic: data:image/png;base64,{png_b64}");
@@ -1017,7 +1010,12 @@ async fn e2e_ws_cards_onboarding_models_stickers_vault_and_media_scrub() {
     assert!(v_status["stats"]["chats"]["sessions"].as_u64().unwrap() >= 1);
     assert!(v_status["stats"]["chats"]["messages"].as_u64().unwrap() >= 1);
     assert!(v_status["stats"]["memory"]["summaries"].as_u64().unwrap() >= 1);
-    assert!(v_status["stats"]["memory"]["journalEntries"].as_u64().unwrap() >= 1);
+    assert!(
+        v_status["stats"]["memory"]["journalEntries"]
+            .as_u64()
+            .unwrap()
+            >= 1
+    );
 
     // vault.secret_key_policy
     let policy = client
@@ -1051,7 +1049,10 @@ async fn e2e_ws_cards_onboarding_models_stickers_vault_and_media_scrub() {
             json!({ "domains": ["chats", "memory", "characters"] }),
         )
         .await;
-    let archive_b64 = collected["archive"].as_str().expect("archive b64").to_string();
+    let archive_b64 = collected["archive"]
+        .as_str()
+        .expect("archive b64")
+        .to_string();
     assert!(collected["bytes"].as_u64().unwrap() > 0);
 
     let inspected = client
@@ -1127,7 +1128,10 @@ async fn e2e_ws_sessions_history_memory_and_dating_sim() {
             }),
         )
         .await;
-    let sess_id = created["sessionId"].as_str().expect("sessionId").to_string();
+    let sess_id = created["sessionId"]
+        .as_str()
+        .expect("sessionId")
+        .to_string();
     assert_eq!(created["title"], "Evening Chat");
     assert_eq!(created["metadata"]["characterId"], "char-hiyori");
     assert_eq!(created["metadata"]["universeId"], "univ-tokyo");
@@ -1244,7 +1248,10 @@ async fn e2e_ws_sessions_history_memory_and_dating_sim() {
     assert_eq!(hist_all["truncated"], false);
 
     let hist_page1 = client
-        .rpc_expect_ok("chat.history", json!({ "session_id": import_id, "limit": 2 }))
+        .rpc_expect_ok(
+            "chat.history",
+            json!({ "session_id": import_id, "limit": 2 }),
+        )
         .await;
     assert_eq!(hist_page1["truncated"], true);
     let page1_msgs = hist_page1["messages"].as_array().unwrap();
@@ -1295,7 +1302,10 @@ async fn e2e_ws_sessions_history_memory_and_dating_sim() {
             json!({ "session_id": import_id, "at_index": 2 }),
         )
         .await;
-    let forked_id = forked["session_id"].as_str().expect("forked id").to_string();
+    let forked_id = forked["session_id"]
+        .as_str()
+        .expect("forked id")
+        .to_string();
     assert_ne!(forked_id, import_id);
     let forked_hist = client
         .rpc_expect_ok("chat.history", json!({ "session_id": forked_id }))
@@ -1468,7 +1478,10 @@ async fn e2e_ws_sessions_history_memory_and_dating_sim() {
     assert_eq!(chips.len(), 1);
     assert_eq!(chips[0]["id"], "chip-1");
     assert_eq!(chips[0]["universe_id"], "univ-tokyo");
-    assert!(chips[0]["chip_json"].as_str().unwrap().contains("stargazer"));
+    assert!(chips[0]["chip_json"]
+        .as_str()
+        .unwrap()
+        .contains("stargazer"));
 
     let echo_del = client
         .rpc_expect_ok("echo.delete", json!({ "id": "chip-1" }))

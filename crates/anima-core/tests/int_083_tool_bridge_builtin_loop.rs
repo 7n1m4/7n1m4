@@ -10,10 +10,10 @@
 #[path = "../src/tool_bridge.rs"]
 mod tool_bridge;
 
-use tool_bridge::parse_bridge_arguments;
 use anima_core::cards::AiriGenerationKnown;
 use anima_core::ChatStatus;
 use serde_json::{Map, Value};
+use tool_bridge::parse_bridge_arguments;
 
 #[test]
 fn empty_and_blank_arguments_yield_empty_map() {
@@ -102,10 +102,7 @@ fn unparseable_input_returns_empty_map() {
 #[test]
 fn allowed_tools_serde_round_trip_preserves_web_search_acl() {
     let known = AiriGenerationKnown {
-        allowed_tools: Some(vec![
-            "web_search".to_string(),
-            "mcp_web_search".to_string(),
-        ]),
+        allowed_tools: Some(vec!["web_search".to_string(), "mcp_web_search".to_string()]),
         ..Default::default()
     };
     let json = serde_json::to_string(&known).unwrap();
@@ -118,18 +115,16 @@ fn allowed_tools_serde_round_trip_preserves_web_search_acl() {
     );
     let back: AiriGenerationKnown = serde_json::from_str(&json).unwrap();
     assert_eq!(known, back);
-    assert!(
-        back.allowed_tools
-            .as_ref()
-            .unwrap()
-            .contains(&"web_search".to_string())
-    );
-    assert!(
-        back.allowed_tools
-            .as_ref()
-            .unwrap()
-            .contains(&"mcp_web_search".to_string())
-    );
+    assert!(back
+        .allowed_tools
+        .as_ref()
+        .unwrap()
+        .contains(&"web_search".to_string()));
+    assert!(back
+        .allowed_tools
+        .as_ref()
+        .unwrap()
+        .contains(&"mcp_web_search".to_string()));
 }
 
 #[test]
@@ -138,8 +133,14 @@ fn chat_status_serializes_in_kebab_case() {
         serde_json::to_string(&ChatStatus::WaitingOnTool).unwrap(),
         "\"waiting-on-tool\""
     );
-    assert_eq!(serde_json::to_string(&ChatStatus::Error).unwrap(), "\"error\"");
-    assert_eq!(serde_json::to_string(&ChatStatus::Idle).unwrap(), "\"idle\"");
+    assert_eq!(
+        serde_json::to_string(&ChatStatus::Error).unwrap(),
+        "\"error\""
+    );
+    assert_eq!(
+        serde_json::to_string(&ChatStatus::Idle).unwrap(),
+        "\"idle\""
+    );
     assert_eq!(
         serde_json::to_string(&ChatStatus::Streaming).unwrap(),
         "\"streaming\""

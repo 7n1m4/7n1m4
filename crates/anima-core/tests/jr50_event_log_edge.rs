@@ -25,6 +25,14 @@ fn fresh_service_is_empty() {
     let log = EventLogService::new();
     assert!(log.recent(10).is_empty());
     assert!(log.recent_text(10).is_empty());
+
+    // A newly constructed log stays empty even after another log receives
+    // events: the ring is per instance, not shared process state.
+    let other = EventLogService::new();
+    other.append(make_event("e1", 1000, "elsewhere"));
+    assert_eq!(other.recent(10).len(), 1);
+    assert!(log.recent(10).is_empty());
+    assert!(log.recent_text(10).is_empty());
 }
 
 #[test]
@@ -58,7 +66,11 @@ fn over_500_events_evict_oldest_first() {
     let mut ids = Vec::new();
     for i in 0..600 {
         ids.push(format!("ev-{i}"));
-        log.append(make_event(&format!("ev-{i}"), i as i64, &format!("summary {i}")));
+        log.append(make_event(
+            &format!("ev-{i}"),
+            i as i64,
+            &format!("summary {i}"),
+        ));
     }
 
     let recent = log.recent(600);
@@ -89,7 +101,11 @@ fn recent_text_formats_stored_events() {
     assert!(!text.is_empty());
     let lines: Vec<&str> = text.lines().collect();
     assert_eq!(lines.len(), 2);
-    assert!(lines[0].contains("beta"), "newest first: got {:?}", lines[0]);
+    assert!(
+        lines[0].contains("beta"),
+        "newest first: got {:?}",
+        lines[0]
+    );
     assert!(lines[1].contains("alpha"));
     assert!(lines[0].starts_with("• ["));
     assert!(lines[1].starts_with("• ["));
@@ -99,7 +115,11 @@ fn recent_text_formats_stored_events() {
 fn clear_empties_all_entries() {
     let log = EventLogService::new();
     for i in 0..10 {
-        log.append(make_event(&format!("c-{i}"), i as i64, &format!("c-summary {i}")));
+        log.append(make_event(
+            &format!("c-{i}"),
+            i as i64,
+            &format!("c-summary {i}"),
+        ));
     }
     assert_eq!(log.recent(10).len(), 10);
 

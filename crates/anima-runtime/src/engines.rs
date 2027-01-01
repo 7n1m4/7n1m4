@@ -239,11 +239,17 @@ pub fn is_safe_recording_label(label: &str) -> bool {
     }
     let lower = label.to_ascii_lowercase();
     !lower.contains("://")
-        && !lower.split(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_')
-            .any(|word| word == "bearer" || ["sk-", "ghp_", "github_pat_"].iter().any(|prefix| word.starts_with(prefix)))
-        && !label.match_indices(['=', ':']).any(|(index, _)| {
-            anima_core::providers::is_secret_config_key(&label[..index])
-        })
+        && !lower
+            .split(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_')
+            .any(|word| {
+                word == "bearer"
+                    || ["sk-", "ghp_", "github_pat_"]
+                        .iter()
+                        .any(|prefix| word.starts_with(prefix))
+            })
+        && !label
+            .match_indices(['=', ':'])
+            .any(|(index, _)| anima_core::providers::is_secret_config_key(&label[..index]))
 }
 
 // Preparing a retained native client is reserved for actual transcription.
@@ -480,18 +486,23 @@ impl VoiceRoute {
     /// Resolve the saved route before consent, without opening a model or a device.
     pub async fn transcription_destination(&self) -> Result<TranscriptionDestination, VoiceError> {
         let route = self.clone();
-        let destination = self.handle.write(move |services| {
-            route.check_input()?;
-            let (settings, account) = transcription_account(services, None)?;
-            let hint = hearing_model(&settings)?;
-            let Identity { family, instance } = account.identity;
-            if family == "whisper-local" {
-                return Ok::<_, VoiceError>(TranscriptionDestination::LocalWhisper);
-            }
-            cloud_stt(&family, &account.config, hint)?;
-            let instance = if instance.is_empty() { "*" } else { &instance };
-            Ok(TranscriptionDestination::Remote { selector: format!("{family}:{instance}") })
-        }).await?;
+        let destination = self
+            .handle
+            .write(move |services| {
+                route.check_input()?;
+                let (settings, account) = transcription_account(services, None)?;
+                let hint = hearing_model(&settings)?;
+                let Identity { family, instance } = account.identity;
+                if family == "whisper-local" {
+                    return Ok::<_, VoiceError>(TranscriptionDestination::LocalWhisper);
+                }
+                cloud_stt(&family, &account.config, hint)?;
+                let instance = if instance.is_empty() { "*" } else { &instance };
+                Ok(TranscriptionDestination::Remote {
+                    selector: format!("{family}:{instance}"),
+                })
+            })
+            .await?;
         self.check_input()?;
         Ok(destination)
     }
@@ -782,11 +793,19 @@ fn account(
             }
             // A physical star is not addressable as an exact account. Never
             // describe it as the empty instance when reviewing a recording.
-            if family == "whisper-local" || crate::provider_tools::cloud_transcription(family).is_some() {
+            if family == "whisper-local"
+                || crate::provider_tools::cloud_transcription(family).is_some()
+            {
                 let id = &row.instance_id;
-                if !id.is_empty() && (id == "*" || !is_safe_recording_label(id)
-                    || id.strip_prefix(family).is_some_and(|rest| rest.starts_with(':'))
-                    || crate::provider_tools::Secrets::from_config(&row.config).contains_in_metadata(id)) {
+                if !id.is_empty()
+                    && (id == "*"
+                        || !is_safe_recording_label(id)
+                        || id
+                            .strip_prefix(family)
+                            .is_some_and(|rest| rest.starts_with(':'))
+                        || crate::provider_tools::Secrets::from_config(&row.config)
+                            .contains_in_metadata(id))
+                {
                     return Err(VoiceError::Unavailable);
                 }
             }

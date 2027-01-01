@@ -565,15 +565,29 @@ async fn openrouter_http_500_maps_to_provider_error() {
     }])
     .await;
 
-    let client = build_openrouter_client(&server, Some("sk-server-error"));
+    let key = "sk-server-error";
+    let bearer = format!("Bearer {key}");
+    let client = build_openrouter_client(&server, Some(key));
     let opts = SynthesizeOptions::default();
     let result = client.synthesize("hello", "alloy", &opts).await;
     let err = match result {
         Ok(_) => panic!("500 must fail"),
         Err(e) => e,
     };
-    assert!(matches!(err, SpeechError::Provider(_)));
-    assert_eq!(server.requests().len(), 1);
+    let SpeechError::Provider(message) = &err else {
+        panic!("expected a provider error for HTTP 500");
+    };
+    let expected = r#"openrouter-audio-speech answered 500 for chat/completions: {"error":{"message":"Internal server error"}}"#;
+    assert!(message == expected, "unexpected 500 diagnostic");
+    for text in [message.as_str(), &err.to_string(), &format!("{err:?}")] {
+        assert!(
+            !text.contains(key) && !text.contains(&bearer),
+            "API key must never appear in the error: {text}"
+        );
+    }
+    let requests = server.requests();
+    assert_eq!(requests.len(), 1);
+    assert!(requests[0].method == "POST" && requests[0].path == "/chat/completions");
 }
 
 // ---- OpenRouter: empty body ----

@@ -222,7 +222,6 @@ mod tdd_w017_tests {
         assert_eq!(c.full_url(), "http://127.0.0.1:4315/tts/speak");
     }
 
-
     #[tokio::test]
     async fn happy_path_defaults_headers_body_and_bytes() {
         let payload = [0u8, 1, 2, 250, 255];
@@ -517,7 +516,6 @@ mod tdd_w017_tests {
             );
         }
     }
-
 
     #[tokio::test]
     async fn unsupported_fields_in_options_are_ignored() {

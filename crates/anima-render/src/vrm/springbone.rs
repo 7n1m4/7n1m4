@@ -337,7 +337,11 @@ mod tdd_w143_tests {
             [0.75, -4.0, 1.0],
             "sub",
         );
-        assert_vec_close(scale([1.0, -2.0, 3.0], 0.0), [0.0, 0.0, 0.0], "scale by zero");
+        assert_vec_close(
+            scale([1.0, -2.0, 3.0], 0.0),
+            [0.0, 0.0, 0.0],
+            "scale by zero",
+        );
         assert_vec_close(
             scale([1.0, -2.0, 3.0], -2.0),
             [-2.0, 4.0, -6.0],
@@ -407,7 +411,10 @@ mod tdd_w143_tests {
         );
         assert_eq!(single.bone_names, vec!["only".to_string()]);
         assert_eq!(single.points.len(), 1);
-        assert!(single.rest_lengths.is_empty(), "no segments in a single joint");
+        assert!(
+            single.rest_lengths.is_empty(),
+            "no segments in a single joint"
+        );
         assert_vec_close(single.points[0].pos, [1.0, 2.0, 3.0], "single pos");
         assert_vec_close(single.points[0].prev, [1.0, 2.0, 3.0], "single prev == pos");
 
@@ -422,14 +429,27 @@ mod tdd_w143_tests {
             0.05,
         );
         assert_eq!(multi.rest_lengths.len(), 2);
-        assert!((multi.rest_lengths[0] - 5.0).abs() < 1e-6, "segment 0 = 3-4-5");
-        assert!((multi.rest_lengths[1] - 12.0).abs() < 1e-6, "segment 1 = 12");
+        assert!(
+            (multi.rest_lengths[0] - 5.0).abs() < 1e-6,
+            "segment 0 = 3-4-5"
+        );
+        assert!(
+            (multi.rest_lengths[1] - 12.0).abs() < 1e-6,
+            "segment 1 = 12"
+        );
         for (pt, o) in multi.points.iter().zip(rest.iter()) {
             assert_vec_close(pt.pos, *o, "multi pos");
             assert_vec_close(pt.prev, *o, "multi prev == pos");
         }
         // Degenerate coincident offsets yield a zero rest length, not a panic/NaN.
-        let coincident = SpringChain::new(vec!["x".into(), "y".into()], &[[0.0; 3]; 2], 0.0, 0.0, [0.0, 1.0, 0.0], 0.0);
+        let coincident = SpringChain::new(
+            vec!["x".into(), "y".into()],
+            &[[0.0; 3]; 2],
+            0.0,
+            0.0,
+            [0.0, 1.0, 0.0],
+            0.0,
+        );
         assert_eq!(coincident.rest_lengths, vec![0.0]);
     }
 
@@ -450,11 +470,23 @@ mod tdd_w143_tests {
             0.0,
         );
         single.tick(1.0 / 60.0, Some(([0.0, 0.0, 0.0], 2.0)));
-        assert_vec_close(single.points[0].pos, [0.0, 0.0, 0.0], "single pos unchanged");
-        assert_vec_close(single.points[0].prev, [0.0, 0.0, 0.0], "single prev unchanged");
+        assert_vec_close(
+            single.points[0].pos,
+            [0.0, 0.0, 0.0],
+            "single pos unchanged",
+        );
+        assert_vec_close(
+            single.points[0].prev,
+            [0.0, 0.0, 0.0],
+            "single prev unchanged",
+        );
         // Even a huge dt is a no-op for a sub-two-point chain.
         single.tick(100.0, None);
-        assert_vec_close(single.points[0].pos, [0.0, 0.0, 0.0], "single pos unchanged after huge dt");
+        assert_vec_close(
+            single.points[0].pos,
+            [0.0, 0.0, 0.0],
+            "single pos unchanged after huge dt",
+        );
     }
 
     #[test]
@@ -584,7 +616,11 @@ mod tdd_w143_tests {
         sim.points[1].prev = [0.0, 0.0, 0.0];
         sim.tick(1.0 / 60.0, None);
         let tip = sim.points[1];
-        assert_vec_close(tip.pos, [1.0, 0.0, 0.0], "excess drag zeros velocity, tip stays");
+        assert_vec_close(
+            tip.pos,
+            [1.0, 0.0, 0.0],
+            "excess drag zeros velocity, tip stays",
+        );
         assert_vec_close(tip.prev, [1.0, 0.0, 0.0], "prev updated to pre-step pos");
         assert!(
             tip.pos[0] > 0.0,
@@ -605,7 +641,11 @@ mod tdd_w143_tests {
         );
         free.points[1].prev = [0.0, 0.0, 0.0];
         free.tick(1.0 / 60.0, None);
-        assert_vec_close(free.points[1].prev, [1.0, 0.0, 0.0], "free prev == pre-step pos");
+        assert_vec_close(
+            free.points[1].prev,
+            [1.0, 0.0, 0.0],
+            "free prev == pre-step pos",
+        );
         // Constraint restores unit distance from the pinned root.
         assert!(
             (dist(free.points[0].pos, free.points[1].pos) - 1.0).abs() < 1e-6,

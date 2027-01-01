@@ -14,12 +14,6 @@ use std::ffi::{CStr, CString};
 use std::fs;
 use std::path::Path;
 
-use anima_render::live2d_native::{
-    anima_live2d_bundle_destroy, anima_live2d_bundle_eval_params, anima_live2d_bundle_load,
-    anima_live2d_bundle_moc, anima_live2d_bundle_output_page, anima_live2d_bundle_rasterize,
-    anima_live2d_bundle_set_lip_sync, anima_live2d_bundle_set_options, AnimaLive2dBundle,
-    AnimaLive2dDrawable, AnimaLive2dParam,
-};
 use anima_render::live2d_native::model3::{
     load_live2d_model, load_model, parse_expression_json, ExpressionBlend, Live2dModel,
 };
@@ -27,6 +21,12 @@ use anima_render::live2d_native::motion::{
     evaluate_curve, motion_time, parse_motion_json, Live2dOptions,
 };
 use anima_render::live2d_native::raster::{CanvasMapping, OUTPUT_SIZE};
+use anima_render::live2d_native::{
+    anima_live2d_bundle_destroy, anima_live2d_bundle_eval_params, anima_live2d_bundle_load,
+    anima_live2d_bundle_moc, anima_live2d_bundle_output_page, anima_live2d_bundle_rasterize,
+    anima_live2d_bundle_set_lip_sync, anima_live2d_bundle_set_options, AnimaLive2dBundle,
+    AnimaLive2dDrawable, AnimaLive2dParam,
+};
 
 /// Write one file under `root`, creating parents.
 fn write_file(root: &Path, rel: &str, bytes: &[u8]) {
@@ -114,7 +114,11 @@ fn write_bundle(root: &Path) {
         "motions/idle.motion3.json",
         idle_motion().to_string().as_bytes(),
     );
-    write_file(root, "model.model3.json", model_doc().to_string().as_bytes());
+    write_file(
+        root,
+        "model.model3.json",
+        model_doc().to_string().as_bytes(),
+    );
 }
 
 /// Load a bundle through the frozen C ABI; panics on failure.
@@ -131,9 +135,12 @@ unsafe fn load_bundle(path: &Path) -> *mut AnimaLive2dBundle {
             err.len(),
         )
     };
-    assert_eq!(rc, 0, "bundle load rc {rc}: {}", unsafe {
-        CStr::from_ptr(err.as_ptr())
-    }.to_string_lossy());
+    assert_eq!(
+        rc,
+        0,
+        "bundle load rc {rc}: {}",
+        unsafe { CStr::from_ptr(err.as_ptr()) }.to_string_lossy()
+    );
     assert!(!out.is_null(), "load succeeded but bundle pointer is null");
     out
 }
@@ -222,9 +229,17 @@ fn motion_pipeline_parse_evaluate_loop_and_clamp() {
     let idle = model.idle_motion.unwrap();
     assert!(idle.is_loop);
     assert_eq!(idle.duration, 2.0);
-    let at_1s = idle.evaluate("Parameter", "ParamAngleX", motion_time(idle.duration, idle.is_loop, 1.0));
+    let at_1s = idle.evaluate(
+        "Parameter",
+        "ParamAngleX",
+        motion_time(idle.duration, idle.is_loop, 1.0),
+    );
     assert_eq!(at_1s, Some(5.0), "loop-wrapped midpoint");
-    let wrapped = idle.evaluate("Parameter", "ParamAngleX", motion_time(idle.duration, idle.is_loop, 3.0));
+    let wrapped = idle.evaluate(
+        "Parameter",
+        "ParamAngleX",
+        motion_time(idle.duration, idle.is_loop, 3.0),
+    );
     assert_eq!(wrapped, Some(5.0), "t=3s loops to t=1s");
     assert!(idle.evaluate("Parameter", "ParamMissing", 1.0).is_none());
     assert!(idle.evaluate("parameter", "ParamAngleX", 1.0).is_none());
@@ -315,7 +330,9 @@ fn c_abi_load_failure_contract_is_loud() {
     };
     assert_eq!(rc, ERR);
     assert!(out2.is_null());
-    assert!(!unsafe { CStr::from_ptr(err2.as_ptr()) }.to_string_lossy().is_empty());
+    assert!(!unsafe { CStr::from_ptr(err2.as_ptr()) }
+        .to_string_lossy()
+        .is_empty());
 }
 
 // 6 — The frozen C ABI success path: load writes a live bundle, the
@@ -443,16 +460,7 @@ fn c_abi_rasterize_and_output_page_pipeline() {
         indices: indices.as_ptr(),
     };
     let rc = unsafe {
-        anima_live2d_bundle_rasterize(
-            bundle,
-            512.0,
-            512.0,
-            256.0,
-            256.0,
-            256.0,
-            &drawable,
-            1,
-        )
+        anima_live2d_bundle_rasterize(bundle, 512.0, 512.0, 256.0, 256.0, 256.0, &drawable, 1)
     };
     assert_eq!(rc, OK, "rasterize a visible quad succeeds");
     let mut w = 0u32;
@@ -465,7 +473,11 @@ fn c_abi_rasterize_and_output_page_pipeline() {
     assert_eq!(len, OUTPUT_SIZE as usize * OUTPUT_SIZE as usize * 4);
     let page = unsafe { std::slice::from_raw_parts(ptr, len) };
     let center = (256 * OUTPUT_SIZE as usize + 256) * 4;
-    assert_eq!(&page[center..center + 4], &[255, 0, 0, 255], "red texture paints the center");
+    assert_eq!(
+        &page[center..center + 4],
+        &[255, 0, 0, 255],
+        "red texture paints the center"
+    );
     // Null-bundle rasterization fails loudly.
     assert_ne!(
         unsafe {
@@ -519,7 +531,10 @@ fn rust_bundle_layer_has_no_cubism_core_and_fails_loudly() {
     assert_ne!(rc, OK);
     assert!(out.is_null());
     let text = unsafe { CStr::from_ptr(err.as_ptr()) }.to_string_lossy();
-    assert!(!text.trim().is_empty(), "loud diagnostic expected, got {text:?}");
+    assert!(
+        !text.trim().is_empty(),
+        "loud diagnostic expected, got {text:?}"
+    );
 
     // Queries against a null bundle fail loudly too: no fabricated page.
     let mut w = 0u32;
@@ -566,7 +581,10 @@ fn unauthored_expression_and_empty_model_degrade_deterministically() {
     evaluator.set_emotion("  HaPpY ", 1.0);
     evaluator.eval_params(&model, &options, 1.0, &mut params);
     assert_eq!(evaluator.emotion_tag, "happy");
-    assert_eq!(evaluator.expression_weight, 0.0, "unauthored tag never fades in");
+    assert_eq!(
+        evaluator.expression_weight, 0.0,
+        "unauthored tag never fades in"
+    );
     assert_eq!(params[0].4, 0.0, "no motion: default held and clamped");
     assert_eq!(params[1].4, 0.0, "no lip-sync: default held");
 
@@ -589,7 +607,10 @@ fn unauthored_expression_and_empty_model_degrade_deterministically() {
     )
     .unwrap();
     assert_eq!(page.len(), OUTPUT_SIZE as usize * OUTPUT_SIZE as usize * 4);
-    assert!(page.iter().all(|&b| b == 0), "empty texture set yields a clear page");
+    assert!(
+        page.iter().all(|&b| b == 0),
+        "empty texture set yields a clear page"
+    );
 }
 
 // 11 — The Cubism Core contract is a C++ backend property, never a
@@ -622,19 +643,19 @@ fn parsing_failures_never_claim_a_missing_cubism_core() {
     assert!(!err.contains("Cubism Core not present"));
 
     // Expression parsing failures likewise.
-    let err = parse_expression_json("X", b"{ not json").unwrap_err().to_string();
+    let err = parse_expression_json("X", b"{ not json")
+        .unwrap_err()
+        .to_string();
     assert!(!err.contains("Cubism Core not present"));
 
     // The one place the contract IS asserted — the C++ spine backend's
     // missing-runtime mapping — only fires for that backend's own
     // loud message; the Rust Live2D pipeline above never emits it.
     let contract_message = "Cubism Core not present";
-    assert!(
-        !load_model(dir.path())
-            .unwrap_err()
-            .to_string()
-            .contains(contract_message)
-    );
+    assert!(!load_model(dir.path())
+        .unwrap_err()
+        .to_string()
+        .contains(contract_message));
 }
 
 // 12 — Options and motion-document pipeline: camelCase options parse,
@@ -644,7 +665,10 @@ fn parsing_failures_never_claim_a_missing_cubism_core() {
 #[test]
 fn options_and_motion_document_validation_pipeline() {
     // Direct options pipeline: defaults, clamping, loud rejection.
-    assert_eq!(Live2dOptions::from_json(None).unwrap(), Live2dOptions::default());
+    assert_eq!(
+        Live2dOptions::from_json(None).unwrap(),
+        Live2dOptions::default()
+    );
     let clamped = Live2dOptions::from_json(Some(r#"{"live2dFollowSpeed": 9.0}"#)).unwrap();
     assert_eq!(clamped.live2d_follow_speed, 1.0);
     assert!(Live2dOptions::from_json(Some("{ not json")).is_err());
@@ -661,7 +685,10 @@ fn options_and_motion_document_validation_pipeline() {
         assert_eq!(anima_live2d_bundle_set_options(bundle, good.as_ptr()), OK);
         let bad = CString::new("{ not json").unwrap();
         assert_eq!(anima_live2d_bundle_set_options(bundle, bad.as_ptr()), ERR);
-        assert_eq!(anima_live2d_bundle_set_options(bundle, std::ptr::null()), OK);
+        assert_eq!(
+            anima_live2d_bundle_set_options(bundle, std::ptr::null()),
+            OK
+        );
         // The bundle still serves its moc after rejected options.
         let mut ptr: *const u8 = std::ptr::null();
         let mut len: usize = 0;

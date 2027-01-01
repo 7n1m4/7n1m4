@@ -20,7 +20,7 @@ cargo run --locked -p anima-app --bin anima -- --profile "$(mktemp -d)"
 Keep the directory path if you want to reopen that preview. Do not point it at
 an installed profile. No Flutter client, Anima service, pairing or gateway is
 needed. Rune views call typed runtime operations in the same process. For
-an offscreen preview without a live session, see [Rune PNG snapshots](./docs/agents/hillclimb-runbook.md#inspect-a-rune-png-without-driving-the-desktop).
+an offscreen preview without a live session, see [the wave cycle skill](./.agents/skills/anima-wave-parity/SKILL.md).
 
 For chat, open **Providers** and select a local engine or an account that uses
 an OpenAI-compatible API. Configure transcription and speech separately in
@@ -37,8 +37,8 @@ remains a regression reference until cutover, not a fallback in the Rust app.
 ## Legacy reference: Flutter and the Rust daemon
 
 The earlier build connects Flutter to a separate service over an authenticated
-WebSocket. See the [gateway design](./docs/design-daemon-gateway.md) and
-[Flutter client contract](./docs/design-flutter-godot-pivot.md). The scope and
+WebSocket. See the [gateway protocol skill](./.agents/skills/anima-gateway-websocket-protocol/SKILL.md).
+The scope and
 two-terminal instructions below describe that build only.
 
 - **Chat and continuity.** The client can stream replies, cancel a turn and browse
@@ -122,7 +122,7 @@ flutter run -d linux
 
 Run checks for the affected component. For broader changes, see
 [AGENTS.md §8](./AGENTS.md#8-proportional-validation) and the
-[verification guide](./.agents/skills/airi-codebase-verification/SKILL.md).
+[verification guide](./.agents/skills/anima-codebase-verification/SKILL.md).
 
 ### Native checks
 
@@ -170,7 +170,7 @@ third checks the Dart codec.
   action to its runtime owner and back. Update the checklist with actual evidence.
 - Preserve local-first ownership. Route shared changes through the runtime.
   A hosted provider can receive request data, so review its terms before use.
-- For the legacy build, keep the [gateway trust gates](./.agents/skills/airi-gateway-websocket-protocol/SKILL.md).
+- For the legacy build, keep the [gateway trust gates](./.agents/skills/anima-gateway-websocket-protocol/SKILL.md).
   Authenticate even on loopback. Beyond loopback, use `wss://` and verify the daemon's
   CA certificate. Keep the gateway off the public internet.
 - Gated operations require explicit `allowActions` permission. A non-loopback bind

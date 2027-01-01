@@ -21,13 +21,28 @@ fn listening() -> (TcpListener, u16) {
 
 #[test]
 fn malformed_hosts_and_ports_are_rejected_before_any_lookup() {
-    for host in ["", "   ", "http://localhost", "host:34197", "a..b", "-a", "ho st", "9.9.9.9/24"] {
-        assert!(Endpoint::parse(host, 34197).is_err(), "accepted host {host:?}");
+    for host in [
+        "",
+        "   ",
+        "http://localhost",
+        "host:34197",
+        "a..b",
+        "-a",
+        "ho st",
+        "9.9.9.9/24",
+    ] {
+        assert!(
+            Endpoint::parse(host, 34197).is_err(),
+            "accepted host {host:?}"
+        );
     }
     assert!(Endpoint::parse("factorio.example", 0).is_err());
     assert!(Endpoint::parse("127.0.0.1", 0).is_err());
     for host in ["127.0.0.1", "::1", "factorio.example", "my-server.local"] {
-        assert!(Endpoint::parse(host, 34197).is_ok(), "rejected host {host:?}");
+        assert!(
+            Endpoint::parse(host, 34197).is_ok(),
+            "rejected host {host:?}"
+        );
     }
 }
 
@@ -51,21 +66,17 @@ async fn a_listening_loopback_server_is_reachable_and_a_closed_port_is_not() {
     let handle = runtime.handle();
 
     let (listener, open_port) = listening();
-    assert!(
-        handle
-            .check_factorio_reachability("127.0.0.1".into(), open_port)
-            .await
-            .unwrap()
-    );
+    assert!(handle
+        .check_factorio_reachability("127.0.0.1".into(), open_port)
+        .await
+        .unwrap());
     let (_stream, _) = listener.accept().unwrap();
 
     drop(listener);
-    assert!(
-        !handle
-            .check_factorio_reachability("127.0.0.1".into(), open_port)
-            .await
-            .unwrap()
-    );
+    assert!(!handle
+        .check_factorio_reachability("127.0.0.1".into(), open_port)
+        .await
+        .unwrap());
 }
 
 #[tokio::test]

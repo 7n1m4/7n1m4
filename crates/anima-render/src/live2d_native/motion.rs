@@ -1257,14 +1257,19 @@ mod tdd_w153_tests {
             evaluate_curve(&crossing_zero, 1.5).unwrap(),
             0.0
         ));
-        assert!(w153_close(evaluate_curve(&crossing_zero, 2.0).unwrap(), 2.0));
+        assert!(w153_close(
+            evaluate_curve(&crossing_zero, 2.0).unwrap(),
+            2.0
+        ));
     }
 
     #[test]
     fn w153_evaluate_curve_bezier_after_linear_continues() {
         // Linear (0,0)->(1,10), then Bezier to (4,20): at t=2.5, u=0.5
         // gives B_t=2.5 and B_v=0.125*10+0.375*10+0.375*20+0.125*20=15.
-        let segs = [0.0, 0.0, 0.0, 1.0, 10.0, 1.0, 2.0, 10.0, 3.0, 20.0, 4.0, 20.0];
+        let segs = [
+            0.0, 0.0, 0.0, 1.0, 10.0, 1.0, 2.0, 10.0, 3.0, 20.0, 4.0, 20.0,
+        ];
         assert!(w153_close(evaluate_curve(&segs, 1.0).unwrap(), 10.0));
         assert!(w153_close(evaluate_curve(&segs, 2.5).unwrap(), 15.0));
         assert!(w153_close(evaluate_curve(&segs, 4.0).unwrap(), 20.0));
@@ -1379,12 +1384,16 @@ mod tdd_w153_tests {
             Live2dOptions::default()
         );
         assert!(Live2dOptions::default().shadow_enabled());
-        assert!(!Live2dOptions::from_json(Some(r#"{"live2dShadowEnabled": false}"#))
-            .unwrap()
-            .shadow_enabled());
-        assert!(Live2dOptions::from_json(Some(r#"{"live2dShadowEnabled": true}"#))
-            .unwrap()
-            .shadow_enabled());
+        assert!(
+            !Live2dOptions::from_json(Some(r#"{"live2dShadowEnabled": false}"#))
+                .unwrap()
+                .shadow_enabled()
+        );
+        assert!(
+            Live2dOptions::from_json(Some(r#"{"live2dShadowEnabled": true}"#))
+                .unwrap()
+                .shadow_enabled()
+        );
 
         let opts = Live2dOptions::from_json(Some(
             r#"{"live2dIdleAnimationEnabled": false, "live2dAutoBlinkEnabled": false,

@@ -5,10 +5,8 @@
 //! Covers: invalid/corrupt PMX load rejection, missing path error, viewport
 //! (render scale) bounds, and backend availability/capability checks.
 
-use anima_render::mmd_native::{MmdNativeError, MorphSlot, MmdNativeRenderer};
-use anima_render::contract::{
-    airi_render_handle, backend::BackendKind, ffi::TextureRegistry,
-};
+use anima_render::contract::{airi_render_handle, backend::BackendKind, ffi::TextureRegistry};
+use anima_render::mmd_native::{MmdNativeError, MmdNativeRenderer, MorphSlot};
 use std::ffi::c_void;
 use std::path::Path;
 
@@ -267,20 +265,32 @@ fn load_with_options_clamps_output_surface() {
     // Huge scale clamps to 2048.
     let mut r = renderer();
     let (handle, _) = r
-        .load_with_options(path.to_str().expect("utf8"), Some(r#"{"mmdRenderScale": 100.0}"#))
+        .load_with_options(
+            path.to_str().expect("utf8"),
+            Some(r#"{"mmdRenderScale": 100.0}"#),
+        )
         .expect("load huge scale");
     let pages = r.pages(handle).expect("pages");
-    let output = pages.iter().find(|p| p.name == "mmd-output").expect("output page");
+    let output = pages
+        .iter()
+        .find(|p| p.name == "mmd-output")
+        .expect("output page");
     assert_eq!(output.width, 2048);
     assert_eq!(output.height, 2048);
 
     // Zero/negative scale clamps to the 51 px minimum.
     let mut r = renderer();
     let (handle, _) = r
-        .load_with_options(path.to_str().expect("utf8"), Some(r#"{"mmdRenderScale": 0.0}"#))
+        .load_with_options(
+            path.to_str().expect("utf8"),
+            Some(r#"{"mmdRenderScale": 0.0}"#),
+        )
         .expect("load zero scale");
     let pages = r.pages(handle).expect("pages");
-    let output = pages.iter().find(|p| p.name == "mmd-output").expect("output page");
+    let output = pages
+        .iter()
+        .find(|p| p.name == "mmd-output")
+        .expect("output page");
     assert_eq!(output.width, 51);
     assert_eq!(output.height, 51);
 
@@ -288,7 +298,10 @@ fn load_with_options_clamps_output_surface() {
     let mut r = renderer();
     let (handle, _) = r.load(path.to_str().expect("utf8")).expect("load default");
     let pages = r.pages(handle).expect("pages");
-    let output = pages.iter().find(|p| p.name == "mmd-output").expect("output page");
+    let output = pages
+        .iter()
+        .find(|p| p.name == "mmd-output")
+        .expect("output page");
     assert_eq!(output.width, 512);
     assert_eq!(output.height, 512);
 }
@@ -297,13 +310,23 @@ fn load_with_options_clamps_output_surface() {
 fn load_with_options_invalid_json_uses_defaults() {
     let dir = tempfile::tempdir().expect("dir");
     let path = write_pmx(dir.path(), "opts.pmx", &[("あ", "a")]);
-    for garbage in ["not json", "{", "42", "null", "true", "{\"mmdRenderScale\": \"big\"}"] {
+    for garbage in [
+        "not json",
+        "{",
+        "42",
+        "null",
+        "true",
+        "{\"mmdRenderScale\": \"big\"}",
+    ] {
         let mut r = renderer();
         let (handle, _) = r
             .load_with_options(path.to_str().expect("utf8"), Some(garbage))
             .expect("load with garbage options must fall back to defaults");
         let pages = r.pages(handle).expect("pages");
-        let output = pages.iter().find(|p| p.name == "mmd-output").expect("output page");
+        let output = pages
+            .iter()
+            .find(|p| p.name == "mmd-output")
+            .expect("output page");
         assert_eq!(output.width, 512, "garbage {garbage:?}");
         assert_eq!(output.height, 512, "garbage {garbage:?}");
     }

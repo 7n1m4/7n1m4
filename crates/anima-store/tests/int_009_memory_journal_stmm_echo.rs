@@ -9,9 +9,9 @@
 //! rather than wall-clock ordering.
 
 use anima_store::{
-    Database, EchoChipRepo, JournalRepo, JournalScope, MemoryEmbeddingRepo,
-    MemoryEmbeddingRecord, RetaggedArtifacts, StoredEchoChip, StoredSummary,
-    SummaryRepo, SummaryScope, retag_universe,
+    retag_universe, Database, EchoChipRepo, JournalRepo, JournalScope, MemoryEmbeddingRecord,
+    MemoryEmbeddingRepo, RetaggedArtifacts, StoredEchoChip, StoredSummary, SummaryRepo,
+    SummaryScope,
 };
 use tempfile::tempdir;
 
@@ -180,7 +180,9 @@ fn scoped_pillars_are_isolated_per_character_and_universe() {
         all.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(),
         vec![j_b_u1.as_str(), j_a_u2.as_str(), j_a_u1.as_str()]
     );
-    assert!(all.iter().all(|e| e.character_id.is_some() && e.universe_id.is_some()));
+    assert!(all
+        .iter()
+        .all(|e| e.character_id.is_some() && e.universe_id.is_some()));
 
     // Summaries: scoped listing and counting per character/universe.
     let s_rows_a_u1 = summaries
@@ -253,7 +255,8 @@ fn scoped_pillars_are_isolated_per_character_and_universe() {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn legacy_null_scope_rows_are_global_for_summaries_and_chips_but_hidden_from_scoped_journal_search() {
+fn legacy_null_scope_rows_are_global_for_summaries_and_chips_but_hidden_from_scoped_journal_search()
+{
     let (_dir, db) = db_in_tmp("legacy-scope");
     let journal = JournalRepo::new(db.clone());
     let summaries = SummaryRepo::new(db.clone());
@@ -273,13 +276,7 @@ fn legacy_null_scope_rows_are_global_for_summaries_and_chips_but_hidden_from_sco
         ))
         .expect("insert legacy summary");
     chips
-        .insert_chip(&chip_row(
-            "chip-legacy",
-            "char-a",
-            None,
-            "{}",
-            2500,
-        ))
+        .insert_chip(&chip_row("chip-legacy", "char-a", None, "{}", 2500))
         .expect("insert legacy chip");
 
     // Journal search uses exact match: a `Some` filter excludes NULL rows.
@@ -328,13 +325,7 @@ fn echo_chip_upsert_and_delete_are_idempotent_and_can_promote_to_scope() {
     let (_dir, db) = db_in_tmp("echo-idempotent");
     let chips = EchoChipRepo::new(db.clone());
 
-    let scoped = chip_row(
-        "chip-1",
-        "char-a",
-        Some("uni-1"),
-        r#"{"v":1}"#,
-        1000,
-    );
+    let scoped = chip_row("chip-1", "char-a", Some("uni-1"), r#"{"v":1}"#, 1000);
     chips.insert_chip(&scoped).expect("insert chip first time");
     // Re-sending the same id replaces the payload in place: one row, new JSON,
     // and the caller-provided created_at is preserved.
@@ -361,7 +352,13 @@ fn echo_chip_upsert_and_delete_are_idempotent_and_can_promote_to_scope() {
     chips
         .insert("chip-2", "char-a", r#"{"legacy":true}"#)
         .expect("insert legacy chip");
-    let promoted = chip_row("chip-2", "char-a", Some("uni-2"), r#"{"legacy":false}"#, 2000);
+    let promoted = chip_row(
+        "chip-2",
+        "char-a",
+        Some("uni-2"),
+        r#"{"legacy":false}"#,
+        2000,
+    );
     chips.insert_chip(&promoted).expect("promote legacy chip");
     assert_eq!(chips.list_by_character("char-a").unwrap().len(), 1);
     let rows = chips.list_by_character("char-a").unwrap();
@@ -432,7 +429,9 @@ fn summary_upsert_and_delete_are_idempotent() {
     assert_eq!(new_day[0].created_at, 2000);
 
     // Upserting the identical snapshot again changes nothing.
-    summaries.upsert(&updated).expect("upsert identical snapshot");
+    summaries
+        .upsert(&updated)
+        .expect("upsert identical snapshot");
     assert_eq!(summaries.count().unwrap(), 1);
     assert_eq!(summaries.list_by_day("2026-03-02").unwrap().len(), 1);
 
@@ -440,7 +439,10 @@ fn summary_upsert_and_delete_are_idempotent() {
     assert!(summaries.delete("sum-1").expect("delete summary"));
     assert!(!summaries.delete("sum-1").expect("delete summary again"));
     assert_eq!(summaries.count().unwrap(), 0);
-    assert!(summaries.list_recent(10).expect("list recent after delete").is_empty());
+    assert!(summaries
+        .list_recent(10)
+        .expect("list recent after delete")
+        .is_empty());
     assert!(summaries
         .list_recent_scoped(10, &summary_scope("char-a", "uni-1"))
         .expect("list scoped after delete")
@@ -474,10 +476,7 @@ fn journal_embedding_index_tracks_entries_and_is_removed_on_delete() {
         .expect("vector entry");
     assert_eq!(with_entry.embedding, Some(vec![0.5, -1.0, 2.0]));
     assert_eq!(with_entry.created_at, with_entry.updated_at);
-    let plain_entry = entries
-        .iter()
-        .find(|e| e.id == plain)
-        .expect("plain entry");
+    let plain_entry = entries.iter().find(|e| e.id == plain).expect("plain entry");
     assert_eq!(plain_entry.embedding, None);
     assert_eq!(plain_entry.created_at, plain_entry.updated_at);
     assert_eq!(with_entry.kind, "note");
@@ -595,7 +594,9 @@ fn summary_embedding_index_requires_live_source_and_current_text() {
         .expect("list candidates after summary delete")
         .is_empty());
     assert_eq!(index.count().unwrap(), 1);
-    assert!(index.delete("summary:sum-1").expect("delete orphan index row"));
+    assert!(index
+        .delete("summary:sum-1")
+        .expect("delete orphan index row"));
     assert_eq!(index.count().unwrap(), 0);
 }
 
@@ -753,22 +754,10 @@ fn retag_universe_moves_journal_summary_and_echo_rows_and_leaves_legacy_alone() 
         .expect("insert legacy summary");
 
     chips
-        .insert_chip(&chip_row(
-            "chip-u1",
-            "char-a",
-            Some("uni-1"),
-            "{}",
-            5000,
-        ))
+        .insert_chip(&chip_row("chip-u1", "char-a", Some("uni-1"), "{}", 5000))
         .expect("insert chip uni1");
     chips
-        .insert_chip(&chip_row(
-            "chip-legacy",
-            "char-a",
-            None,
-            "{}",
-            5100,
-        ))
+        .insert_chip(&chip_row("chip-legacy", "char-a", None, "{}", 5100))
         .expect("insert legacy chip");
 
     let moved = db
@@ -813,7 +802,9 @@ fn retag_universe_moves_journal_summary_and_echo_rows_and_leaves_legacy_alone() 
         .search_scoped(&JournalScope::all(), 10)
         .expect("search journal all after retag");
     assert_eq!(all.len(), 2);
-    assert!(all.iter().any(|e| e.id == j_legacy && e.universe_id.is_none()));
+    assert!(all
+        .iter()
+        .any(|e| e.id == j_legacy && e.universe_id.is_none()));
 
     // Summaries: the scoped row moved with the universe, the legacy row stayed
     // global and therefore remains visible under every scope.
@@ -821,8 +812,12 @@ fn retag_universe_moves_journal_summary_and_echo_rows_and_leaves_legacy_alone() 
         .list_recent_scoped(10, &summary_scope("char-a", "uni-2"))
         .expect("list summary uni2 after retag");
     assert_eq!(s_rows_u2.len(), 2);
-    assert!(s_rows_u2.iter().any(|s| s.id == "sum-u1" && s.universe_id.as_deref() == Some("uni-2")));
-    assert!(s_rows_u2.iter().any(|s| s.id == "sum-legacy" && s.universe_id.is_none()));
+    assert!(s_rows_u2
+        .iter()
+        .any(|s| s.id == "sum-u1" && s.universe_id.as_deref() == Some("uni-2")));
+    assert!(s_rows_u2
+        .iter()
+        .any(|s| s.id == "sum-legacy" && s.universe_id.is_none()));
 
     let s_rows_u1 = summaries
         .list_recent_scoped(10, &summary_scope("char-a", "uni-1"))
@@ -1016,20 +1011,30 @@ fn summary_prune_keeps_newest_days_and_list_by_day_is_oldest_first() {
             created_at,
         )
     };
-    summaries.upsert(&make("sum-1", "2026-01-01", 1000)).expect("insert sum-1");
-    summaries.upsert(&make("sum-2", "2026-01-02", 2000)).expect("insert sum-2");
-    summaries.upsert(&make("sum-3", "2026-01-03", 3000)).expect("insert sum-3");
+    summaries
+        .upsert(&make("sum-1", "2026-01-01", 1000))
+        .expect("insert sum-1");
+    summaries
+        .upsert(&make("sum-2", "2026-01-02", 2000))
+        .expect("insert sum-2");
+    summaries
+        .upsert(&make("sum-3", "2026-01-03", 3000))
+        .expect("insert sum-3");
     // A second summary on the newest day, inserted later.
     summaries
         .upsert(&make("sum-4", "2026-01-03", 3500))
         .expect("insert sum-4");
 
-    let day3 = summaries.list_by_day("2026-01-03").expect("list newest day");
+    let day3 = summaries
+        .list_by_day("2026-01-03")
+        .expect("list newest day");
     assert_eq!(
         day3.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(),
         vec!["sum-3", "sum-4"]
     );
-    let day1 = summaries.list_by_day("2026-01-01").expect("list oldest day");
+    let day1 = summaries
+        .list_by_day("2026-01-01")
+        .expect("list oldest day");
     assert_eq!(day1.len(), 1);
     assert_eq!(day1[0].id, "sum-1");
 
@@ -1042,7 +1047,10 @@ fn summary_prune_keeps_newest_days_and_list_by_day_is_oldest_first() {
     // A smaller limit is respected without changing the ordering.
     let recent_limited = summaries.list_recent(2).expect("list recent limit 2");
     assert_eq!(
-        recent_limited.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(),
+        recent_limited
+            .iter()
+            .map(|s| s.id.as_str())
+            .collect::<Vec<_>>(),
         vec!["sum-4", "sum-3"]
     );
 
@@ -1061,5 +1069,8 @@ fn summary_prune_keeps_newest_days_and_list_by_day_is_oldest_first() {
     // Pruning to zero days removes everything.
     assert_eq!(summaries.prune_over_days(0).expect("prune all"), 3);
     assert_eq!(summaries.count().unwrap(), 0);
-    assert!(summaries.list_recent(10).expect("list recent after prune all").is_empty());
+    assert!(summaries
+        .list_recent(10)
+        .expect("list recent after prune all")
+        .is_empty());
 }

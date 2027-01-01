@@ -320,7 +320,10 @@ mod tdd_w063_tests {
         assert_eq!(redact("sk-abc+/=~._DEF rest"), "*** rest");
         assert_eq!(redact("sk-abc:def"), "***:def");
         assert_eq!(redact("sk-abc!def"), "***!def");
-        assert_eq!(redact("sk-abc(def)"), "*** (def)".replace(" (", "(").as_str());
+        assert_eq!(
+            redact("sk-abc(def)"),
+            "*** (def)".replace(" (", "(").as_str()
+        );
         assert_eq!(token_end(b"abc:/def", 0), 3);
         assert_eq!(token_end(b"+/=~._-x", 0), 8);
         assert_eq!(token_end(b"abc", 3), 3);

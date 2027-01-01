@@ -1995,17 +1995,14 @@ fn summaries_and_journal_retrieval_stay_in_the_selected_story_scope_and_recall_i
 #[test]
 fn explicit_evaluation_applies_gated_metrics_rejects_invalid_input_and_never_generates() {
     let mut fixture = Fixture::new(None, true);
-    fixture.seed(
-        &fixture.first,
-        &["Saved story"],
-        "Saved story",
-        &["Stay"],
-    );
+    fixture.seed(&fixture.first, &["Saved story"], "Saved story", &["Stay"]);
     fixture
         .executor
-        .block_on(fixture.handle.update::<DatingSimSettings>(|s| {
-            s.intimacy_gating = false
-        }))
+        .block_on(
+            fixture
+                .handle
+                .update::<DatingSimSettings>(|s| s.intimacy_gating = false),
+        )
         .unwrap();
     let mut ui = fixture.app();
     wait_for(&mut ui, |tree| node(tree, "story-evaluate").is_some());
@@ -2042,9 +2039,11 @@ fn explicit_evaluation_applies_gated_metrics_rejects_invalid_input_and_never_gen
 
     fixture
         .executor
-        .block_on(fixture.handle.update::<DatingSimSettings>(|s| {
-            s.intimacy_gating = true
-        }))
+        .block_on(
+            fixture
+                .handle
+                .update::<DatingSimSettings>(|s| s.intimacy_gating = true),
+        )
         .unwrap();
     fill(
         &mut ui,

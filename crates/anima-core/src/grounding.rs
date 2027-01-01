@@ -958,7 +958,10 @@ mod tdd_w077_tests {
         assert_eq!(format_short_term_memory_block(""), "");
         assert_eq!(format_lifetime_memory_block(""), "");
         assert_eq!(format_intrusion_block(""), "");
-        assert_eq!(format_intrusion_block("  spaced  \nline"), "  spaced  \nline");
+        assert_eq!(
+            format_intrusion_block("  spaced  \nline"),
+            "  spaced  \nline"
+        );
         assert!(format_environmental_block("").ends_with("\n---\n"));
         assert!(format_director_scratchpad_block("").ends_with("\n---\n"));
         assert!(format_vlm_block("").ends_with("\n---\n"));
@@ -986,7 +989,10 @@ mod tdd_w077_tests {
                 weight: 123.456,
             },
         ]);
-        assert!(out.ends_with("gardening (weight: 1.00), music (weight: -0.50), code (weight: 123.46)"), "{out}");
+        assert!(
+            out.ends_with("gardening (weight: 1.00), music (weight: -0.50), code (weight: 123.46)"),
+            "{out}"
+        );
         let empty = format_recent_topics_block(&[]);
         assert!(empty.ends_with("\n---\n"), "{empty:?}");
         assert!(!empty.contains("(weight:"), "{empty}");
@@ -1000,15 +1006,24 @@ mod tdd_w077_tests {
             hot: false,
         };
         let out = format_salience_telemetry_block(&empty);
-        assert!(out.contains("= ; mean Δcos = 0.000; verdict=elevated."), "{out}");
+        assert!(
+            out.contains("= ; mean Δcos = 0.000; verdict=elevated."),
+            "{out}"
+        );
         let many = SalienceMetrics {
             late_layer_deltas: vec![0.0, 0.1, 0.2, 0.3, 0.4],
             late_layer_mean: -0.5,
             hot: false,
         };
         let out = format_salience_telemetry_block(&many);
-        assert!(out.contains("L9=0.000 L10=0.100 L11=0.200 L12=0.300 L13=0.400"), "{out}");
-        assert!(out.contains("mean Δcos = -0.500; verdict=elevated."), "{out}");
+        assert!(
+            out.contains("L9=0.000 L10=0.100 L11=0.200 L12=0.300 L13=0.400"),
+            "{out}"
+        );
+        assert!(
+            out.contains("mean Δcos = -0.500; verdict=elevated."),
+            "{out}"
+        );
         assert!(!out.contains("verdict=hot"), "{out}");
     }
 
@@ -1019,9 +1034,7 @@ mod tdd_w077_tests {
             GroundingBlock::ShortTermMemory {
                 context: "dup".into(),
             },
-            GroundingBlock::Intrusion {
-                text: "mid".into(),
-            },
+            GroundingBlock::Intrusion { text: "mid".into() },
             GroundingBlock::ShortTermMemory {
                 context: "dup".into(),
             },
@@ -1048,7 +1061,10 @@ mod tdd_w077_tests {
             ..SemanticMemoryItem::default()
         };
         let out = format_semantic_memories_block(&[by_kind, partial]);
-        assert!(out.contains("[CONFIRMED KNOWLEDGE GRAPH FACTS]\n• kind-claim-body\n• partial-body"), "{out}");
+        assert!(
+            out.contains("[CONFIRMED KNOWLEDGE GRAPH FACTS]\n• kind-claim-body\n• partial-body"),
+            "{out}"
+        );
         assert!(!out.contains("[EPISODIC"), "{out}");
         assert!(!out.contains("[VERBATIM"), "{out}");
     }
@@ -1070,10 +1086,19 @@ mod tdd_w077_tests {
         let mut no_t_ts = kg_item("date-only");
         no_t_ts.timestamp = Some("2026-05-06".into());
         let out = format_semantic_memories_block(&[labelled, empty_label, empty_ts, no_t_ts]);
-        assert!(out.contains("• Ada ➔ likes ➔ labelled [25 Nov 2026]"), "{out}");
-        assert!(out.contains("• Ada ➔ likes ➔ empty-label [2026-03-04]"), "{out}");
+        assert!(
+            out.contains("• Ada ➔ likes ➔ labelled [25 Nov 2026]"),
+            "{out}"
+        );
+        assert!(
+            out.contains("• Ada ➔ likes ➔ empty-label [2026-03-04]"),
+            "{out}"
+        );
         assert!(out.contains("• Ada ➔ likes ➔ empty-ts\n"), "{out}");
-        assert!(out.contains("• Ada ➔ likes ➔ date-only [2026-05-06]"), "{out}");
+        assert!(
+            out.contains("• Ada ➔ likes ➔ date-only [2026-05-06]"),
+            "{out}"
+        );
         assert!(!out.contains("2026-01-02"), "{out}");
     }
 
@@ -1091,7 +1116,10 @@ mod tdd_w077_tests {
                 ..SemanticMemoryItem::default()
             },
         ]);
-        assert!(out.ends_with("\n---\n[JOURNAL] Memory\nhello-ep\n\n[JOURNAL] Memory\nsecond-ep"), "{out}");
+        assert!(
+            out.ends_with("\n---\n[JOURNAL] Memory\nhello-ep\n\n[JOURNAL] Memory\nsecond-ep"),
+            "{out}"
+        );
         assert!(!out.contains("[EPISODIC"), "{out}");
         assert!(!out.contains("[VERBATIM"), "{out}");
         assert!(!out.contains("[CONFIRMED"), "{out}");
@@ -1116,7 +1144,10 @@ mod tdd_w077_tests {
         let verbatim_at = out.find("[VERBATIM DIALOGUE MEMORIES]").unwrap();
         let ep1_at = out.find("first-ep").unwrap();
         let ep2_at = out.find("second-ep").unwrap();
-        assert!(kg_at < kg1_at && kg1_at < kg2_at && kg2_at < verbatim_at, "{out}");
+        assert!(
+            kg_at < kg1_at && kg1_at < kg2_at && kg2_at < verbatim_at,
+            "{out}"
+        );
         assert!(verbatim_at < ep1_at && ep1_at < ep2_at, "{out}");
         // Dialogue detection is case-sensitive: "Raw" renders [RAW] but
         // does not trigger the verbatim header.
@@ -1128,7 +1159,10 @@ mod tdd_w077_tests {
                 ..SemanticMemoryItem::default()
             },
         ]);
-        assert!(out2.contains("[EPISODIC & JOURNAL MEMORIES]\n[RAW] Memory\ncaps-ep"), "{out2}");
+        assert!(
+            out2.contains("[EPISODIC & JOURNAL MEMORIES]\n[RAW] Memory\ncaps-ep"),
+            "{out2}"
+        );
         assert!(!out2.contains("[VERBATIM"), "{out2}");
         // assistant_turn is also dialogue.
         let out3 = format_semantic_memories_block(&[
@@ -1139,7 +1173,10 @@ mod tdd_w077_tests {
                 ..SemanticMemoryItem::default()
             },
         ]);
-        assert!(out3.contains("[VERBATIM DIALOGUE MEMORIES]\n[ASSISTANT_TURN]"), "{out3}");
+        assert!(
+            out3.contains("[VERBATIM DIALOGUE MEMORIES]\n[ASSISTANT_TURN]"),
+            "{out3}"
+        );
     }
 
     #[test]
@@ -1166,9 +1203,15 @@ mod tdd_w077_tests {
             ..SemanticMemoryItem::default()
         };
         let out = format_semantic_memories_block(&[created_fallback, invalid_ts, subgoal_only]);
-        assert!(out.contains("[JOURNAL] Memory [2026-11-25 09:30]\na-body"), "{out}");
+        assert!(
+            out.contains("[JOURNAL] Memory [2026-11-25 09:30]\na-body"),
+            "{out}"
+        );
         assert!(out.contains("[JOURNAL] Memory\nb-body"), "{out}");
-        assert!(out.contains("[JOURNAL] Memory (Sub-goal: \"goal\")\nc-body"), "{out}");
+        assert!(
+            out.contains("[JOURNAL] Memory (Sub-goal: \"goal\")\nc-body"),
+            "{out}"
+        );
         assert_eq!(out.matches("[2026-11-25 09:30]").count(), 1, "{out}");
     }
 
@@ -1190,12 +1233,30 @@ mod tdd_w077_tests {
 
     #[test]
     fn date_meta_iso_offsets_convert_to_utc() {
-        assert_eq!(format_date_meta("2026-11-25T09:30:00Z").as_deref(), Some("2026-11-25 09:30"));
-        assert_eq!(format_date_meta("2026-11-25T09:30:00+02:00").as_deref(), Some("2026-11-25 07:30"));
-        assert_eq!(format_date_meta("2026-11-25T09:30:00+0200").as_deref(), Some("2026-11-25 07:30"));
-        assert_eq!(format_date_meta("2026-11-25T09:30:00-05:00").as_deref(), Some("2026-11-25 14:30"));
-        assert_eq!(format_date_meta("2026-11-25T01:30:00+02:00").as_deref(), Some("2026-11-24 23:30"));
-        assert_eq!(format_date_meta("2026-11-25T09:30").as_deref(), Some("2026-11-25 09:30"));
+        assert_eq!(
+            format_date_meta("2026-11-25T09:30:00Z").as_deref(),
+            Some("2026-11-25 09:30")
+        );
+        assert_eq!(
+            format_date_meta("2026-11-25T09:30:00+02:00").as_deref(),
+            Some("2026-11-25 07:30")
+        );
+        assert_eq!(
+            format_date_meta("2026-11-25T09:30:00+0200").as_deref(),
+            Some("2026-11-25 07:30")
+        );
+        assert_eq!(
+            format_date_meta("2026-11-25T09:30:00-05:00").as_deref(),
+            Some("2026-11-25 14:30")
+        );
+        assert_eq!(
+            format_date_meta("2026-11-25T01:30:00+02:00").as_deref(),
+            Some("2026-11-24 23:30")
+        );
+        assert_eq!(
+            format_date_meta("2026-11-25T09:30").as_deref(),
+            Some("2026-11-25 09:30")
+        );
         assert_eq!(parse_iso_minute("2026-11-25T24:00:00Z"), None);
         assert_eq!(parse_iso_minute("2026-11-25T09:60:00Z"), None);
         assert_eq!(parse_iso_minute("2026-11-25T9:30"), None);
@@ -1206,12 +1267,24 @@ mod tdd_w077_tests {
     #[test]
     fn date_meta_epoch_date_only_and_invalid_inputs() {
         assert_eq!(format_date_meta("0").as_deref(), Some("1970-01-01 00:00"));
-        assert_eq!(format_date_meta(" 1704067200000 ").as_deref(), Some("2024-01-01 00:00"));
-        assert_eq!(format_date_meta("-60000").as_deref(), Some("1969-12-31 23:59"));
+        assert_eq!(
+            format_date_meta(" 1704067200000 ").as_deref(),
+            Some("2024-01-01 00:00")
+        );
+        assert_eq!(
+            format_date_meta("-60000").as_deref(),
+            Some("1969-12-31 23:59")
+        );
         assert_eq!(iso_minute(0).as_deref(), Some("1970-01-01 00:00"));
         assert_eq!(iso_minute(-1).as_deref(), Some("1969-12-31 23:59"));
-        assert_eq!(format_date_meta("2024-02-29").as_deref(), Some("2024-02-29 00:00"));
-        assert_eq!(parse_date_only("2024-02-29").as_deref(), Some("2024-02-29 00:00"));
+        assert_eq!(
+            format_date_meta("2024-02-29").as_deref(),
+            Some("2024-02-29 00:00")
+        );
+        assert_eq!(
+            parse_date_only("2024-02-29").as_deref(),
+            Some("2024-02-29 00:00")
+        );
         assert_eq!(parse_date_only("2024-2-29"), None);
         assert_eq!(parse_date_only("2024/02/29"), None);
         assert_eq!(parse_date_only("2024-XX-29"), None);
@@ -1221,7 +1294,13 @@ mod tdd_w077_tests {
 
     #[test]
     fn civil_roundtrip_and_truncate_chars_unicode_boundaries() {
-        for (y, m, d) in [(1970, 1, 1), (2024, 2, 29), (2000, 2, 29), (1900, 3, 1), (2026, 11, 25)] {
+        for (y, m, d) in [
+            (1970, 1, 1),
+            (2024, 2, 29),
+            (2000, 2, 29),
+            (1900, 3, 1),
+            (2026, 11, 25),
+        ] {
             assert_eq!(civil_from_days(days_from_civil(y, m, d)), (y, m, d));
         }
         assert_eq!(truncate_chars("héllo", 0), "");
@@ -1283,9 +1362,15 @@ mod tdd_w077_tests {
             201usize,
         );
         assert_eq!(at_201.chars().count(), 201);
-        assert!(at_201.ends_with("\n[...truncated to fit total budget]"), "{at_201:?}");
+        assert!(
+            at_201.ends_with("\n[...truncated to fit total budget]"),
+            "{at_201:?}"
+        );
         let kept = at_201.chars().take_while(|c| *c == 'x').count();
-        assert_eq!(kept + "\n[...truncated to fit total budget]".chars().count(), 201);
+        assert_eq!(
+            kept + "\n[...truncated to fit total budget]".chars().count(),
+            201
+        );
     }
 
     #[test]
@@ -1321,6 +1406,9 @@ mod tdd_w077_tests {
         );
         assert_eq!(out.chars().count(), 300);
         assert!(out.starts_with(&"a".repeat(10)), "{out:?}");
-        assert!(out.ends_with("\n[...truncated to fit total budget]"), "{out:?}");
+        assert!(
+            out.ends_with("\n[...truncated to fit total budget]"),
+            "{out:?}"
+        );
     }
 }

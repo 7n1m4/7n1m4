@@ -294,7 +294,10 @@ async fn providers_save_never_echoes_secrets_and_partial_patch_preserves_state()
     assert_eq!(row_after["model"], "gpt-int023-v2");
     assert_eq!(row_after["baseUrl"], "https://int023.example/v1");
     assert_eq!(row_after["enabled"], true);
-    assert!(!listed_after.to_string().contains(stored_key), "{listed_after}");
+    assert!(
+        !listed_after.to_string().contains(stored_key),
+        "{listed_after}"
+    );
 
     // A client-sent apiKey without the rotation opt-in must not appear on the
     // wire, and must not clobber the patched model either.
@@ -311,7 +314,9 @@ async fn providers_save_never_echoes_secrets_and_partial_patch_preserves_state()
         .await;
     let listed_inert = client.rpc_expect_ok("providers.list", json!({})).await;
     assert!(
-        !listed_inert.to_string().contains("int023-client-injection-attempt"),
+        !listed_inert
+            .to_string()
+            .contains("int023-client-injection-attempt"),
         "an unrotated client key leaked onto the wire: {listed_inert}"
     );
     let row_inert = listed_inert["providers"]
@@ -320,7 +325,10 @@ async fn providers_save_never_echoes_secrets_and_partial_patch_preserves_state()
         .iter()
         .find(|p| p["id"] == "int023-provider")
         .expect("provider must still be listed");
-    assert_eq!(row_inert["model"], "gpt-int023-v2", "a credential-only PATCH must not drop non-secret fields");
+    assert_eq!(
+        row_inert["model"], "gpt-int023-v2",
+        "a credential-only PATCH must not drop non-secret fields"
+    );
 
     // Delete is idempotent and empties the projection.
     let deleted = client
@@ -364,7 +372,10 @@ async fn vault_archive_roundtrip_restores_cards_sessions_memory_and_settings() {
 
     let session_id = "int023-session-roundtrip";
     client
-        .rpc_expect_ok("sessions.import", json!({ "jsonl": session_jsonl(session_id, "Int023 Imported") }))
+        .rpc_expect_ok(
+            "sessions.import",
+            json!({ "jsonl": session_jsonl(session_id, "Int023 Imported") }),
+        )
         .await;
 
     client
@@ -407,7 +418,10 @@ async fn vault_archive_roundtrip_restores_cards_sessions_memory_and_settings() {
             json!({ "domains": ["characters", "chats", "memory"] }),
         )
         .await;
-    let archive_b64 = collected["archive"].as_str().expect("archive b64").to_string();
+    let archive_b64 = collected["archive"]
+        .as_str()
+        .expect("archive b64")
+        .to_string();
     assert!(collected["bytes"].as_u64().unwrap_or(0) > 0);
     assert_eq!(
         collected["domains"],
@@ -422,7 +436,9 @@ async fn vault_archive_roundtrip_restores_cards_sessions_memory_and_settings() {
     assert_eq!(inspected["includesSecrets"], false);
     assert_eq!(inspected["sessionCount"], 1, "{inspected}");
     assert_eq!(inspected["messageCount"], 2, "{inspected}");
-    let names = inspected["companionNames"].as_array().expect("companion_names");
+    let names = inspected["companionNames"]
+        .as_array()
+        .expect("companion_names");
     assert!(
         names.iter().any(|n| n == "Int023 Hana"),
         "archive must carry the card name: {inspected}"
@@ -469,8 +485,14 @@ async fn vault_archive_roundtrip_restores_cards_sessions_memory_and_settings() {
         .await;
     assert_eq!(applied["sessionsInserted"], 1, "{applied}");
     assert_eq!(applied["messagesInserted"], 2, "{applied}");
-    assert!(applied["summariesInserted"].as_u64().unwrap_or(0) >= 1, "{applied}");
-    assert!(applied["journalEntriesInserted"].as_u64().unwrap_or(0) >= 1, "{applied}");
+    assert!(
+        applied["summariesInserted"].as_u64().unwrap_or(0) >= 1,
+        "{applied}"
+    );
+    assert!(
+        applied["journalEntriesInserted"].as_u64().unwrap_or(0) >= 1,
+        "{applied}"
+    );
     let applied_domains = applied["applied"].as_array().expect("applied domains");
     for expected in ["chats", "memory", "settings", "characters"] {
         assert!(
@@ -499,7 +521,10 @@ async fn vault_archive_roundtrip_restores_cards_sessions_memory_and_settings() {
     let foreign_still_there = fresh_client
         .rpc_expect_ok("cards.get", json!({ "id": foreign["id"] }))
         .await;
-    assert_eq!(foreign_still_there["card"]["data"]["name"], "Int023 Foreign");
+    assert_eq!(
+        foreign_still_there["card"]["data"]["name"],
+        "Int023 Foreign"
+    );
 
     // Restored settings row (language = fr) wins over nothing and is visible.
     let restored_general = parsed_section(
@@ -515,13 +540,25 @@ async fn vault_archive_roundtrip_restores_cards_sessions_memory_and_settings() {
         .await;
     assert_eq!(reapplied["sessionsInserted"], 0, "{reapplied}");
     assert_eq!(reapplied["messagesInserted"], 0, "{reapplied}");
-    assert!(reapplied["sessionsSkipped"].as_u64().unwrap_or(0) >= 1, "{reapplied}");
-    assert!(reapplied["messagesSkipped"].as_u64().unwrap_or(0) >= 2, "{reapplied}");
+    assert!(
+        reapplied["sessionsSkipped"].as_u64().unwrap_or(0) >= 1,
+        "{reapplied}"
+    );
+    assert!(
+        reapplied["messagesSkipped"].as_u64().unwrap_or(0) >= 2,
+        "{reapplied}"
+    );
     // Existing rows still win after the idempotent re-apply.
     let history_after = fresh_client
         .rpc_expect_ok("chat.history", json!({ "session_id": session_id }))
         .await;
-    assert_eq!(history_after["messages"].as_array().expect("messages").len(), 2);
+    assert_eq!(
+        history_after["messages"]
+            .as_array()
+            .expect("messages")
+            .len(),
+        2
+    );
     let reapplied_general = parsed_section(
         &fresh_client
             .rpc_expect_ok("settings.get", json!({ "section": "general" }))
@@ -599,13 +636,18 @@ async fn vault_archive_excludes_provider_credentials_and_secret_settings() {
             json!({ "domains": ["characters", "chats", "memory"] }),
         )
         .await;
-    let archive_b64 = collected["archive"].as_str().expect("archive b64").to_string();
+    let archive_b64 = collected["archive"]
+        .as_str()
+        .expect("archive b64")
+        .to_string();
     let archive = base64::engine::general_purpose::STANDARD
         .decode(archive_b64.as_bytes())
         .expect("archive must be base64");
     for forbidden in [provider_key, mcp_secret, mcp_server] {
         assert!(
-            !archive.windows(forbidden.len()).any(|w| w == forbidden.as_bytes()),
+            !archive
+                .windows(forbidden.len())
+                .any(|w| w == forbidden.as_bytes()),
             "vault archive must not contain `{forbidden}`"
         );
     }
@@ -630,7 +672,10 @@ async fn vault_archive_excludes_provider_credentials_and_secret_settings() {
     let applied = fresh_client
         .rpc_expect_ok("vault.archive.apply", json!({ "archive": archive_b64 }))
         .await;
-    assert!(applied["sessionsInserted"].as_u64().unwrap_or(0) >= 1, "{applied}");
+    assert!(
+        applied["sessionsInserted"].as_u64().unwrap_or(0) >= 1,
+        "{applied}"
+    );
     assert!(
         !applied["applied"]
             .as_array()
@@ -647,7 +692,9 @@ async fn vault_archive_excludes_provider_credentials_and_secret_settings() {
         "characters must be reported as not applied when absent: {applied}"
     );
 
-    let fresh_providers = fresh_client.rpc_expect_ok("providers.list", json!({})).await;
+    let fresh_providers = fresh_client
+        .rpc_expect_ok("providers.list", json!({}))
+        .await;
     assert!(
         fresh_providers["providers"]
             .as_array()
@@ -726,11 +773,7 @@ async fn vault_archive_collect_rejects_unsafe_domains_and_malformed_archives() {
         .await;
     // Missing domain list is rejected too.
     client
-        .rpc_expect_err(
-            "vault.archive.collect",
-            json!({}),
-            "rpc_handler_error",
-        )
+        .rpc_expect_err("vault.archive.collect", json!({}), "rpc_handler_error")
         .await;
 
     // inspect/apply validate the base64 + container before touching state.
@@ -775,13 +818,13 @@ async fn vault_archive_collect_rejects_unsafe_domains_and_malformed_archives() {
 
     // A successful collect with only chats still inspects cleanly (no secrets).
     let collected = client
-        .rpc_expect_ok(
-            "vault.archive.collect",
-            json!({ "domains": ["chats"] }),
-        )
+        .rpc_expect_ok("vault.archive.collect", json!({ "domains": ["chats"] }))
         .await;
     let inspected = client
-        .rpc_expect_ok("vault.archive.inspect", json!({ "archive": collected["archive"] }))
+        .rpc_expect_ok(
+            "vault.archive.inspect",
+            json!({ "archive": collected["archive"] }),
+        )
         .await;
     assert_eq!(inspected["format"], "airi-vault");
     assert_eq!(inspected["includesSecrets"], false);
@@ -796,10 +839,19 @@ async fn vault_archive_collect_rejects_unsafe_domains_and_malformed_archives() {
     let fresh = TestDaemon::start();
     let mut fresh_client = fresh.connect().await;
     let applied = fresh_client
-        .rpc_expect_ok("vault.archive.apply", json!({ "archive": collected["archive"] }))
+        .rpc_expect_ok(
+            "vault.archive.apply",
+            json!({ "archive": collected["archive"] }),
+        )
         .await;
-    assert!(applied["sessionsInserted"].as_u64().unwrap_or(0) >= 1, "{applied}");
-    assert!(applied["messagesInserted"].as_u64().unwrap_or(0) >= 1, "{applied}");
+    assert!(
+        applied["sessionsInserted"].as_u64().unwrap_or(0) >= 1,
+        "{applied}"
+    );
+    assert!(
+        applied["messagesInserted"].as_u64().unwrap_or(0) >= 1,
+        "{applied}"
+    );
     assert!(
         !applied["applied"]
             .as_array()

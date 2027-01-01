@@ -101,7 +101,10 @@ fn persona_with_user_profile_opt_in_section() {
     assert!(out.contains("You are a helpful assistant."));
     let persona_idx = out.find("You are a helpful assistant.").unwrap();
     let profile_idx = out.find("[User Profile]").unwrap();
-    assert!(persona_idx < profile_idx, "persona must precede profile section");
+    assert!(
+        persona_idx < profile_idx,
+        "persona must precede profile section"
+    );
 }
 
 #[test]
@@ -128,7 +131,10 @@ fn grounding_blocks_assemble_in_insertion_order() {
     let semantic_idx = assembled.find("retrieved fact about miso").unwrap();
     let topics_idx = assembled.find("[RECENT TOPICS]").unwrap();
     assert!(stmm_idx < semantic_idx, "STMM before semantic memories");
-    assert!(semantic_idx < topics_idx, "semantic memories before recent topics");
+    assert!(
+        semantic_idx < topics_idx,
+        "semantic memories before recent topics"
+    );
 }
 
 #[test]
@@ -149,7 +155,11 @@ fn grounding_budget_truncates_per_block_and_total() {
     );
 
     // Total length must respect the character budget.
-    assert!(assembled.len() <= 100, "assembled length: {}", assembled.len());
+    assert!(
+        assembled.len() <= 100,
+        "assembled length: {}",
+        assembled.len()
+    );
     // Per-block truncation marker present for the over-long block.
     assert!(assembled.contains("[...truncated to fit budget]"));
     // The short block still survives.
@@ -204,7 +214,11 @@ async fn retrieval_embedding_failure_degrades_to_lexical_only() {
     let hits = retrieval.search("garden", None, 5).await.unwrap();
     assert_eq!(hits.len(), 1);
     // Lexical-only: {garden} vs {garden, herbs} = 1/2.
-    assert!((hits[0].score - 0.5).abs() < 1e-6, "score was {}", hits[0].score);
+    assert!(
+        (hits[0].score - 0.5).abs() < 1e-6,
+        "score was {}",
+        hits[0].score
+    );
 }
 
 #[test]
@@ -305,12 +319,21 @@ async fn journal_hits_surface_in_grounding_block() {
     let journal = TextJournalService::new(db.clone());
 
     journal
-        .append(JournalKind::Dream, "dream gate: the user found a silver key")
+        .append(
+            JournalKind::Dream,
+            "dream gate: the user found a silver key",
+        )
         .unwrap();
     journal
         .append(JournalKind::Milestone, "milestone: reached the tower")
         .unwrap();
-    index_journal_entry(&db, "the user found a silver key in the dream", vec![1.0, 0.0], None, None);
+    index_journal_entry(
+        &db,
+        "the user found a silver key in the dream",
+        vec![1.0, 0.0],
+        None,
+        None,
+    );
 
     let retrieval = MemoryRetrieval::new(db, Arc::new(FixedEmbedder(vec![1.0, 0.0])));
     let hits = retrieval.search("key", None, 10).await.unwrap();
@@ -318,7 +341,11 @@ async fn journal_hits_surface_in_grounding_block() {
     assert!(hits.iter().any(|h| h.content.contains("key")));
 
     // Surface journal hits as a lifetime-memory grounding block.
-    let context: String = hits.iter().map(|h| h.content.as_str()).collect::<Vec<_>>().join("\n");
+    let context: String = hits
+        .iter()
+        .map(|h| h.content.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
     let block = GroundingBlock::LifetimeMemory { context };
     let assembled = assemble(vec![block], 10000usize);
     assert!(assembled.contains("silver key"));
@@ -330,7 +357,23 @@ fn winnow_target_budget_ratio_is_seventy_five_percent() {
     // cap_prompt_history winnows to threshold * 0.75 when history exceeds the
     // HISTORY_PROMPT_TOKEN_THRESHOLD.
     let threshold: usize = 12_000;
-    assert_eq!((threshold as f64 * WINNOW_TARGET_BUDGET_RATIO) as usize, 9_000);
+    assert_eq!(
+        (threshold as f64 * WINNOW_TARGET_BUDGET_RATIO) as usize,
+        9_000
+    );
+    // The published target shrinks, and never exceeds, any over-threshold
+    // history budget; the winnowed request keeps less than the threshold.
+    for budget in [12_001usize, 20_000, 128_000] {
+        let target = (budget as f64 * WINNOW_TARGET_BUDGET_RATIO) as usize;
+        assert!(
+            target < budget,
+            "target {target} must shrink budget {budget}"
+        );
+        assert!(
+            (target as f64) <= budget as f64 * WINNOW_TARGET_BUDGET_RATIO + 1.0,
+            "target {target} overshoots the ratio for budget {budget}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -416,6 +459,36 @@ async fn full_pipeline_deterministic_section_ordering() {
     let topics_idx = full_prompt.find("[RECENT TOPICS]").unwrap();
     assert!(persona_end < semantic_idx);
     assert!(semantic_idx < topics_idx);
+
+    // The same ordering holds through the production assembler when a
+    // continuity block leads: STMM → semantic memories → recent topics.
+    let ordered = assemble(
+        vec![
+            GroundingBlock::ShortTermMemory {
+                context: "continuity block".to_string(),
+            },
+            GroundingBlock::SemanticMemories {
+                memories: vec![SemanticMemoryItem {
+                    kind: Some("journal".to_string()),
+                    title: Some("Memory".to_string()),
+                    content: "miso soup".to_string(),
+                    ..SemanticMemoryItem::default()
+                }],
+            },
+            GroundingBlock::RecentTopics {
+                topics: vec![RecentTopicItem {
+                    topic: "loves tea".to_string(),
+                    weight: 1.0,
+                }],
+            },
+        ],
+        10000usize,
+    );
+    let stmm_idx = ordered.find("continuity block").unwrap();
+    let ordered_semantic = ordered.find("[GROUNDED LONG-TERM MEMORIES]").unwrap();
+    let ordered_topics = ordered.find("[RECENT TOPICS]").unwrap();
+    assert!(stmm_idx < ordered_semantic);
+    assert!(ordered_semantic < ordered_topics);
 }
 
 #[test]

@@ -7,7 +7,7 @@
 
 use anima_render::live2d_native::model3::DecodedTexture;
 use anima_render::live2d_native::raster::{
-    BlendModeKind, CanvasMapping, OUTPUT_SIZE, RasterDrawable, rasterize, validate_drawable,
+    rasterize, validate_drawable, BlendModeKind, CanvasMapping, RasterDrawable, OUTPUT_SIZE,
 };
 
 /// Solid 1x1 RGBA texture.
@@ -59,7 +59,10 @@ fn empty_drawables_yields_clear_page() {
     let textures = vec![solid_texture([255, 0, 0, 255])];
     let frame = rasterize(&textures, mapping(), &[], false).unwrap();
     assert_eq!(frame.len(), OUTPUT_SIZE as usize * OUTPUT_SIZE as usize * 4);
-    assert!(frame.iter().all(|&b| b == 0), "empty drawables page is fully transparent");
+    assert!(
+        frame.iter().all(|&b| b == 0),
+        "empty drawables page is fully transparent"
+    );
 }
 
 #[test]
@@ -76,12 +79,20 @@ fn opacity_clamps_to_valid_range() {
     // Opacity above 1 clamps to full coverage: centre is opaque red.
     let over = full_square(0, 2.0, 0, 1, 0);
     let frame = rasterize(&textures, mapping(), &[over], false).unwrap();
-    assert_eq!(pixel(&frame, 256, 256), [255, 0, 0, 255], "opacity > 1 clamps to opaque");
+    assert_eq!(
+        pixel(&frame, 256, 256),
+        [255, 0, 0, 255],
+        "opacity > 1 clamps to opaque"
+    );
 
     // Opacity below 0 clamps to transparent: centre stays clear.
     let under = full_square(0, -1.0, 0, 1, 0);
     let frame = rasterize(&textures, mapping(), &[under], false).unwrap();
-    assert_eq!(pixel(&frame, 256, 256), [0, 0, 0, 0], "opacity < 0 clamps to transparent");
+    assert_eq!(
+        pixel(&frame, 256, 256),
+        [0, 0, 0, 0],
+        "opacity < 0 clamps to transparent"
+    );
 }
 
 #[test]
@@ -95,7 +106,7 @@ fn negative_texture_index_is_skipped() {
 #[test]
 fn out_of_bounds_mask_index_is_ignored_body_paints_fully() {
     let textures = vec![
-        solid_texture([255, 0, 0, 255]), // body: red
+        solid_texture([255, 0, 0, 255]),     // body: red
         solid_texture([255, 255, 255, 255]), // mask tex: white (unused, index OOB)
     ];
     let mut body = full_square(0, 1.0, 0, 1, 0);
@@ -109,7 +120,7 @@ fn out_of_bounds_mask_index_is_ignored_body_paints_fully() {
 #[test]
 fn invisible_mask_drawable_yields_no_clipping() {
     let textures = vec![
-        solid_texture([255, 0, 0, 255]), // body: red
+        solid_texture([255, 0, 0, 255]),     // body: red
         solid_texture([255, 255, 255, 255]), // mask tex: white
     ];
     // Left-half mask cover, but the mask drawable itself is invisible.
@@ -135,7 +146,7 @@ fn invisible_mask_drawable_yields_no_clipping() {
 #[test]
 fn multiple_masks_intersect_only_paints_overlap() {
     let textures = vec![
-        solid_texture([255, 0, 0, 255]), // body: red
+        solid_texture([255, 0, 0, 255]),     // body: red
         solid_texture([255, 255, 255, 255]), // mask A: left half
         solid_texture([255, 255, 255, 255]), // mask B: right half
     ];
@@ -231,7 +242,10 @@ fn canvas_mapping_zero_and_negative_extents_fail_safe() {
         CanvasMapping::new(512.0, 512.0, 256.0, 256.0, -256.0),
     ] {
         let scale = m.fit_scale(512);
-        assert!(scale.is_finite() && scale > 0.0, "finite positive fit scale");
+        assert!(
+            scale.is_finite() && scale > 0.0,
+            "finite positive fit scale"
+        );
         let (px, py) = m.map_point(0.0, 0.0, 512);
         assert!(px.is_finite() && py.is_finite(), "finite mapping point");
     }

@@ -650,7 +650,10 @@ mod tdd_w140_tests {
         assert_vec_near(v(0.0, 3.0, 4.0).normalized(), v(0.0, 0.6, 0.8));
         assert_eq!(Vec3::ZERO.normalized(), Vec3::ZERO);
         assert_eq!(v(1e-9, 0.0, 0.0).normalized(), Vec3::ZERO);
-        assert_eq!(Vec3::from_array([7.0, 8.0, 9.0]).to_array(), [7.0, 8.0, 9.0]);
+        assert_eq!(
+            Vec3::from_array([7.0, 8.0, 9.0]).to_array(),
+            [7.0, 8.0, 9.0]
+        );
     }
 
     #[test]
@@ -664,10 +667,7 @@ mod tdd_w140_tests {
         let qx_pi = Quat::from_axis_angle(v(1.0, 0.0, 0.0), std::f32::consts::PI);
         assert_vec_near(qx_pi.rotate_vec(v(0.0, 1.0, 0.0)), v(0.0, -1.0, 0.0));
         // Non-unit axis is normalized internally; zero angle is exact identity.
-        assert_eq!(
-            Quat::from_axis_angle(v(0.0, 0.0, 5.0), 0.0),
-            Quat::IDENTITY
-        );
+        assert_eq!(Quat::from_axis_angle(v(0.0, 0.0, 5.0), 0.0), Quat::IDENTITY);
         assert_vec_near(
             Quat::from_axis_angle(v(0.0, 0.0, 5.0), half_pi).rotate_vec(v(1.0, 0.0, 0.0)),
             v(0.0, 1.0, 0.0),
@@ -696,22 +696,51 @@ mod tdd_w140_tests {
         assert_quat_near(q.mul(q.inverse()), Quat::IDENTITY);
         assert_quat_near(q * q.conjugate(), Quat::IDENTITY);
         // Non-unit: norm/normalized/inverse exact Pythagorean cases.
-        let p = Quat { x: 0.0, y: 0.0, z: 0.0, w: 2.0 };
+        let p = Quat {
+            x: 0.0,
+            y: 0.0,
+            z: 0.0,
+            w: 2.0,
+        };
         assert_eq!(p.norm(), 2.0);
         assert_eq!(p.normalized(), Quat::IDENTITY);
-        assert_eq!(p.inverse(), Quat { x: 0.0, y: 0.0, z: 0.0, w: 0.5 });
-        let zero = Quat { x: 0.0, y: 0.0, z: 0.0, w: 0.0 };
+        assert_eq!(
+            p.inverse(),
+            Quat {
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+                w: 0.5
+            }
+        );
+        let zero = Quat {
+            x: 0.0,
+            y: 0.0,
+            z: 0.0,
+            w: 0.0,
+        };
         assert_eq!(zero.normalized(), Quat::IDENTITY);
         assert_eq!(zero.inverse(), Quat::IDENTITY);
         assert_eq!(q.conjugate().conjugate(), q);
-        assert_eq!(Quat::from_array([1.0, 2.0, 3.0, 4.0]).to_array(), [1.0, 2.0, 3.0, 4.0]);
+        assert_eq!(
+            Quat::from_array([1.0, 2.0, 3.0, 4.0]).to_array(),
+            [1.0, 2.0, 3.0, 4.0]
+        );
     }
 
     #[test]
     fn quat_mul_composes_quarter_turns_to_half_turn() {
         let qz = Quat::from_axis_angle(v(0.0, 0.0, 1.0), std::f32::consts::FRAC_PI_2);
         let composed = qz * qz;
-        assert_quat_near(composed, Quat { x: 0.0, y: 0.0, z: 1.0, w: 0.0 });
+        assert_quat_near(
+            composed,
+            Quat {
+                x: 0.0,
+                y: 0.0,
+                z: 1.0,
+                w: 0.0,
+            },
+        );
         assert_vec_near(composed.rotate_vec(v(1.0, 0.0, 0.0)), v(-1.0, 0.0, 0.0));
         // Identity is exact left/right neutral element for mul.
         assert_eq!(Quat::IDENTITY.mul(qz), qz);

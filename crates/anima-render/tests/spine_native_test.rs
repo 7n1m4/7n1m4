@@ -202,7 +202,11 @@ fn spine_zip_uses_only_the_requested_profile_cache_per_load() {
             backend.render_rgba_into(handle, 0.0, &mut pixels).unwrap(),
             (256, 256)
         );
-        assert!(pixels.as_chunks::<4>().0.iter().any(|p| p[3] > 0 && p[0] != p[2]));
+        assert!(pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .any(|p| p[3] > 0 && p[0] != p[2]));
         let mut entries = root.read_dir().unwrap();
         let extracted = entries.next().unwrap().unwrap().path();
         assert!(

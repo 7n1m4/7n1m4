@@ -161,15 +161,12 @@ pub trait RendererBackend: Send {
 
 #[cfg(test)]
 mod tdd_w149_tests {
-    use super::*;
     use super::super::ffi::airi_render_handle;
     use super::super::frame::{RenderFrame, TexturePayload};
+    use super::*;
 
     fn handle(id: u64) -> airi_render_handle {
-        airi_render_handle {
-            id,
-            texture_id: 42,
-        }
+        airi_render_handle { id, texture_id: 42 }
     }
 
     /// Minimal stub that intentionally does NOT override the trait's
@@ -196,20 +193,14 @@ mod tdd_w149_tests {
             self.kind_value
         }
 
-        fn load(
-            &mut self,
-            asset_path: &str,
-        ) -> anyhow::Result<(airi_render_handle, RenderFrame)> {
+        fn load(&mut self, asset_path: &str) -> anyhow::Result<(airi_render_handle, RenderFrame)> {
             self.loaded_paths.push(asset_path.to_owned());
             let id = self.next_id;
             self.next_id += 1;
             Ok((handle(id), RenderFrame::default()))
         }
 
-        fn pages(
-            &mut self,
-            _handle: airi_render_handle,
-        ) -> anyhow::Result<Vec<TexturePayload>> {
+        fn pages(&mut self, _handle: airi_render_handle) -> anyhow::Result<Vec<TexturePayload>> {
             Ok(Vec::new())
         }
 

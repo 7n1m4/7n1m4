@@ -9,8 +9,8 @@
 //! so all cases are hermetic and repeatable.
 
 use anima_mmd::{
-    from_bytes, MmdError, PmxEncoding, VmdMotion, MAX_ADDITIONAL_UV, MAX_BONES,
-    MAX_FACE_INDICES, MAX_TEXTURES, MAX_VERTICES, MAX_VMD_BONE_KEYS,
+    from_bytes, MmdError, PmxEncoding, VmdMotion, MAX_ADDITIONAL_UV, MAX_BONES, MAX_FACE_INDICES,
+    MAX_TEXTURES, MAX_VERTICES, MAX_VMD_BONE_KEYS,
 };
 
 /// PMX 2.0 fixed header (magic, version, header_size, encoding,
@@ -192,8 +192,7 @@ fn pmx_section_counts_over_limit_are_rejected_before_allocating() {
     // before any element is read (so no allocation storm on hostile input).
     let mut b = minimal_model();
     let at = counts_start; // vertex-count u32
-    b[at..at + 4]
-        .copy_from_slice(&((MAX_VERTICES as u32) + 1).to_le_bytes());
+    b[at..at + 4].copy_from_slice(&((MAX_VERTICES as u32) + 1).to_le_bytes());
     match perr(&b) {
         MmdError::InvalidData(msg) => assert!(msg.contains("limit"), "got {msg:?}"),
         other => panic!("vertex count over limit must be InvalidData, got {other:?}"),
@@ -201,15 +200,10 @@ fn pmx_section_counts_over_limit_are_rejected_before_allocating() {
 
     // Face-index, texture and bone counts over their caps are rejected the
     // same way. (Materials and morphs share MAX_MATERIALS, covered by bones.)
-    for (limit, count_offset) in [
-        (MAX_FACE_INDICES, 1),
-        (MAX_TEXTURES, 2),
-        (MAX_BONES, 4),
-    ] {
+    for (limit, count_offset) in [(MAX_FACE_INDICES, 1), (MAX_TEXTURES, 2), (MAX_BONES, 4)] {
         let mut b = minimal_model();
         let at = counts_start + count_offset * 4;
-        b[at..at + 4]
-            .copy_from_slice(&((limit as u32) + 1).to_le_bytes());
+        b[at..at + 4].copy_from_slice(&((limit as u32) + 1).to_le_bytes());
         match perr(&b) {
             MmdError::InvalidData(msg) => assert!(msg.contains("limit"), "got {msg:?}"),
             other => panic!("count over limit must be InvalidData, got {other:?}"),
@@ -335,13 +329,17 @@ fn corrupt_vmd_is_rejected_with_typed_errors() {
     // Empty and short signatures truncate in vmd-signature.
     assert!(matches!(
         VmdMotion::parse(&[]).unwrap_err(),
-        MmdError::Truncated { at: "vmd-signature" }
+        MmdError::Truncated {
+            at: "vmd-signature"
+        }
     ));
     let mut short = vmd_header(b"0002", b"Miku");
     short.truncate(29);
     assert!(matches!(
         VmdMotion::parse(&short).unwrap_err(),
-        MmdError::Truncated { at: "vmd-signature" }
+        MmdError::Truncated {
+            at: "vmd-signature"
+        }
     ));
 
     // Signature present but the 20-byte model name is missing entirely.
@@ -349,7 +347,9 @@ fn corrupt_vmd_is_rejected_with_typed_errors() {
     v.truncate(30);
     assert!(matches!(
         VmdMotion::parse(&v).unwrap_err(),
-        MmdError::Truncated { at: "vmd-model-name" }
+        MmdError::Truncated {
+            at: "vmd-model-name"
+        }
     ));
 
     // A bogus prefix and an unsupported version field are BadVmdSignature.
@@ -383,7 +383,9 @@ fn corrupt_vmd_is_rejected_with_typed_errors() {
     v.extend_from_slice(b"cen"); // partial 15-byte name
     assert!(matches!(
         VmdMotion::parse(&v).unwrap_err(),
-        MmdError::Truncated { at: "vmd-bone-keys" }
+        MmdError::Truncated {
+            at: "vmd-bone-keys"
+        }
     ));
 }
 
@@ -419,10 +421,7 @@ fn valid_vmd_round_trips_and_reports_section_counts() {
     assert_eq!(m.bones[0].frame, 5);
     assert_eq!(m.bones[0].position, [1.0, 2.0, 3.0]);
     assert!(m.morphs.is_empty());
-    assert_eq!(
-        (m.camera_count, m.light_count, m.shadow_count),
-        (0, 2, 1)
-    );
+    assert_eq!((m.camera_count, m.light_count, m.shadow_count), (0, 2, 1));
     assert_eq!(m.trailing_bytes, 13);
 }
 

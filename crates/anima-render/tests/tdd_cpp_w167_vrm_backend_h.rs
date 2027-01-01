@@ -14,8 +14,7 @@ use std::ffi::{c_char, c_void, CStr, CString};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use anima_render::contract::ffi::{
-    airi_render_backend, airi_render_draw, airi_render_handle, airi_render_page,
-    airi_render_vertex,
+    airi_render_backend, airi_render_draw, airi_render_handle, airi_render_page, airi_render_vertex,
 };
 use anima_render::contract::{kind, CueStamp, RenderBackend, TextureRegistry};
 
@@ -105,10 +104,7 @@ unsafe extern "C" {
         handle: airi_render_handle,
         out_phase: *mut f32,
     ) -> i32;
-    fn airi_vrm_dispose(
-        backend: *mut airi_render_backend,
-        handle: airi_render_handle,
-    ) -> i32;
+    fn airi_vrm_dispose(backend: *mut airi_render_backend, handle: airi_render_handle) -> i32;
     fn airi_vrm_shutdown(backend: *mut airi_render_backend);
 
     // Rust-driver entry points declared at the top of vrm_backend.h.
@@ -218,7 +214,10 @@ impl Loaded {
         let rc = unsafe { airi_vrm_load(backend.ptr, path.as_ptr(), &mut handle) };
         assert_eq!(rc, 0, "airi_vrm_load failed: {}", backend.last_error());
         assert_ne!(handle.id, 0);
-        assert_ne!(handle.texture_id, NO_TEXTURE, "platform must mint the output texture");
+        assert_ne!(
+            handle.texture_id, NO_TEXTURE,
+            "platform must mint the output texture"
+        );
         Self {
             backend,
             _file: file,
@@ -261,9 +260,18 @@ fn w167_null_backend_fails_every_entrypoint_and_shutdown_is_noop() {
     let mut phase = 0.5f32;
     let mut tag: *const c_char = std::ptr::null();
     unsafe {
-        assert_ne!(airi_vrm_load(std::ptr::null_mut(), path.as_ptr(), &mut sentinel_handle()), 0);
         assert_ne!(
-            airi_vrm_pages(std::ptr::null_mut(), handle, std::ptr::null_mut(), 0, &mut out_count),
+            airi_vrm_load(std::ptr::null_mut(), path.as_ptr(), &mut sentinel_handle()),
+            0
+        );
+        assert_ne!(
+            airi_vrm_pages(
+                std::ptr::null_mut(),
+                handle,
+                std::ptr::null_mut(),
+                0,
+                &mut out_count
+            ),
             0
         );
         assert_ne!(
@@ -287,12 +295,29 @@ fn w167_null_backend_fails_every_entrypoint_and_shutdown_is_noop() {
         );
         assert_ne!(airi_vrm_set_lip_sync(std::ptr::null_mut(), handle, 0.5), 0);
         assert_ne!(
-            airi_vrm_set_emotion(std::ptr::null_mut(), handle, c("happy").as_ptr(), std::ptr::null(), 0.5, 1, 2),
+            airi_vrm_set_emotion(
+                std::ptr::null_mut(),
+                handle,
+                c("happy").as_ptr(),
+                std::ptr::null(),
+                0.5,
+                1,
+                2
+            ),
             0
         );
-        assert_ne!(airi_vrm_set_ambient_phase(std::ptr::null_mut(), handle, 0.5), 0);
-        assert_ne!(airi_vrm_get_lip_sync(std::ptr::null_mut(), handle, &mut weight), 0);
-        assert_ne!(airi_vrm_get_ambient_phase(std::ptr::null_mut(), handle, &mut phase), 0);
+        assert_ne!(
+            airi_vrm_set_ambient_phase(std::ptr::null_mut(), handle, 0.5),
+            0
+        );
+        assert_ne!(
+            airi_vrm_get_lip_sync(std::ptr::null_mut(), handle, &mut weight),
+            0
+        );
+        assert_ne!(
+            airi_vrm_get_ambient_phase(std::ptr::null_mut(), handle, &mut phase),
+            0
+        );
         assert_ne!(
             airi_vrm_get_emotion(
                 std::ptr::null_mut(),
@@ -317,13 +342,20 @@ fn w167_load_null_arguments_and_wrong_kind_leave_out_handle_untouched() {
     let mut out = sentinel_handle();
     unsafe {
         assert_eq!(airi_vrm_load(backend.ptr, std::ptr::null(), &mut out), 1);
-        assert_eq!(out, sentinel_handle(), "null path must not touch out_handle");
+        assert_eq!(
+            out,
+            sentinel_handle(),
+            "null path must not touch out_handle"
+        );
         assert!(
             backend.last_error().contains("null argument"),
             "got: {}",
             backend.last_error()
         );
-        assert_eq!(airi_vrm_load(backend.ptr, path.as_ptr(), std::ptr::null_mut()), 1);
+        assert_eq!(
+            airi_vrm_load(backend.ptr, path.as_ptr(), std::ptr::null_mut()),
+            1
+        );
     }
     assert_eq!(backend.registered(), 0);
 
@@ -349,19 +381,33 @@ fn w167_load_missing_file_returns_2_mints_nothing_and_preserves_out_handle() {
     let mut out = sentinel_handle();
     let rc = unsafe { airi_vrm_load(backend.ptr, path.as_ptr(), &mut out) };
     assert_eq!(rc, 2, "driver load failure must surface as 2, got {rc}");
-    assert_eq!(out, sentinel_handle(), "failed load must not write out_handle");
+    assert_eq!(
+        out,
+        sentinel_handle(),
+        "failed load must not write out_handle"
+    );
     assert!(
         backend.last_error().contains("airi_vrm_load:"),
         "error must carry the airi_vrm_load prefix, got: {}",
         backend.last_error()
     );
-    assert_eq!(backend.registered(), 0, "missing model must mint no textures");
+    assert_eq!(
+        backend.registered(),
+        0,
+        "missing model must mint no textures"
+    );
     assert_eq!(backend.released(), 0);
     // The failure must not poison the backend: a later valid load succeeds.
     let file = minimal_vrm::expression_fixture();
     let good = c(file.path().to_str().unwrap());
-    let mut handle = airi_render_handle { id: 0, texture_id: 0 };
-    assert_eq!(unsafe { airi_vrm_load(backend.ptr, good.as_ptr(), &mut handle) }, 0);
+    let mut handle = airi_render_handle {
+        id: 0,
+        texture_id: 0,
+    };
+    assert_eq!(
+        unsafe { airi_vrm_load(backend.ptr, good.as_ptr(), &mut handle) },
+        0
+    );
     assert_ne!(handle.id, 0);
     assert_eq!(unsafe { airi_vrm_dispose(backend.ptr, handle) }, 0);
 }
@@ -391,7 +437,13 @@ fn w167_pages_names_sizes_sizing_call_and_undersized_cap() {
     ];
     let mut count2 = 0usize;
     let rc = unsafe {
-        airi_vrm_pages(b.ptr, loaded.handle, small.as_mut_ptr(), count - 1, &mut count2)
+        airi_vrm_pages(
+            b.ptr,
+            loaded.handle,
+            small.as_mut_ptr(),
+            count - 1,
+            &mut count2,
+        )
     };
     assert_eq!(rc, 3);
     assert_eq!(count2, count);
@@ -410,7 +462,8 @@ fn w167_pages_names_sizes_sizing_call_and_undersized_cap() {
         count
     ];
     let mut count3 = 0usize;
-    let rc = unsafe { airi_vrm_pages(b.ptr, loaded.handle, pages.as_mut_ptr(), count, &mut count3) };
+    let rc =
+        unsafe { airi_vrm_pages(b.ptr, loaded.handle, pages.as_mut_ptr(), count, &mut count3) };
     assert_eq!(rc, 0, "full page read failed: {}", b.last_error());
     assert_eq!(count3, count);
     for (i, page) in pages.iter().enumerate() {
@@ -422,7 +475,10 @@ fn w167_pages_names_sizes_sizing_call_and_undersized_cap() {
         };
         assert_eq!(name, expected_name, "page {i} name");
         assert_eq!(page.format, 0, "page {i} must be RGBA8");
-        assert_eq!(page.premultiplied_alpha, 0, "page {i} must not be premultiplied");
+        assert_eq!(
+            page.premultiplied_alpha, 0,
+            "page {i} must not be premultiplied"
+        );
         assert!(!page.pixels.is_null(), "page {i} must carry pixels");
         assert_eq!(
             page.pixels_len,
@@ -433,10 +489,21 @@ fn w167_pages_names_sizes_sizing_call_and_undersized_cap() {
         assert!(bytes.iter().any(|x| *x != 0), "page {i} is blank");
     }
     let output = pages.last().unwrap();
-    assert_eq!((output.width, output.height), (512, 512), "shaded output surface");
-    assert!(output.pixels_len > 4, "output must be larger than the 1x1 base page");
+    assert_eq!(
+        (output.width, output.height),
+        (512, 512),
+        "shaded output surface"
+    );
+    assert!(
+        output.pixels_len > 4,
+        "output must be larger than the 1x1 base page"
+    );
     let first = &pages[0];
-    assert_eq!((first.width, first.height), (1, 1), "fixture base colour is 1x1");
+    assert_eq!(
+        (first.width, first.height),
+        (1, 1),
+        "fixture base colour is 1x1"
+    );
     loaded.dispose();
 }
 
@@ -452,19 +519,27 @@ fn w167_frame_counts_loaded_unknown_zeroes_and_null_outs_skipped() {
     // Null outs are skipped individually.
     let mut ni2 = 99usize;
     let rc = unsafe {
-        airi_vrm_frame_counts(b.ptr, loaded.handle, std::ptr::null_mut(), &mut ni2, std::ptr::null_mut())
+        airi_vrm_frame_counts(
+            b.ptr,
+            loaded.handle,
+            std::ptr::null_mut(),
+            &mut ni2,
+            std::ptr::null_mut(),
+        )
     };
     assert_eq!(rc, 0);
     assert_eq!(ni2, 3);
 
     // Unknown handle: rc 1, outs zeroed, loud error.
     let (mut uv, mut ui, mut ud) = (11usize, 22usize, 33usize);
-    let rc = unsafe {
-        airi_vrm_frame_counts(b.ptr, sentinel_handle(), &mut uv, &mut ui, &mut ud)
-    };
+    let rc = unsafe { airi_vrm_frame_counts(b.ptr, sentinel_handle(), &mut uv, &mut ui, &mut ud) };
     assert_eq!(rc, 1);
     assert_eq!((uv, ui, ud), (0, 0, 0));
-    assert!(b.last_error().contains("unknown handle"), "got: {}", b.last_error());
+    assert!(
+        b.last_error().contains("unknown handle"),
+        "got: {}",
+        b.last_error()
+    );
     loaded.dispose();
 }
 
@@ -473,7 +548,10 @@ fn w167_render_serializes_triangle_and_rejects_undersized_caps() {
     let mut loaded = Loaded::new();
     let b = &loaded.backend;
     // Full lip-sync morphs vertex 0 up by the aa delta (0.5) at weight 1.
-    assert_eq!(unsafe { airi_vrm_set_lip_sync(b.ptr, loaded.handle, 1.0) }, 0);
+    assert_eq!(
+        unsafe { airi_vrm_set_lip_sync(b.ptr, loaded.handle, 1.0) },
+        0
+    );
 
     let mut vertices = vec![airi_render_vertex::default(); 3];
     let mut indices = vec![0u32; 3];
@@ -509,7 +587,11 @@ fn w167_render_serializes_triangle_and_rejects_undersized_caps() {
         unsafe { airi_vrm_pages(b.ptr, loaded.handle, std::ptr::null_mut(), 0, &mut count) },
         3
     );
-    assert_eq!(draw.page as usize, count - 1, "draw must index the vrm-output page");
+    assert_eq!(
+        draw.page as usize,
+        count - 1,
+        "draw must index the vrm-output page"
+    );
 
     // Each undersized cap independently fails with rc 3.
     for (vc, ic, dc) in [(2usize, 3usize, 1usize), (3, 2, 1), (3, 3, 0)] {
@@ -538,17 +620,38 @@ fn w167_lip_sync_and_ambient_phase_clamp_and_roundtrip() {
     let mut lip = -1.0f32;
     let mut phase = -1.0f32;
     // Fresh-load defaults.
-    assert_eq!(unsafe { airi_vrm_get_lip_sync(b.ptr, loaded.handle, &mut lip) }, 0);
+    assert_eq!(
+        unsafe { airi_vrm_get_lip_sync(b.ptr, loaded.handle, &mut lip) },
+        0
+    );
     assert_eq!(lip, 0.0);
-    assert_eq!(unsafe { airi_vrm_get_ambient_phase(b.ptr, loaded.handle, &mut phase) }, 0);
+    assert_eq!(
+        unsafe { airi_vrm_get_ambient_phase(b.ptr, loaded.handle, &mut phase) },
+        0
+    );
     assert_eq!(phase, 0.0);
 
     for (input, expected) in [(0.25f32, 0.25f32), (2.0, 1.0), (-0.5, 0.0), (1.0, 1.0)] {
-        assert_eq!(unsafe { airi_vrm_set_lip_sync(b.ptr, loaded.handle, input) }, 0);
-        assert_eq!(unsafe { airi_vrm_get_lip_sync(b.ptr, loaded.handle, &mut lip) }, 0);
-        assert!((lip - expected).abs() < 1e-6, "lip {input} -> {lip}, expected {expected}");
-        assert_eq!(unsafe { airi_vrm_set_ambient_phase(b.ptr, loaded.handle, input) }, 0);
-        assert_eq!(unsafe { airi_vrm_get_ambient_phase(b.ptr, loaded.handle, &mut phase) }, 0);
+        assert_eq!(
+            unsafe { airi_vrm_set_lip_sync(b.ptr, loaded.handle, input) },
+            0
+        );
+        assert_eq!(
+            unsafe { airi_vrm_get_lip_sync(b.ptr, loaded.handle, &mut lip) },
+            0
+        );
+        assert!(
+            (lip - expected).abs() < 1e-6,
+            "lip {input} -> {lip}, expected {expected}"
+        );
+        assert_eq!(
+            unsafe { airi_vrm_set_ambient_phase(b.ptr, loaded.handle, input) },
+            0
+        );
+        assert_eq!(
+            unsafe { airi_vrm_get_ambient_phase(b.ptr, loaded.handle, &mut phase) },
+            0
+        );
         assert!(
             (phase - expected).abs() < 1e-6,
             "ambient {input} -> {phase}, expected {expected} (Rust driver clamps)"
@@ -567,57 +670,132 @@ fn w167_emotion_roundtrip_clamps_intensity_and_defaults_null_kind() {
     // Defaults before any cue.
     assert_eq!(
         unsafe {
-            airi_vrm_get_emotion(b.ptr, loaded.handle, &mut tag, &mut kind, &mut intensity, &mut seq, &mut ts_ms)
+            airi_vrm_get_emotion(
+                b.ptr,
+                loaded.handle,
+                &mut tag,
+                &mut kind,
+                &mut intensity,
+                &mut seq,
+                &mut ts_ms,
+            )
         },
         0
     );
-    assert_eq!((txt(tag), txt(kind), intensity, seq, ts_ms), (String::new(), String::new(), 0.0, 0, 0));
+    assert_eq!(
+        (txt(tag), txt(kind), intensity, seq, ts_ms),
+        (String::new(), String::new(), 0.0, 0, 0)
+    );
 
     let happy = c("happy");
     let emotion = c("emotion");
     assert_eq!(
-        unsafe { airi_vrm_set_emotion(b.ptr, loaded.handle, happy.as_ptr(), emotion.as_ptr(), 2.0, 42, 1234) },
+        unsafe {
+            airi_vrm_set_emotion(
+                b.ptr,
+                loaded.handle,
+                happy.as_ptr(),
+                emotion.as_ptr(),
+                2.0,
+                42,
+                1234,
+            )
+        },
         0
     );
     assert_eq!(
         unsafe {
-            airi_vrm_get_emotion(b.ptr, loaded.handle, &mut tag, &mut kind, &mut intensity, &mut seq, &mut ts_ms)
+            airi_vrm_get_emotion(
+                b.ptr,
+                loaded.handle,
+                &mut tag,
+                &mut kind,
+                &mut intensity,
+                &mut seq,
+                &mut ts_ms,
+            )
         },
         0
     );
     assert_eq!(txt(tag), "happy");
     assert_eq!(txt(kind), "emotion");
-    assert!((intensity - 1.0).abs() < 1e-6, "intensity 2.0 must clamp to 1.0, got {intensity}");
+    assert!(
+        (intensity - 1.0).abs() < 1e-6,
+        "intensity 2.0 must clamp to 1.0, got {intensity}"
+    );
     assert_eq!((seq, ts_ms), (42, 1234));
 
     // Null kind defaults to "motion" in the Rust driver.
     let relaxed = c("relaxed");
     assert_eq!(
-        unsafe { airi_vrm_set_emotion(b.ptr, loaded.handle, relaxed.as_ptr(), std::ptr::null(), 0.5, 43, -5) },
+        unsafe {
+            airi_vrm_set_emotion(
+                b.ptr,
+                loaded.handle,
+                relaxed.as_ptr(),
+                std::ptr::null(),
+                0.5,
+                43,
+                -5,
+            )
+        },
         0
     );
     assert_eq!(
         unsafe {
-            airi_vrm_get_emotion(b.ptr, loaded.handle, &mut tag, &mut kind, &mut intensity, &mut seq, &mut ts_ms)
+            airi_vrm_get_emotion(
+                b.ptr,
+                loaded.handle,
+                &mut tag,
+                &mut kind,
+                &mut intensity,
+                &mut seq,
+                &mut ts_ms,
+            )
         },
         0
     );
-    assert_eq!((txt(tag), txt(kind)), ("relaxed".to_string(), "motion".to_string()));
+    assert_eq!(
+        (txt(tag), txt(kind)),
+        ("relaxed".to_string(), "motion".to_string())
+    );
     assert!((intensity - 0.5).abs() < 1e-6);
     assert_eq!((seq, ts_ms), (43, -5));
 
     // Null tag is rejected and the previous cue survives.
     assert_ne!(
-        unsafe { airi_vrm_set_emotion(b.ptr, loaded.handle, std::ptr::null(), emotion.as_ptr(), 1.0, 44, 0) },
+        unsafe {
+            airi_vrm_set_emotion(
+                b.ptr,
+                loaded.handle,
+                std::ptr::null(),
+                emotion.as_ptr(),
+                1.0,
+                44,
+                0,
+            )
+        },
         0
     );
     assert_eq!(
         unsafe {
-            airi_vrm_get_emotion(b.ptr, loaded.handle, &mut tag, &mut kind, &mut intensity, &mut seq, &mut ts_ms)
+            airi_vrm_get_emotion(
+                b.ptr,
+                loaded.handle,
+                &mut tag,
+                &mut kind,
+                &mut intensity,
+                &mut seq,
+                &mut ts_ms,
+            )
         },
         0
     );
-    assert_eq!(txt(tag), "relaxed", "rejected cue must not clobber the live one");
+    assert_eq!(
+        txt(tag),
+        "relaxed",
+        "rejected cue must not clobber the live one"
+    );
     loaded.dispose();
 }
 
@@ -630,31 +808,37 @@ fn w167_unknown_handle_fails_loudly_on_every_sink_and_page_read() {
     let mut count = 77usize;
     let happy = c("happy");
     let cases: Vec<(&str, i32)> = vec![
-        ("pages", unsafe { airi_vrm_pages(b.ptr, unknown, std::ptr::null_mut(), 0, &mut count) }),
-        ("set_lip_sync", unsafe { airi_vrm_set_lip_sync(b.ptr, unknown, 0.5) }),
-        (
-            "set_emotion",
-            unsafe { airi_vrm_set_emotion(b.ptr, unknown, happy.as_ptr(), std::ptr::null(), 0.5, 1, 1) },
-        ),
-        ("set_ambient_phase", unsafe { airi_vrm_set_ambient_phase(b.ptr, unknown, 0.5) }),
-        ("get_lip_sync", unsafe { airi_vrm_get_lip_sync(b.ptr, unknown, &mut weight) }),
-        ("get_ambient_phase", unsafe { airi_vrm_get_ambient_phase(b.ptr, unknown, &mut weight) }),
-        (
-            "render",
-            unsafe {
-                airi_vrm_render(
-                    b.ptr,
-                    unknown,
-                    0.0,
-                    std::ptr::null_mut(),
-                    0,
-                    std::ptr::null_mut(),
-                    0,
-                    std::ptr::null_mut(),
-                    0,
-                )
-            },
-        ),
+        ("pages", unsafe {
+            airi_vrm_pages(b.ptr, unknown, std::ptr::null_mut(), 0, &mut count)
+        }),
+        ("set_lip_sync", unsafe {
+            airi_vrm_set_lip_sync(b.ptr, unknown, 0.5)
+        }),
+        ("set_emotion", unsafe {
+            airi_vrm_set_emotion(b.ptr, unknown, happy.as_ptr(), std::ptr::null(), 0.5, 1, 1)
+        }),
+        ("set_ambient_phase", unsafe {
+            airi_vrm_set_ambient_phase(b.ptr, unknown, 0.5)
+        }),
+        ("get_lip_sync", unsafe {
+            airi_vrm_get_lip_sync(b.ptr, unknown, &mut weight)
+        }),
+        ("get_ambient_phase", unsafe {
+            airi_vrm_get_ambient_phase(b.ptr, unknown, &mut weight)
+        }),
+        ("render", unsafe {
+            airi_vrm_render(
+                b.ptr,
+                unknown,
+                0.0,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                0,
+            )
+        }),
     ];
     for (name, rc) in cases {
         assert_ne!(rc, 0, "{name} on an unknown handle must fail");
@@ -680,8 +864,14 @@ fn w167_unknown_handle_fails_loudly_on_every_sink_and_page_read() {
         b.last_error()
     );
     // The live model is untouched by the unknown-handle probes.
-    assert_eq!(unsafe { airi_vrm_set_lip_sync(b.ptr, loaded.handle, 0.25) }, 0);
-    assert_eq!(unsafe { airi_vrm_get_lip_sync(b.ptr, loaded.handle, &mut weight) }, 0);
+    assert_eq!(
+        unsafe { airi_vrm_set_lip_sync(b.ptr, loaded.handle, 0.25) },
+        0
+    );
+    assert_eq!(
+        unsafe { airi_vrm_get_lip_sync(b.ptr, loaded.handle, &mut weight) },
+        0
+    );
     assert!((weight - 0.25).abs() < 1e-6);
     loaded.dispose();
 }
@@ -690,13 +880,32 @@ fn w167_unknown_handle_fails_loudly_on_every_sink_and_page_read() {
 fn w167_getters_reject_null_required_outs_but_tolerate_null_optionals() {
     let mut loaded = Loaded::new();
     let b = &loaded.backend;
-    assert_eq!(unsafe { airi_vrm_set_lip_sync(b.ptr, loaded.handle, 0.75) }, 0);
-    assert_ne!(unsafe { airi_vrm_get_lip_sync(b.ptr, loaded.handle, std::ptr::null_mut()) }, 0);
-    assert_ne!(unsafe { airi_vrm_get_ambient_phase(b.ptr, loaded.handle, std::ptr::null_mut()) }, 0);
+    assert_eq!(
+        unsafe { airi_vrm_set_lip_sync(b.ptr, loaded.handle, 0.75) },
+        0
+    );
+    assert_ne!(
+        unsafe { airi_vrm_get_lip_sync(b.ptr, loaded.handle, std::ptr::null_mut()) },
+        0
+    );
+    assert_ne!(
+        unsafe { airi_vrm_get_ambient_phase(b.ptr, loaded.handle, std::ptr::null_mut()) },
+        0
+    );
 
     let happy = c("happy");
     assert_eq!(
-        unsafe { airi_vrm_set_emotion(b.ptr, loaded.handle, happy.as_ptr(), std::ptr::null(), 0.5, 7, 8) },
+        unsafe {
+            airi_vrm_set_emotion(
+                b.ptr,
+                loaded.handle,
+                happy.as_ptr(),
+                std::ptr::null(),
+                0.5,
+                7,
+                8,
+            )
+        },
         0
     );
     // out_tag is required.
@@ -756,7 +965,10 @@ fn w167_dispose_releases_every_texture_once_is_idempotent_and_forgets_handle() {
     // The handle is forgotten: sinks now fail loudly.
     let mut weight = 0.0f32;
     assert_ne!(unsafe { airi_vrm_set_lip_sync(ptr, loaded.handle, 0.5) }, 0);
-    assert_ne!(unsafe { airi_vrm_get_lip_sync(ptr, loaded.handle, &mut weight) }, 0);
+    assert_ne!(
+        unsafe { airi_vrm_get_lip_sync(ptr, loaded.handle, &mut weight) },
+        0
+    );
     assert!(
         loaded.backend.last_error().contains("unknown handle"),
         "post-dispose error must be loud, got: {}",
@@ -769,14 +981,23 @@ fn w167_anima_create_guards_and_null_instance_error() {
     let state = Box::into_raw(Box::new(State::new()));
     let ctx = state as *mut c_void;
     // Null out_renderer cannot be written.
-    assert_ne!(unsafe { anima_vrm_create(Some(register), Some(release), ctx, std::ptr::null_mut()) }, 0);
+    assert_ne!(
+        unsafe { anima_vrm_create(Some(register), Some(release), ctx, std::ptr::null_mut()) },
+        0
+    );
     // Null register callback is rejected and out is left untouched.
     let sentinel: *mut c_void = 0x1234 as *mut c_void;
     let mut out: *mut c_void = sentinel;
-    assert_ne!(unsafe { anima_vrm_create(None, Some(release), ctx, &mut out) }, 0);
+    assert_ne!(
+        unsafe { anima_vrm_create(None, Some(release), ctx, &mut out) },
+        0
+    );
     assert_eq!(out, sentinel, "rejected create must not write out_renderer");
     // Null instance error message + safe destroy.
-    assert_eq!(txt(unsafe { anima_vrm_last_error(std::ptr::null()) }), "vrm: null instance");
+    assert_eq!(
+        txt(unsafe { anima_vrm_last_error(std::ptr::null()) }),
+        "vrm: null instance"
+    );
     unsafe { anima_vrm_destroy(std::ptr::null_mut()) };
     // Load on a null renderer fails without touching outs.
     let path = c("anything.vrm");
@@ -789,7 +1010,10 @@ fn w167_anima_create_guards_and_null_instance_error() {
     assert_eq!((id, tex), (55, 66));
     // A valid create/destroy pair works and destroy is null-tolerant.
     let mut raw: *mut c_void = std::ptr::null_mut();
-    assert_eq!(unsafe { anima_vrm_create(Some(register), Some(release), ctx, &mut raw) }, 0);
+    assert_eq!(
+        unsafe { anima_vrm_create(Some(register), Some(release), ctx, &mut raw) },
+        0
+    );
     assert!(!raw.is_null());
     assert_eq!(txt(unsafe { anima_vrm_last_error(raw) }), "");
     unsafe {
@@ -818,7 +1042,10 @@ fn cleanup_public(backend: RenderBackend, state: *mut State) {
 #[test]
 fn w167_public_availability_reports_compiled_kinds_and_rejects_unknown() {
     // airi_render_is_available: null -> 0, VRM/SPINE/MMD -> 1, unknown -> 0.
-    assert_eq!(unsafe { airi_render_is_available(core::ptr::null_mut()) }, 0);
+    assert_eq!(
+        unsafe { airi_render_is_available(core::ptr::null_mut()) },
+        0
+    );
     for (k, expected) in [
         (KIND_VRM, true),
         (KIND_SPINE, true),
@@ -841,7 +1068,8 @@ fn w167_public_create_with_unknown_kind_is_unavailable_and_fails_load() {
         .load(file.path().to_str().unwrap())
         .expect_err("unknown kind must fail load loudly");
     assert!(
-        err.to_string().contains("no native backend for this model kind"),
+        err.to_string()
+            .contains("no native backend for this model kind"),
         "got: {err}"
     );
     cleanup_public(backend, state);
@@ -856,10 +1084,17 @@ fn w167_public_load_invalid_inputs_fail_without_minting() {
     let dir = tempfile::tempdir().unwrap();
     for bad in ["", dir.path().join("missing.vrm").to_str().unwrap()] {
         let err = backend.load(bad).expect_err("invalid load must fail");
-        assert!(!err.to_string().is_empty(), "error must be non-empty for {bad:?}");
+        assert!(
+            !err.to_string().is_empty(),
+            "error must be non-empty for {bad:?}"
+        );
     }
     let s = unsafe { &*state };
-    assert_eq!(s.registered.load(Ordering::SeqCst), 0, "failed loads mint nothing");
+    assert_eq!(
+        s.registered.load(Ordering::SeqCst),
+        0,
+        "failed loads mint nothing"
+    );
     assert_eq!(s.released.load(Ordering::SeqCst), 0);
 
     // A corrupt (non-glTF) file fails the same way.
@@ -894,11 +1129,11 @@ fn w167_public_unknown_handle_getters_and_setters_fail_loudly() {
 
     for (what, result) in [
         ("get_lip_sync", backend.get_lip_sync(unknown).map(|_| ())),
-        ("get_ambient_phase", backend.get_ambient_phase(unknown).map(|_| ())),
         (
-            "get_emotion",
-            backend.get_emotion(unknown).map(|_| ()),
+            "get_ambient_phase",
+            backend.get_ambient_phase(unknown).map(|_| ()),
         ),
+        ("get_emotion", backend.get_emotion(unknown).map(|_| ())),
         ("set_lip_sync", backend.set_lip_sync(unknown, 0.5)),
         ("set_ambient_phase", backend.set_ambient_phase(unknown, 0.5)),
         (
@@ -912,13 +1147,19 @@ fn w167_public_unknown_handle_getters_and_setters_fail_loudly() {
             "{what} error must name the failure, got: {err}"
         );
     }
-    let err = backend.pages(unknown).expect_err("pages on unknown handle must fail");
+    let err = backend
+        .pages(unknown)
+        .expect_err("pages on unknown handle must fail");
     assert!(err.to_string().contains("unknown handle"), "got: {err}");
-    let err = backend.render(unknown, 0.0).expect_err("render on unknown handle must fail");
+    let err = backend
+        .render(unknown, 0.0)
+        .expect_err("render on unknown handle must fail");
     assert!(err.to_string().contains("unknown handle"), "got: {err}");
 
     // Dispose stays idempotent even for a handle that never existed.
-    backend.dispose(unknown).expect("unknown-handle dispose is idempotent");
+    backend
+        .dispose(unknown)
+        .expect("unknown-handle dispose is idempotent");
     cleanup_public(backend, state);
 }
 
@@ -933,8 +1174,14 @@ fn w167_public_disposed_handle_getters_fail_and_dispose_stays_idempotent() {
 
     backend.dispose(handle).expect("first dispose");
     assert_eq!(s.released.load(Ordering::SeqCst), registered);
-    backend.dispose(handle).expect("second dispose is idempotent");
-    assert_eq!(s.released.load(Ordering::SeqCst), registered, "no double release");
+    backend
+        .dispose(handle)
+        .expect("second dispose is idempotent");
+    assert_eq!(
+        s.released.load(Ordering::SeqCst),
+        registered,
+        "no double release"
+    );
 
     let err = backend
         .get_lip_sync(handle)
@@ -957,11 +1204,20 @@ fn w167_public_sinks_roundtrip_through_wrapper() {
     assert_eq!(backend.get_lip_sync(handle).unwrap(), 0.0);
     assert_eq!(backend.get_ambient_phase(handle).unwrap(), 0.0);
     let (tag, ckind, intensity, stamp) = backend.get_emotion(handle).unwrap();
-    assert_eq!((tag.as_str(), ckind.as_str(), intensity, stamp), ("", "", 0.0, CueStamp::default()));
+    assert_eq!(
+        (tag.as_str(), ckind.as_str(), intensity, stamp),
+        ("", "", 0.0, CueStamp::default())
+    );
 
     backend.set_lip_sync(handle, 0.4).unwrap();
     backend
-        .set_emotion(handle, "happy", "emotion", 0.8, CueStamp { seq: 3, ts_ms: 99 })
+        .set_emotion(
+            handle,
+            "happy",
+            "emotion",
+            0.8,
+            CueStamp { seq: 3, ts_ms: 99 },
+        )
         .unwrap();
     backend.set_ambient_phase(handle, 0.2).unwrap();
 

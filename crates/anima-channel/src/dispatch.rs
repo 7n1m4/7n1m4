@@ -1346,7 +1346,9 @@ mod tdd_w096_tests {
             }),
         );
         let handlers = Arc::new(handlers);
-        let out = RpcRegistry::dispatch(&tctx(), "core.status", &json!({"verbose": true}), &handlers).unwrap();
+        let out =
+            RpcRegistry::dispatch(&tctx(), "core.status", &json!({"verbose": true}), &handlers)
+                .unwrap();
         assert_eq!(out["method"], json!("core.status"));
         assert_eq!(out["payload"], json!({"verbose": true}));
 
@@ -1377,13 +1379,23 @@ mod tdd_w096_tests {
         )
         .unwrap_err();
         assert_eq!(err.code(), "rpc_handler_timeout");
-        assert!(err.message().contains("50ms"), "message was: {}", err.message());
+        assert!(
+            err.message().contains("50ms"),
+            "message was: {}",
+            err.message()
+        );
     }
 
     #[test]
     fn bad_topic_in_mixed_unsubscribe_list_leaves_lane_unchanged() {
         let c = tctx();
-        RpcRegistry::dispatch(&c, EVENT_SUBSCRIBE, &json!({"topics": ["lip_sync.rms", "emotion.tag"]}), &empty()).unwrap();
+        RpcRegistry::dispatch(
+            &c,
+            EVENT_SUBSCRIBE,
+            &json!({"topics": ["lip_sync.rms", "emotion.tag"]}),
+            &empty(),
+        )
+        .unwrap();
         let err = RpcRegistry::dispatch(
             &c,
             EVENT_UNSUBSCRIBE,
@@ -1413,7 +1425,8 @@ mod tdd_w096_tests {
         assert_eq!(out["topics"], json!(["token.delta", "status.changed"]));
 
         let all: Vec<Value> = EventTopic::ALL.iter().map(|t| json!(t.as_str())).collect();
-        let out = RpcRegistry::dispatch(&c, EVENT_SUBSCRIBE, &json!({"topics": all}), &empty()).unwrap();
+        let out =
+            RpcRegistry::dispatch(&c, EVENT_SUBSCRIBE, &json!({"topics": all}), &empty()).unwrap();
         let arr = out["topics"].as_array().unwrap();
         assert_eq!(arr.len(), EventTopic::ALL.len());
         for t in EventTopic::ALL {
@@ -1444,6 +1457,9 @@ mod tdd_w096_tests {
         let cfg = RpcRegistry::dispatch(&child, "gateway.config", &Value::Null, &empty()).unwrap();
         assert_eq!(cfg["hostname"], json!("db.local"));
         assert_eq!(cfg["port"], json!(6122));
-        assert!(cfg.get("authToken").is_none(), "config reply must never leak token");
+        assert!(
+            cfg.get("authToken").is_none(),
+            "config reply must never leak token"
+        );
     }
 }

@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use anima_core::settings::{VisionSettings, SettingsSection};
+use anima_core::settings::{SettingsSection, VisionSettings};
 use anima_llm::{ChatChunk, ChatProvider, ChatRequest, ChatStream, LlmError, ModelInfo};
 use anima_runtime::vision::VisionError;
 use anima_runtime::{ProfilePaths, Runtime};
@@ -72,7 +72,10 @@ fn seed_vision(paths: &ProfilePaths, row: &serde_json::Value) {
     .unwrap();
 }
 
-fn open(provider: Arc<RecordingProvider>, vision: &serde_json::Value) -> (tempfile::TempDir, Runtime) {
+fn open(
+    provider: Arc<RecordingProvider>,
+    vision: &serde_json::Value,
+) -> (tempfile::TempDir, Runtime) {
     let directory = tempfile::tempdir().unwrap();
     let paths = ProfilePaths::preview(directory.path()).unwrap();
     let providers: HashMap<String, Arc<dyn ChatProvider>> = HashMap::from([(
@@ -160,7 +163,10 @@ async fn oversized_image_bad_mime_and_long_prompt_are_refused_before_any_request
     let handle = runtime.handle();
 
     let huge = vec![0u8; anima_runtime::vision::MAX_IMAGE_BYTES + 1];
-    let error = handle.describe_vision(image_request(&huge)).await.unwrap_err();
+    let error = handle
+        .describe_vision(image_request(&huge))
+        .await
+        .unwrap_err();
     assert!(matches!(error, VisionError::Invalid(_)), "{error}");
 
     let mut bad_mime = image_request(b"hello");
@@ -214,7 +220,10 @@ async fn saved_vision_changes_send_no_image_request() {
         .await
         .unwrap();
     let before = handle.vision_preference().await.unwrap();
-    handle.update_vision_temperature(before, Some(0.4)).await.unwrap();
+    handle
+        .update_vision_temperature(before, Some(0.4))
+        .await
+        .unwrap();
     assert_eq!(provider.calls(), 0);
     runtime.shutdown().await.unwrap();
 }

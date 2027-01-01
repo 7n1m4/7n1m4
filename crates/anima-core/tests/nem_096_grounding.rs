@@ -3,7 +3,7 @@
 //! echo-chips opt-in gating, and token-budget truncation (per-block + total).
 
 use anima_core::grounding::{
-    assemble, build_grounding_messages, budget_grounding_messages, format_semantic_memories_block,
+    assemble, budget_grounding_messages, build_grounding_messages, format_semantic_memories_block,
     GroundingBlock, GroundingBudget, RecentTopicItem, SemanticMemoryItem,
 };
 
@@ -50,31 +50,29 @@ fn empty_grounding_sources_yield_empty_output() {
         format_semantic_memories_block(&[]),
         "[GROUNDED LONG-TERM MEMORIES]\nThe following long-term memory records from your history were retrieved based on the user's latest query. Use these memories to inform your response and maintain context continuity. Keep references to them natural and contextual:\n---\n"
     );
-    assert_eq!(
-        build_grounding_messages(&[]),
-        Vec::<String>::new()
-    );
+    assert_eq!(build_grounding_messages(&[]), Vec::<String>::new());
 }
 
 #[test]
 fn character_universe_scope_isolation_keeps_sections_separate() {
     // Universe facts (KG claims) and character memory (episodic/dialogue)
     // must render in separate sections, KG first, with no cross-leakage.
-    let blocks = vec![
-        GroundingBlock::SemanticMemories {
-            memories: vec![
-                kg_claim("Ada", "likes", "tea"),
-                episodic("user_turn", "Yesterday", "We planted roses"),
-                kg_claim("Ada", "dislikes", "coffee"),
-                episodic("assistant_turn", "Reply", "Indeed we did"),
-            ],
-        },
-    ];
+    let blocks = vec![GroundingBlock::SemanticMemories {
+        memories: vec![
+            kg_claim("Ada", "likes", "tea"),
+            episodic("user_turn", "Yesterday", "We planted roses"),
+            kg_claim("Ada", "dislikes", "coffee"),
+            episodic("assistant_turn", "Reply", "Indeed we did"),
+        ],
+    }];
     let out = assemble(&blocks, GroundingBudget::default());
 
     let kg_at = out.find("[CONFIRMED KNOWLEDGE GRAPH FACTS]").unwrap();
     let verbatim_at = out.find("[VERBATIM DIALOGUE MEMORIES]").unwrap();
-    assert!(kg_at < verbatim_at, "KG section must precede dialogue: {out}");
+    assert!(
+        kg_at < verbatim_at,
+        "KG section must precede dialogue: {out}"
+    );
 
     // KG facts stay in the KG section.
     assert!(out.contains("• Ada ➔ likes ➔ tea"));
@@ -84,9 +82,15 @@ fn character_universe_scope_isolation_keeps_sections_separate() {
     assert!(out.contains("[ASSISTANT_TURN] Reply\nIndeed we did"));
     // No KG marker bleeds into dialogue and vice versa.
     let dialogue_slice = &out[verbatim_at..];
-    assert!(!dialogue_slice.contains("➔"), "no KG triple in dialogue: {out}");
+    assert!(
+        !dialogue_slice.contains("➔"),
+        "no KG triple in dialogue: {out}"
+    );
     let kg_slice = &out[..verbatim_at];
-    assert!(!kg_slice.contains("[USER_TURN]"), "no dialogue in KG section: {out}");
+    assert!(
+        !kg_slice.contains("[USER_TURN]"),
+        "no dialogue in KG section: {out}"
+    );
     assert_eq!(out.matches("[CONFIRMED KNOWLEDGE GRAPH FACTS]").count(), 1);
     assert_eq!(out.matches("[VERBATIM DIALOGUE MEMORIES]").count(), 1);
 }
@@ -115,8 +119,7 @@ fn echo_chips_opt_in_gating_by_kg_claim_flag() {
     assert!(out.contains("• Ada ➔ owns ➔ cat"));
     assert!(out.contains("• kind-claim-body"));
     // Plain note and journal are episodic, not KG facts.
-    assert!(!out[..out.find("[CONFIRMED KNOWLEDGE GRAPH FACTS]").unwrap()]
-        .contains("plain note"));
+    assert!(!out[..out.find("[CONFIRMED KNOWLEDGE GRAPH FACTS]").unwrap()].contains("plain note"));
     assert!(out.contains("[EPISODIC & JOURNAL MEMORIES]\n[NOTE] Memory\nplain note"));
     assert!(out.contains("[JOURNAL] Rain\nRain fell"));
     // Incomplete triple (empty predicate) falls back to content, not a triple.
@@ -271,7 +274,9 @@ fn block_type_isolation_and_insertion_order() {
     assert!(out.find("stmm continuity").unwrap() < out.find("lifetime artifact").unwrap());
     assert!(out.find("lifetime artifact").unwrap() < out.find("[VISUAL STATE BOARD]").unwrap());
     assert!(out.find("[VISUAL STATE BOARD]").unwrap() < out.find("[RECENT TOPICS]").unwrap());
-    assert!(out.find("[RECENT TOPICS]").unwrap() < out.find("[DATING SIM CLIMAX RESOLUTION]").unwrap());
+    assert!(
+        out.find("[RECENT TOPICS]").unwrap() < out.find("[DATING SIM CLIMAX RESOLUTION]").unwrap()
+    );
 
     // Each block type renders exactly its own payload, verbatim where applicable.
     assert!(out.contains("a cat"));

@@ -27,7 +27,10 @@ fn build_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
 
 fn test_root(tag: &str) -> std::path::PathBuf {
     let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!("airi-nem090-{tag}-{pid}-{n}", pid = std::process::id()));
+    let dir = std::env::temp_dir().join(format!(
+        "airi-nem090-{tag}-{pid}-{n}",
+        pid = std::process::id()
+    ));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     dir
@@ -83,14 +86,12 @@ fn path_traversal_members_are_skipped_and_nothing_escapes_cache_root() {
     let bundle = ModelBundle::open_bytes_with_root(&zip, "traversal", &cache_root)
         .expect("traversal zip must still open");
     assert_eq!(bundle.entries.len(), 2, "traversal members must be skipped");
-    let zip_paths: Vec<&str> = bundle
-        .entries
-        .iter()
-        .map(|e| e.zip_path.as_str())
-        .collect();
+    let zip_paths: Vec<&str> = bundle.entries.iter().map(|e| e.zip_path.as_str()).collect();
     assert!(zip_paths.contains(&"ok.atlas"));
     assert!(zip_paths.contains(&"skeleton.json"));
-    assert!(!zip_paths.iter().any(|p| p.contains("evil") || p.contains("outside")));
+    assert!(!zip_paths
+        .iter()
+        .any(|p| p.contains("evil") || p.contains("outside")));
 
     // No file may appear outside the extraction directory.
     let outside = cache_root.join("evil.txt");
@@ -142,10 +143,10 @@ fn valid_minimal_bundle_extracts_and_locates_entries() {
 fn reopen_same_bytes_hits_cache_with_same_root_and_entries() {
     let zip = skeleton_zip();
     let cache_root = test_root("cache-hit");
-    let first = ModelBundle::open_bytes_with_root(&zip, "cache-hit", &cache_root)
-        .expect("first open");
-    let second = ModelBundle::open_bytes_with_root(&zip, "cache-hit", &cache_root)
-        .expect("second open");
+    let first =
+        ModelBundle::open_bytes_with_root(&zip, "cache-hit", &cache_root).expect("first open");
+    let second =
+        ModelBundle::open_bytes_with_root(&zip, "cache-hit", &cache_root).expect("second open");
     assert!(!first.cache_hit);
     assert!(second.cache_hit);
     assert_eq!(first.root, second.root);
@@ -161,7 +162,10 @@ fn reopen_same_bytes_hits_cache_with_same_root_and_entries() {
         bundle.read_entry(entry).expect("read entry")
     };
     assert_eq!(read(&first, "tex.png"), read(&second, "tex.png"));
-    assert_eq!(read(&first, "skeleton.json"), read(&second, "skeleton.json"));
+    assert_eq!(
+        read(&first, "skeleton.json"),
+        read(&second, "skeleton.json")
+    );
 }
 
 // 5 — read_entry errors when the extracted file is missing.
@@ -169,8 +173,8 @@ fn reopen_same_bytes_hits_cache_with_same_root_and_entries() {
 fn read_entry_errors_when_extracted_file_is_missing() {
     let zip = skeleton_zip();
     let cache_root = test_root("read-missing");
-    let bundle = ModelBundle::open_bytes_with_root(&zip, "read-missing", &cache_root)
-        .expect("open bundle");
+    let bundle =
+        ModelBundle::open_bytes_with_root(&zip, "read-missing", &cache_root).expect("open bundle");
     let entry = bundle.entries.first().expect("one entry").clone();
     std::fs::remove_file(&entry.extracted_path).expect("remove extracted file");
     let result = bundle.read_entry(&entry);
@@ -207,7 +211,9 @@ fn corrupt_manifest_cache_is_invalidated_and_reextracted() {
     assert_eq!(second.hash, first.hash);
 
     // Re-extracted entries must still be complete and readable.
-    let atlas = second.find_first("atlas").expect("atlas entry after re-extract");
+    let atlas = second
+        .find_first("atlas")
+        .expect("atlas entry after re-extract");
     assert_eq!(atlas.zip_path, "dummy.atlas");
     let bytes = second.read_entry(atlas).expect("read re-extracted atlas");
     assert!(!bytes.is_empty());

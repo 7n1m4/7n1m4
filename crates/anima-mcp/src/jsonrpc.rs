@@ -345,11 +345,14 @@ mod tdd_w110_tests {
     #[test]
     fn w110_initialize_params_exact_shape() {
         let params = initialize_params("me", "9");
-        assert_eq!(params, json!({
-            "protocolVersion": crate::types::MCP_PROTOCOL_VERSION,
-            "capabilities": {},
-            "clientInfo": {"name": "me", "version": "9"}
-        }));
+        assert_eq!(
+            params,
+            json!({
+                "protocolVersion": crate::types::MCP_PROTOCOL_VERSION,
+                "capabilities": {},
+                "clientInfo": {"name": "me", "version": "9"}
+            })
+        );
     }
 
     #[test]

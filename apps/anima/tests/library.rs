@@ -3901,12 +3901,14 @@ fn held_session_fork_rejects_same_id_history_replacement() {
         "content":"Replacement tail", "created_at":3, "metadata":{}
     }});
     replacement.extend_from_slice(format!("{tail}\n").as_bytes());
-    executor.block_on(runtime.import_session(replacement)).unwrap();
+    executor
+        .block_on(runtime.import_session(replacement))
+        .unwrap();
     wait_for(&mut rt, |rt| {
         let tree = rt.accessibility_json();
-        node(&tree, "session-totals").is_some_and(|totals| {
-            has_name(totals, "Conversations: 1 · Messages: 2")
-        }) && node(&tree, "library-loading").is_none()
+        node(&tree, "session-totals")
+            .is_some_and(|totals| has_name(totals, "Conversations: 1 · Messages: 2"))
+            && node(&tree, "library-loading").is_none()
             && node(&tree, "library-working").is_none()
             && enabled(&tree, "session-fork")
     });
@@ -3935,10 +3937,17 @@ fn held_session_fork_rejects_same_id_history_replacement() {
     assert!(node(&tree, "library-working").is_none());
     assert_eq!(executor.block_on(runtime.sessions()).unwrap().len(), 1);
     assert_eq!(
-        executor.block_on(runtime.active_session()).unwrap().unwrap().id,
+        executor
+            .block_on(runtime.active_session())
+            .unwrap()
+            .unwrap()
+            .id,
         "source"
     );
-    assert_eq!(executor.block_on(runtime.draft("source")).unwrap(), "Still writing");
+    assert_eq!(
+        executor.block_on(runtime.draft("source")).unwrap(),
+        "Still writing"
+    );
 
     rt.click("session-fork");
     let receipt = session_receipt(&mut rt);
@@ -3947,15 +3956,29 @@ fn held_session_fork_rejects_same_id_history_replacement() {
     assert_eq!(sessions.len(), 2);
     assert_eq!(
         receipt,
-        format!("Forked session source into {}. The original is unchanged.", copy.id)
+        format!(
+            "Forked session source into {}. The original is unchanged.",
+            copy.id
+        )
     );
     let history = executor.block_on(runtime.history(&copy.id)).unwrap();
     assert_eq!(
-        history.iter().map(|row| row.content.as_str()).collect::<Vec<_>>(),
+        history
+            .iter()
+            .map(|row| row.content.as_str())
+            .collect::<Vec<_>>(),
         ["Replacement message", "Replacement tail"]
     );
-    assert!(executor.block_on(runtime.draft(&copy.id)).unwrap().is_empty());
-    assert_eq!(executor.block_on(runtime.draft("source")).unwrap(), "Still writing");
+    assert!(
+        executor
+            .block_on(runtime.draft(&copy.id))
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        executor.block_on(runtime.draft("source")).unwrap(),
+        "Still writing"
+    );
 }
 
 #[test]

@@ -23,7 +23,13 @@ fn ws_accept_key_deterministic_and_rfc6455() {
     // Output is non-empty base64 for any non-empty input.
     let accept = accept_key("a");
     assert!(!accept.is_empty());
-    assert_eq!(accept.chars().filter(|c| !c.is_ascii_alphanumeric() && *c != '+' && *c != '/' && *c != '=').count(), 0);
+    assert_eq!(
+        accept
+            .chars()
+            .filter(|c| !c.is_ascii_alphanumeric() && *c != '+' && *c != '/' && *c != '=')
+            .count(),
+        0
+    );
 }
 
 #[test]
@@ -106,7 +112,10 @@ fn ws_decoder_partial_and_truncated_feeds() {
     // Byte-wise feed: nothing complete until the final byte lands.
     for &b in &full[..full.len() - 1] {
         d.push(&[b]);
-        assert!(d.next_frame().unwrap().is_none(), "frame complete too early");
+        assert!(
+            d.next_frame().unwrap().is_none(),
+            "frame complete too early"
+        );
     }
     d.push(&[full[full.len() - 1]]);
     let f = d.next_frame().unwrap().unwrap();

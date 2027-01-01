@@ -79,7 +79,10 @@ async fn ws_session_create_activate_list_and_delete_round_trip() {
             }),
         )
         .await;
-    let id_a = created_a["sessionId"].as_str().expect("sessionId a").to_string();
+    let id_a = created_a["sessionId"]
+        .as_str()
+        .expect("sessionId a")
+        .to_string();
     assert_eq!(created_a["title"], "Alpha");
     assert_eq!(created_a["metadata"]["characterId"], "char-a");
     assert_eq!(created_a["metadata"]["universeId"], "univ-a");
@@ -91,7 +94,10 @@ async fn ws_session_create_activate_list_and_delete_round_trip() {
             json!({ "title": "Beta", "metadata": { "tag": "b" } }),
         )
         .await;
-    let id_b = created_b["sessionId"].as_str().expect("sessionId b").to_string();
+    let id_b = created_b["sessionId"]
+        .as_str()
+        .expect("sessionId b")
+        .to_string();
     assert_eq!(created_b["title"], "Beta");
 
     // sessions.list surfaces both.
@@ -190,7 +196,11 @@ async fn ws_session_import_export_fork_prefix_flow() {
         .lines()
         .filter(|l| !l.trim().is_empty())
         .collect();
-    assert_eq!(lines.len(), 4, "exported jsonl must be 1 session header + 3 messages");
+    assert_eq!(
+        lines.len(),
+        4,
+        "exported jsonl must be 1 session header + 3 messages"
+    );
 
     // Fork at index 2 keeps exactly the first 2 messages under a new id.
     let forked = client
@@ -199,7 +209,10 @@ async fn ws_session_import_export_fork_prefix_flow() {
             json!({ "session_id": session_id, "at_index": 2 }),
         )
         .await;
-    let forked_id = forked["session_id"].as_str().expect("forked id").to_string();
+    let forked_id = forked["session_id"]
+        .as_str()
+        .expect("forked id")
+        .to_string();
     assert_ne!(forked_id, session_id);
 
     let fork_hist = client
@@ -212,10 +225,7 @@ async fn ws_session_import_export_fork_prefix_flow() {
     let hist_after_fork = client
         .rpc_expect_ok("chat.history", json!({ "session_id": session_id }))
         .await;
-    assert_eq!(
-        hist_after_fork["messages"].as_array().unwrap().len(),
-        3
-    );
+    assert_eq!(hist_after_fork["messages"].as_array().unwrap().len(), 3);
 
     // Clean up both.
     for id in [&forked_id, session_id] {
@@ -244,7 +254,10 @@ async fn ws_session_universe_and_character_retag_flow() {
             }),
         )
         .await;
-    let id = created["sessionId"].as_str().expect("sessionId").to_string();
+    let id = created["sessionId"]
+        .as_str()
+        .expect("sessionId")
+        .to_string();
 
     // Retag universe: universe.set moves universe-scoped artifacts.
     let set_u = client
@@ -351,7 +364,10 @@ async fn ws_session_fork_at_zero_and_full_history() {
             json!({ "session_id": session_id, "at_index": 999 }),
         )
         .await;
-    let beyond_id = beyond["session_id"].as_str().expect("beyond id").to_string();
+    let beyond_id = beyond["session_id"]
+        .as_str()
+        .expect("beyond id")
+        .to_string();
     assert_ne!(beyond_id, session_id);
     let hb = client
         .rpc_expect_ok("chat.history", json!({ "session_id": &beyond_id }))
@@ -464,28 +480,16 @@ async fn ws_session_create_invalid_and_unknown_verbs_rejected() {
     // sessions.create with a non-object payload is rejected (all fields are
     // optional with defaults, so `{}` is valid).
     client
-        .rpc_expect_err(
-            "sessions.create",
-            json!([1, 2, 3]),
-            "rpc_bad_payload",
-        )
+        .rpc_expect_err("sessions.create", json!([1, 2, 3]), "rpc_bad_payload")
         .await;
 
     // sessions.delete with missing session id is rejected as rpc_handler_error
     // (typed boundary DTO failure); non-object payloads give rpc_bad_payload.
     client
-        .rpc_expect_err(
-            "sessions.delete",
-            json!({}),
-            "rpc_handler_error",
-        )
+        .rpc_expect_err("sessions.delete", json!({}), "rpc_handler_error")
         .await;
     client
-        .rpc_expect_err(
-            "sessions.delete",
-            json!([1, 2, 3]),
-            "rpc_bad_payload",
-        )
+        .rpc_expect_err("sessions.delete", json!([1, 2, 3]), "rpc_bad_payload")
         .await;
 
     // sessions.export for unknown session errors.

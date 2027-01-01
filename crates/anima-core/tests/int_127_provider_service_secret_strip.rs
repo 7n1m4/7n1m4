@@ -23,7 +23,15 @@ use tempfile::tempdir;
 /// real clock: `updated_at` values are exactly the sequence numbers.
 const TS_BASE: i64 = 1_700_000_000_000;
 
-fn row(id: &str, instance_id: &str, enabled: bool, is_primary: bool, label: &str, config: serde_json::Value, updated_at: i64) -> StoredProvider {
+fn row(
+    id: &str,
+    instance_id: &str,
+    enabled: bool,
+    is_primary: bool,
+    label: &str,
+    config: serde_json::Value,
+    updated_at: i64,
+) -> StoredProvider {
     StoredProvider {
         id: id.to_string(),
         kind: ProviderKind::OpenAiCompatible,
@@ -47,7 +55,12 @@ fn empty_env(_: &str) -> Option<String> {
 }
 
 fn env_fn(pairs: &'static [(&'static str, &'static str)]) -> impl Fn(&str) -> Option<String> {
-    move |key| pairs.iter().find(|(k, _)| *k == key).map(|(_, v)| v.to_string())
+    move |key| {
+        pairs
+            .iter()
+            .find(|(k, _)| *k == key)
+            .map(|(_, v)| v.to_string())
+    }
 }
 
 /// Presence-only credential check: the validation-cache analogue. Mirrors
@@ -61,9 +74,16 @@ fn config_has_credential(config: &serde_json::Map<String, serde_json::Value>) ->
             .filter(|c| c.is_ascii_alphanumeric())
             .flat_map(char::to_lowercase)
             .collect();
-        ["key", "secret", "token", "password", "credential", "authorization"]
-            .iter()
-            .any(|p| n.contains(p))
+        [
+            "key",
+            "secret",
+            "token",
+            "password",
+            "credential",
+            "authorization",
+        ]
+        .iter()
+        .any(|p| n.contains(p))
     }
     config.iter().any(|(key, value)| {
         secret_shaped(key) && value.as_str().is_some_and(|s| !s.trim().is_empty())
@@ -139,13 +159,30 @@ fn save_persists_config_and_strips_secrets_only_on_the_wire_projection() {
 #[test]
 fn secret_shaped_key_policy_recognizes_every_exposed_shape() {
     for key in [
-        "apiKey", "api_key", "auth-header", "authorization", "accessToken",
-        "secretAccessKey", "password", "credential", "bearerToken",
+        "apiKey",
+        "api_key",
+        "auth-header",
+        "authorization",
+        "accessToken",
+        "secretAccessKey",
+        "password",
+        "credential",
+        "bearerToken",
     ] {
         assert!(is_secret_config_key(key), "{key} must be secret-shaped");
     }
-    for key in ["maxTokens", "base_url", "model", "region", "tokenizer", "top_p"] {
-        assert!(!is_secret_config_key(key), "{key} must not be secret-shaped");
+    for key in [
+        "maxTokens",
+        "base_url",
+        "model",
+        "region",
+        "tokenizer",
+        "top_p",
+    ] {
+        assert!(
+            !is_secret_config_key(key),
+            "{key} must not be secret-shaped"
+        );
     }
     // Storage-key half of the backup/sync policy.
     assert!(is_secret_key("local:providers/openai"));
@@ -160,10 +197,7 @@ fn secret_shaped_key_policy_recognizes_every_exposed_shape() {
         "items": [ { "auth_header": "LOW", "port": 80 } ],
     });
     let safe = strip_secret_config_keys(&raw);
-    assert_no_secret(
-        &safe.to_string(),
-        &["TOP", "MID", "LOW"],
-    );
+    assert_no_secret(&safe.to_string(), &["TOP", "MID", "LOW"]);
     assert_eq!(safe["nested"]["keep"], 1);
     assert_eq!(safe["items"][0]["port"], 80);
     assert!(safe["nested"].get("access_token").is_none());
@@ -237,9 +271,36 @@ fn primary_instance_selection_is_deterministic_across_list_and_get() {
     let repo = anima_store::ProviderRepo::new(db.clone());
 
     // Three instances of one provider, newest last; none primary yet.
-    repo.upsert(&row("shared", "", true, false, "Legacy", serde_json::json!({"model": "legacy"}), TS_BASE)).unwrap();
-    repo.upsert(&row("shared", "work", true, false, "Work", serde_json::json!({"model": "work"}), TS_BASE + 1)).unwrap();
-    repo.upsert(&row("shared", "staging", true, false, "Staging", serde_json::json!({"model": "staging"}), TS_BASE + 2)).unwrap();
+    repo.upsert(&row(
+        "shared",
+        "",
+        true,
+        false,
+        "Legacy",
+        serde_json::json!({"model": "legacy"}),
+        TS_BASE,
+    ))
+    .unwrap();
+    repo.upsert(&row(
+        "shared",
+        "work",
+        true,
+        false,
+        "Work",
+        serde_json::json!({"model": "work"}),
+        TS_BASE + 1,
+    ))
+    .unwrap();
+    repo.upsert(&row(
+        "shared",
+        "staging",
+        true,
+        false,
+        "Staging",
+        serde_json::json!({"model": "staging"}),
+        TS_BASE + 2,
+    ))
+    .unwrap();
 
     // No primary: get prefers the default "" instance, then newest.
     let first = repo.get("shared").unwrap().expect("get");
@@ -261,11 +322,31 @@ fn primary_instance_selection_is_deterministic_across_list_and_get() {
     repo.set_primary("shared", "staging").unwrap();
     assert!(repo.get("shared").unwrap().unwrap().is_primary);
     assert_eq!(repo.get("shared").unwrap().unwrap().instance_id, "staging");
-    assert!(!repo.get_instance("shared", "work").unwrap().unwrap().is_primary);
+    assert!(
+        !repo
+            .get_instance("shared", "work")
+            .unwrap()
+            .unwrap()
+            .is_primary
+    );
 
     // A different provider id keeps its own primary row.
-    repo.upsert(&row("other", "", true, true, "Other", serde_json::json!({}), TS_BASE + 3)).unwrap();
-    let others: Vec<_> = repo.list().unwrap().into_iter().filter(|p| p.id == "other").collect();
+    repo.upsert(&row(
+        "other",
+        "",
+        true,
+        true,
+        "Other",
+        serde_json::json!({}),
+        TS_BASE + 3,
+    ))
+    .unwrap();
+    let others: Vec<_> = repo
+        .list()
+        .unwrap()
+        .into_iter()
+        .filter(|p| p.id == "other")
+        .collect();
     assert!(others.iter().all(|p| p.is_primary));
     assert!(repo.get("shared").unwrap().unwrap().is_primary);
 }
@@ -275,9 +356,36 @@ fn resolve_provider_from_stored_rows_prefers_active_then_env_then_order() {
     let (_dir, db) = temp_db();
     let repo = anima_store::ProviderRepo::new(db.clone());
 
-    repo.upsert(&row("alpha", "", false, false, "", serde_json::json!({"model": "a"}), TS_BASE)).unwrap();
-    repo.upsert(&row("beta", "", true, false, "", serde_json::json!({"api_key": "sk-beta", "model": "b", "base_url": "https://beta.example"}), TS_BASE + 1)).unwrap();
-    repo.upsert(&row("gamma", "", true, false, "", serde_json::json!({"model": "g"}), TS_BASE + 2)).unwrap();
+    repo.upsert(&row(
+        "alpha",
+        "",
+        false,
+        false,
+        "",
+        serde_json::json!({"model": "a"}),
+        TS_BASE,
+    ))
+    .unwrap();
+    repo.upsert(&row(
+        "beta",
+        "",
+        true,
+        false,
+        "",
+        serde_json::json!({"api_key": "sk-beta", "model": "b", "base_url": "https://beta.example"}),
+        TS_BASE + 1,
+    ))
+    .unwrap();
+    repo.upsert(&row(
+        "gamma",
+        "",
+        true,
+        false,
+        "",
+        serde_json::json!({"model": "g"}),
+        TS_BASE + 2,
+    ))
+    .unwrap();
 
     // Deterministic ordering: newest first, so the first enabled row is gamma.
     let rows = repo.list().unwrap();
@@ -340,23 +448,33 @@ fn validation_cache_style_presence_check_survives_reopen_without_storing_values(
         let db = Database::open(&path).expect("open");
         let repo = anima_store::ProviderRepo::new(db);
         let cases = [
-            ("openai", serde_json::json!({"api_key": "sk-live-1", "model": "m"})),
+            (
+                "openai",
+                serde_json::json!({"api_key": "sk-live-1", "model": "m"}),
+            ),
             ("gemini", serde_json::json!({"model": "m", "maxTokens": 8})),
-            ("bedrock", serde_json::json!({"aws_access_token": "tok", "region": "us"})),
+            (
+                "bedrock",
+                serde_json::json!({"aws_access_token": "tok", "region": "us"}),
+            ),
         ];
         let mut cache = Vec::new();
         for (id, config) in cases {
-            repo.upsert(&row(id, "", true, false, "", config, TS_BASE)).unwrap();
+            repo.upsert(&row(id, "", true, false, "", config, TS_BASE))
+                .unwrap();
             let stored = repo.get(id).unwrap().unwrap();
             cache.push((id.to_string(), credential_present(&stored)));
         }
         cache
     };
-    assert_eq!(cache, vec![
-        ("openai".to_string(), true),
-        ("gemini".to_string(), false),
-        ("bedrock".to_string(), true),
-    ]);
+    assert_eq!(
+        cache,
+        vec![
+            ("openai".to_string(), true),
+            ("gemini".to_string(), false),
+            ("bedrock".to_string(), true),
+        ]
+    );
 
     // Reopen: cached verdicts replay deterministically from the stored
     // rows alone, and the credential values are still retrievable by the
@@ -387,9 +505,36 @@ fn delete_removes_instances_and_never_touches_other_providers() {
     let (_dir, db) = temp_db();
     let repo = anima_store::ProviderRepo::new(db.clone());
 
-    repo.upsert(&row("doomed", "", true, true, "A", serde_json::json!({"api_key": "k1"}), TS_BASE)).unwrap();
-    repo.upsert(&row("doomed", "extra", true, false, "B", serde_json::json!({"api_key": "k2"}), TS_BASE + 1)).unwrap();
-    repo.upsert(&row("keeper", "", true, false, "C", serde_json::json!({"api_key": "k3"}), TS_BASE + 2)).unwrap();
+    repo.upsert(&row(
+        "doomed",
+        "",
+        true,
+        true,
+        "A",
+        serde_json::json!({"api_key": "k1"}),
+        TS_BASE,
+    ))
+    .unwrap();
+    repo.upsert(&row(
+        "doomed",
+        "extra",
+        true,
+        false,
+        "B",
+        serde_json::json!({"api_key": "k2"}),
+        TS_BASE + 1,
+    ))
+    .unwrap();
+    repo.upsert(&row(
+        "keeper",
+        "",
+        true,
+        false,
+        "C",
+        serde_json::json!({"api_key": "k3"}),
+        TS_BASE + 2,
+    ))
+    .unwrap();
 
     // One instance delete leaves siblings and other providers alone.
     assert!(repo.delete_instance("doomed", "extra").unwrap());
@@ -422,19 +567,43 @@ fn dirty_instance_keys_normalize_to_the_primary_infix() {
     // Wire-level instance keys may carry the provider prefix, be empty, or
     // be the primary infix; all must address the same secret-bearing row.
     assert_eq!(clean_instance_infix("openai", None), PRIMARY_INSTANCE_INFIX);
-    assert_eq!(clean_instance_infix("openai", Some("")), PRIMARY_INSTANCE_INFIX);
-    assert_eq!(clean_instance_infix("openai", Some("*")), PRIMARY_INSTANCE_INFIX);
+    assert_eq!(
+        clean_instance_infix("openai", Some("")),
+        PRIMARY_INSTANCE_INFIX
+    );
+    assert_eq!(
+        clean_instance_infix("openai", Some("*")),
+        PRIMARY_INSTANCE_INFIX
+    );
     assert_eq!(clean_instance_infix("openai", Some("openai:work")), "work");
-    assert_eq!(clean_instance_infix("openai", Some("openai:openai:deep")), "deep");
+    assert_eq!(
+        clean_instance_infix("openai", Some("openai:openai:deep")),
+        "deep"
+    );
     assert_eq!(clean_instance_infix("openai", Some("work")), "work");
 
     // The normalized key addresses the stored instance row.
     let (_dir, db) = temp_db();
     let repo = anima_store::ProviderRepo::new(db.clone());
-    repo.upsert(&row("openai", "work", true, false, "", serde_json::json!({}), TS_BASE)).unwrap();
+    repo.upsert(&row(
+        "openai",
+        "work",
+        true,
+        false,
+        "",
+        serde_json::json!({}),
+        TS_BASE,
+    ))
+    .unwrap();
     let key = clean_instance_infix("openai", Some("openai:work"));
-    let got = repo.get_instance("openai", &key).unwrap().expect("normalized key resolves");
+    let got = repo
+        .get_instance("openai", &key)
+        .unwrap()
+        .expect("normalized key resolves");
     assert_eq!(got.instance_id, "work");
     // The primary infix does not match a named-instance row.
-    assert!(repo.get_instance("openai", &clean_instance_infix("openai", None)).unwrap().is_none());
+    assert!(repo
+        .get_instance("openai", &clean_instance_infix("openai", None))
+        .unwrap()
+        .is_none());
 }

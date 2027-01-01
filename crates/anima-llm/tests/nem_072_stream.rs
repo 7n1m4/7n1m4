@@ -61,8 +61,7 @@ async fn stream_aggregates_deltas_reasoning_and_finish_reason() {
 
     let reg = ProviderRegistry::new();
     let def = reg.get("openai-compatible").unwrap();
-    let client = build_client(def, test_config(&format!("{}/v1", server.url())))
-        .unwrap();
+    let client = build_client(def, test_config(&format!("{}/v1", server.url()))).unwrap();
     let mut stream = client.stream(simple_request()).await.unwrap();
 
     let mut deltas = Vec::new();
@@ -99,8 +98,7 @@ async fn stream_propagates_http_error_as_provider_error() {
 
     let reg = ProviderRegistry::new();
     let def = reg.get("openai-compatible").unwrap();
-    let client = build_client(def, test_config(&format!("{}/v1", server.url())))
-        .unwrap();
+    let client = build_client(def, test_config(&format!("{}/v1", server.url()))).unwrap();
     let err = match client.stream(simple_request()).await {
         Err(e) => e,
         Ok(_) => panic!("expected an error from a failing HTTP stream"),
@@ -125,8 +123,7 @@ async fn stream_empty_immediately_terminates() {
 
     let reg = ProviderRegistry::new();
     let def = reg.get("openai-compatible").unwrap();
-    let client = build_client(def, test_config(&format!("{}/v1", server.url())))
-        .unwrap();
+    let client = build_client(def, test_config(&format!("{}/v1", server.url()))).unwrap();
     let mut stream = client.stream(simple_request()).await.unwrap();
 
     assert!(stream.next().await.is_none());
@@ -249,11 +246,14 @@ async fn stream_malformed_payload_terminates_with_decode_error() {
 
     let reg = ProviderRegistry::new();
     let def = reg.get("openai-compatible").unwrap();
-    let client = build_client(def, test_config(&format!("{}/v1", server.url())))
-        .unwrap();
+    let client = build_client(def, test_config(&format!("{}/v1", server.url()))).unwrap();
     let mut stream = client.stream(simple_request()).await.unwrap();
 
-    let first = stream.next().await.expect("first chunk").expect("first chunk Ok");
+    let first = stream
+        .next()
+        .await
+        .expect("first chunk")
+        .expect("first chunk Ok");
     assert_eq!(first.delta, "ok");
 
     let err = stream
@@ -286,8 +286,7 @@ async fn stream_trailing_unterminated_frame_is_flushed_at_eof() {
 
     let reg = ProviderRegistry::new();
     let def = reg.get("openai-compatible").unwrap();
-    let client = build_client(def, test_config(&format!("{}/v1", server.url())))
-        .unwrap();
+    let client = build_client(def, test_config(&format!("{}/v1", server.url()))).unwrap();
     let mut stream = client.stream(simple_request()).await.unwrap();
 
     let chunk = stream

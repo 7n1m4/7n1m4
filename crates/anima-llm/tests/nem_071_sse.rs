@@ -53,7 +53,10 @@ fn comment_lines_interspersed_and_split_across_chunks() {
     // Comment split across chunks.
     assert!(p.feed(b": keep").is_empty());
     assert!(p.feed(b"-alive\n").is_empty());
-    assert_eq!(p.feed(b"data: after-comment\n\n"), vec![frame(None, None, "after-comment")]);
+    assert_eq!(
+        p.feed(b"data: after-comment\n\n"),
+        vec![frame(None, None, "after-comment")]
+    );
     assert!(p.finish().is_empty());
 
     // Multiple comments and unknown fields between two data frames.
@@ -61,10 +64,7 @@ fn comment_lines_interspersed_and_split_across_chunks() {
     assert!(p.feed(b":comment1\nretry: 3000\n:comment2\n").is_empty());
     assert_eq!(
         p.feed(b"data: first\n\n:comment3\nretry: 9999\ndata: second\n\n"),
-        vec![
-            frame(None, None, "first"),
-            frame(None, None, "second"),
-        ]
+        vec![frame(None, None, "first"), frame(None, None, "second"),]
     );
     assert!(p.finish().is_empty());
 }

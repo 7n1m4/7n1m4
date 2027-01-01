@@ -117,9 +117,7 @@ mod tdd_w055_tests {
             parse(&signal("org.freedesktop.ScreenSaver", "SessionIdle", true)).is_none(),
             "non-ActiveChanged member must not produce an observation"
         );
-        assert!(
-            parse(&signal("org.gnome.ScreenSaver", "ActiveChanged2", false)).is_none()
-        );
+        assert!(parse(&signal("org.gnome.ScreenSaver", "ActiveChanged2", false)).is_none());
     }
 
     #[test]
@@ -139,9 +137,12 @@ mod tdd_w055_tests {
 
     #[test]
     fn w055_rejects_missing_or_non_bool_argument() {
-        let mut no_arg =
-            Message::new_signal("/org/freedesktop/ScreenSaver", "org.freedesktop.ScreenSaver", "ActiveChanged")
-                .expect("signal without args");
+        let mut no_arg = Message::new_signal(
+            "/org/freedesktop/ScreenSaver",
+            "org.freedesktop.ScreenSaver",
+            "ActiveChanged",
+        )
+        .expect("signal without args");
         assert!(parse(&no_arg).is_none());
         no_arg.append_all((7u32,));
         assert!(parse(&no_arg).is_none(), "u32 arg must not parse as bool");

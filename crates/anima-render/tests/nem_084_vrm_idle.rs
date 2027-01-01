@@ -48,10 +48,16 @@ fn negative_dt_rewinds_state_exactly() {
     let mut idle = IdleController::default();
     let original = (idle.breath_scale(), idle.sway_yaw(), idle.blink_weight());
     idle.tick(1.0);
-    assert!(idle.breath_scale() > 1.0, "positive dt should advance breathing");
+    assert!(
+        idle.breath_scale() > 1.0,
+        "positive dt should advance breathing"
+    );
     idle.tick(-1.0);
     let after = (idle.breath_scale(), idle.sway_yaw(), idle.blink_weight());
-    assert_eq!(after, original, "negative dt of -1.0 should exactly undo +1.0");
+    assert_eq!(
+        after, original,
+        "negative dt of -1.0 should exactly undo +1.0"
+    );
     assert!((0.0..=1.0).contains(&idle.blink_weight()));
 }
 
@@ -81,7 +87,10 @@ fn weights_stay_bounded() {
             "breath_scale out of bounds: {}",
             idle.breath_scale()
         );
-        assert!(idle.sway_yaw().abs() <= 2.0 + 1e-6, "sway_yaw out of bounds");
+        assert!(
+            idle.sway_yaw().abs() <= 2.0 + 1e-6,
+            "sway_yaw out of bounds"
+        );
     }
     assert_eq!(idle.arm_relax(), 0.15);
 }

@@ -4192,10 +4192,12 @@ fn describe_image_shows_caption_without_touching_the_draft_or_history() {
     let (_directory, executor, mut rt, handle, id, _) =
         fixture_with_provider(ChatSendMode::Enter, Some(provider.clone()));
     executor
-        .block_on(handle.update::<anima_core::settings::VisionSettings>(|vision| {
-            vision.active_provider = "openai-compatible".into();
-            vision.active_model = "controlled".into();
-        }))
+        .block_on(
+            handle.update::<anima_core::settings::VisionSettings>(|vision| {
+                vision.active_provider = "openai-compatible".into();
+                vision.active_model = "controlled".into();
+            }),
+        )
         .unwrap();
     rt.click("composer");
     type_text(&mut rt, "keep my draft");
@@ -4204,7 +4206,9 @@ fn describe_image_shows_caption_without_touching_the_draft_or_history() {
         vec![FileHandle::from_bytes("swatch.png", tiny_png(RED))],
     );
     rt.click("chat-image-describe-0");
-    wait_for(&mut rt, |tree| node(tree, "chat-image-description").is_some());
+    wait_for(&mut rt, |tree| {
+        node(tree, "chat-image-description").is_some()
+    });
     let tree = rt.accessibility_json();
     assert!(text_in(&tree, "a red square on white"));
     assert_eq!(editor(&rt), "keep my draft");
@@ -4225,10 +4229,12 @@ fn describe_image_failure_shows_safe_text_and_keeps_the_selected_image() {
     let (_directory, executor, mut rt, handle, id, _) =
         fixture_with_provider(ChatSendMode::Enter, Some(provider.clone()));
     executor
-        .block_on(handle.update::<anima_core::settings::VisionSettings>(|vision| {
-            vision.active_provider = "openai-compatible".into();
-            vision.active_model = "controlled".into();
-        }))
+        .block_on(
+            handle.update::<anima_core::settings::VisionSettings>(|vision| {
+                vision.active_provider = "openai-compatible".into();
+                vision.active_model = "controlled".into();
+            }),
+        )
         .unwrap();
     rt.click("composer");
     type_text(&mut rt, "keep my draft");
@@ -5358,7 +5364,9 @@ fn chat_tools_peer() {
         let Ok(request) = serde_json::from_str::<serde_json::Value>(&line) else {
             continue;
         };
-        let Some(id) = request.get("id") else { continue };
+        let Some(id) = request.get("id") else {
+            continue;
+        };
         let mut reply = match request["method"].as_str().unwrap_or_default() {
             "initialize" => serde_json::json!({"result": {
                 "protocolVersion": "2024-11-05", "capabilities": {"tools": {}},
@@ -5387,39 +5395,50 @@ fn chat_tool_permission_is_per_turn_and_cleared_by_revoke_or_switch() {
     }
     let (_directory, executor, mut rt, handle, first, second) = fixture(ChatSendMode::Enter);
     executor
-        .block_on(handle.save_mcp(McpEdit {
-            name: "peer".into(),
-            enabled: true,
-            command: SecretUpdate::Set(std::env::current_exe().unwrap().to_str().unwrap().into()),
-            args: Some(vec![
-                "--exact".into(),
-                "chat_tool_permission_is_per_turn_and_cleared_by_revoke_or_switch".into(),
-                "--quiet".into(),
-                "--nocapture".into(),
-            ]),
-            env: Some(
-                [("ANIMA_CHAT_TOOLS_PEER".to_string(), "1".to_string())]
-                    .into_iter()
-                    .collect(),
-            ),
-            ..McpEdit::default()
-        }))
+        .block_on(
+            handle.save_mcp(McpEdit {
+                name: "peer".into(),
+                enabled: true,
+                command: SecretUpdate::Set(
+                    std::env::current_exe().unwrap().to_str().unwrap().into(),
+                ),
+                args: Some(vec![
+                    "--exact".into(),
+                    "chat_tool_permission_is_per_turn_and_cleared_by_revoke_or_switch".into(),
+                    "--quiet".into(),
+                    "--nocapture".into(),
+                ]),
+                env: Some(
+                    [("ANIMA_CHAT_TOOLS_PEER".to_string(), "1".to_string())]
+                        .into_iter()
+                        .collect(),
+                ),
+                ..McpEdit::default()
+            }),
+        )
         .unwrap();
     let consent = handle
         .confirm_integration_start(IntegrationKind::Mcp, "peer")
         .unwrap();
-    executor.block_on(handle.mcp_start("peer", consent)).unwrap();
+    executor
+        .block_on(handle.mcp_start("peer", consent))
+        .unwrap();
 
     let tree = rt.accessibility_json();
     assert!(
-        node(&tree, "chat-tools-toggle").is_some() && !has_state(&tree, "chat-tools-toggle", "checked"),
+        node(&tree, "chat-tools-toggle").is_some()
+            && !has_state(&tree, "chat-tools-toggle", "checked"),
         "tools start off"
     );
     rt.click("chat-tools-toggle");
     wait_for(&mut rt, |tree| node(tree, "chat-tool-peer::echo").is_some());
     rt.click("chat-tool-peer::echo");
     rt.frame(DT);
-    assert!(has_state(&rt.accessibility_json(), "chat-tool-peer::echo", "checked"));
+    assert!(has_state(
+        &rt.accessibility_json(),
+        "chat-tool-peer::echo",
+        "checked"
+    ));
 
     // Switching conversations drops the grant.
     rt.update(|state, _| state.open_session(second.clone()));

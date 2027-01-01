@@ -1,9 +1,13 @@
 //! Deterministic integration tests for `anima-speech` public type exports.
 //!
 //! Covers `AudioFormat` and `SynthesizeOptions` serde round-trips, defaults,
-//! enum parsing, and invalid-enum rejection. No network, no clock, no randomness.
+//! enum parsing, and invalid-enum rejection. One test drives a one-shot
+//! loopback server to prove default options add no keys to a provider request.
+//! No external network, no clock, no randomness.
 
-use anima_speech::{AudioFormat, SynthesizeOptions};
+use std::sync::{Arc, Mutex};
+
+use anima_speech::{build_tts_client, AudioFormat, SynthesizeOptions, TtsProviderConfig};
 use serde_json::json;
 
 #[test]
@@ -21,6 +25,7 @@ fn audio_format_serde_round_trips_all_variants() {
         assert_eq!(json, format!("\"{tag}\""));
         let back: AudioFormat = serde_json::from_str(&json).unwrap();
         assert_eq!(back, format);
+        assert_eq!(AudioFormat::parse(format.as_str()), Some(format));
     }
 }
 
@@ -36,6 +41,7 @@ fn audio_format_serde_rejects_invalid_tags() {
         "\"pcm16\"",
         "null",
         "42",
+        "1",
     ] {
         let err = serde_json::from_str::<AudioFormat>(bad).unwrap_err();
         assert!(
@@ -43,11 +49,6 @@ fn audio_format_serde_rejects_invalid_tags() {
             "{bad}: {err}"
         );
     }
-}
-
-#[test]
-fn audio_format_serde_rejects_numeric() {
-    assert!(serde_json::from_str::<AudioFormat>("1").is_err());
 }
 
 #[test]
@@ -76,6 +77,28 @@ fn audio_format_parse_accepts_canonical_and_alias_tags_case_insensitively() {
     assert_eq!(AudioFormat::parse("lpcm"), Some(AudioFormat::Pcm));
     assert_eq!(AudioFormat::parse("PCM"), Some(AudioFormat::Pcm));
     assert_eq!(AudioFormat::parse("PcM16"), Some(AudioFormat::Pcm));
+
+    // Every canonical tag parses back to the variant it came from.
+    for format in [
+        AudioFormat::Mp3,
+        AudioFormat::Opus,
+        AudioFormat::Aac,
+        AudioFormat::Flac,
+        AudioFormat::Wav,
+        AudioFormat::Pcm,
+    ] {
+        assert_eq!(AudioFormat::parse(format.as_str()), Some(format));
+    }
+
+    // A mixed-case WAV alias resolves to the canonical `wav` tag for requests.
+    let resolved = SynthesizeOptions {
+        response_format: AudioFormat::parse("WAve"),
+        ..SynthesizeOptions::default()
+    }
+    .response_format
+    .expect("WAve must resolve to a format");
+    assert_eq!(resolved, AudioFormat::Wav);
+    assert_eq!(resolved.as_str(), "wav");
 }
 
 #[test]
@@ -90,20 +113,6 @@ fn audio_format_parse_rejects_unknown_and_padded_input() {
     assert_eq!(AudioFormat::parse(" mp3"), None);
     assert_eq!(AudioFormat::parse("mp3 "), None);
     assert_eq!(AudioFormat::parse("\tmp3"), None);
-}
-
-#[test]
-fn audio_format_as_str_and_parse_round_trip() {
-    for format in [
-        AudioFormat::Mp3,
-        AudioFormat::Opus,
-        AudioFormat::Aac,
-        AudioFormat::Flac,
-        AudioFormat::Wav,
-        AudioFormat::Pcm,
-    ] {
-        assert_eq!(AudioFormat::parse(format.as_str()), Some(format));
-    }
 }
 
 #[test]
@@ -131,10 +140,27 @@ fn audio_format_copy_clone_eq_hash_debug() {
 
     assert_eq!(format!("{:?}", AudioFormat::Mp3), "Mp3");
     assert_eq!(format!("{:?}", AudioFormat::Pcm), "Pcm");
+
+    // Distinct formats map to distinct, stable public serialized and parsed values.
+    let mut tags = HashSet::new();
+    for format in [
+        AudioFormat::Mp3,
+        AudioFormat::Opus,
+        AudioFormat::Aac,
+        AudioFormat::Flac,
+        AudioFormat::Wav,
+        AudioFormat::Pcm,
+    ] {
+        let json = serde_json::to_string(&format).unwrap();
+        assert!(tags.insert(json.clone()), "duplicate tag {json}");
+        let back: AudioFormat = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, format);
+        assert_eq!(AudioFormat::parse(format.as_str()), Some(format));
+    }
 }
 
-#[test]
-fn synthesize_options_default_is_all_none_empty_extra() {
+#[tokio::test]
+async fn synthesize_options_default_is_all_none_empty_extra() {
     let opts = SynthesizeOptions::default();
     assert_eq!(opts.model, None);
     assert_eq!(opts.speed, None);
@@ -144,6 +170,35 @@ fn synthesize_options_default_is_all_none_empty_extra() {
     assert_eq!(opts.volume, None);
     assert!(opts.extra.is_empty());
     assert!(format!("{opts:?}").contains("response_format: None"));
+
+    // Default options add no keys to a real provider request body.
+    let (base_url, captured) = spawn_capture_server().await;
+    let client = build_tts_client(TtsProviderConfig {
+        id: "openai-audio-speech".to_owned(),
+        api_key: Some("sk-test".to_owned()),
+        base_url: Some(base_url),
+        ..Default::default()
+    })
+    .expect("openai client must build");
+    let audio = collect_bytes(
+        client
+            .synthesize("hello", "v", &SynthesizeOptions::default())
+            .await
+            .expect("synthesize"),
+    )
+    .await;
+    assert_eq!(audio, b"ok");
+
+    let body: serde_json::Value = serde_json::from_slice(&captured.lock().expect("capture mutex"))
+        .expect("request body must be JSON");
+    assert_eq!(body["input"], "hello");
+    assert_eq!(body["model"], "tts-1");
+    assert_eq!(body["voice"], "v");
+    assert!(body.get("speed").is_none(), "{body}");
+    assert!(body.get("response_format").is_none(), "{body}");
+    assert!(body.get("pitch").is_none(), "{body}");
+    assert!(body.get("intonation").is_none(), "{body}");
+    assert!(body.get("volume").is_none(), "{body}");
 }
 
 #[test]
@@ -212,12 +267,71 @@ fn synthesize_options_clone_is_deep_and_independent() {
     );
 }
 
-#[test]
-fn synthesize_options_response_format_from_string_round_trips() {
-    let opts = SynthesizeOptions {
-        response_format: AudioFormat::parse("WAve"),
-        ..SynthesizeOptions::default()
-    };
-    assert_eq!(opts.response_format, Some(AudioFormat::Wav));
-    assert_eq!(opts.response_format.unwrap().as_str(), "wav");
+/// Start a one-shot loopback HTTP server that captures the request body and
+/// replies with fixed audio bytes. Binds `127.0.0.1:0`; no external network.
+async fn spawn_capture_server() -> (String, Arc<Mutex<Vec<u8>>>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind loopback capture server");
+    let addr = listener.local_addr().expect("loopback capture addr");
+    let captured = Arc::new(Mutex::new(Vec::new()));
+    let store = Arc::clone(&captured);
+    tokio::spawn(async move {
+        let Ok((mut stream, _)) = listener.accept().await else {
+            return;
+        };
+        let mut buf = Vec::new();
+        let mut chunk = [0u8; 1024];
+        let header_end = loop {
+            if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                break pos;
+            }
+            match stream.read(&mut chunk).await {
+                Ok(0) | Err(_) => return,
+                Ok(n) => buf.extend_from_slice(&chunk[..n]),
+            }
+        };
+        let head = String::from_utf8_lossy(&buf[..header_end]).to_ascii_lowercase();
+        let len = head
+            .lines()
+            .find_map(|line| line.strip_prefix("content-length:"))
+            .and_then(|value| value.trim().parse::<usize>().ok())
+            .unwrap_or(0);
+        let mut body = buf[header_end + 4..].to_vec();
+        while body.len() < len {
+            match stream.read(&mut chunk).await {
+                Ok(0) | Err(_) => break,
+                Ok(n) => body.extend_from_slice(&chunk[..n]),
+            }
+        }
+        body.truncate(len);
+        store
+            .lock()
+            .expect("capture mutex")
+            .extend_from_slice(&body);
+        let _ = stream
+            .write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Type: audio/mpeg\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+            )
+            .await;
+        let _ = stream.shutdown().await;
+    });
+    (format!("http://127.0.0.1:{}/", addr.port()), captured)
+}
+
+/// Collect every chunk of an audio stream into one `Vec<u8>`.
+async fn collect_bytes<S, Item, E>(mut stream: S) -> Vec<u8>
+where
+    S: futures_util::Stream<Item = Result<Item, E>> + Unpin,
+    Item: std::ops::Deref<Target = [u8]>,
+    E: std::fmt::Debug,
+{
+    use futures_util::StreamExt as _;
+    let mut out = Vec::new();
+    while let Some(chunk) = stream.next().await {
+        out.extend_from_slice(&chunk.expect("audio chunk"));
+    }
+    out
 }

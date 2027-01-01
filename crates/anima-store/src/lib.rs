@@ -5712,6 +5712,14 @@ mod tdd_w087_tests {
         assert!(!repo.delete_instance("openai", "secondary").unwrap());
         assert!(repo.get_instance("openai", "secondary").unwrap().is_none());
         assert!(repo.get_instance("openai", "").unwrap().is_some());
+        // Only the named instance disappeared, and the primary lookup now
+        // falls back to the surviving row.
+        assert_eq!(repo.list().unwrap().len(), 1);
+        assert_eq!(repo.get("openai").unwrap().unwrap().instance_id, "");
+        assert_eq!(
+            repo.get("openai").unwrap().unwrap().config["api_key"],
+            "KEY-PRIMARY"
+        );
     }
 
     #[test]

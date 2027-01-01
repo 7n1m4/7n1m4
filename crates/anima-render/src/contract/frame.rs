@@ -238,7 +238,13 @@ mod tdd_w161_tests {
             }],
             geometry: FrameGeometry {
                 vertices: vec![
-                    Vertex { x: 1.0, y: 2.0, z: 0.0, u: 0.5, v: 0.5 },
+                    Vertex {
+                        x: 1.0,
+                        y: 2.0,
+                        z: 0.0,
+                        u: 0.5,
+                        v: 0.5,
+                    },
                     Vertex::default(),
                     Vertex::default(),
                 ],
@@ -271,15 +277,15 @@ mod tdd_w161_tests {
 
     #[test]
     fn vertex_equality_distinguishes_uv_and_position() {
-        let base = Vertex { x: 0.0, y: 0.0, z: 0.0, u: 0.0, v: 0.0 };
+        let base = Vertex {
+            x: 0.0,
+            y: 0.0,
+            z: 0.0,
+            u: 0.0,
+            v: 0.0,
+        };
         assert_eq!(base, Vertex::default());
-        assert_ne!(
-            base,
-            Vertex { u: 1.0, ..base }
-        );
-        assert_ne!(
-            base,
-            Vertex { z: -1.0, ..base }
-        );
+        assert_ne!(base, Vertex { u: 1.0, ..base });
+        assert_ne!(base, Vertex { z: -1.0, ..base });
     }
 }

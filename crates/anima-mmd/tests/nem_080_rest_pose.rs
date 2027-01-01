@@ -12,9 +12,7 @@
 //! [`RestPoseEngine::build`] and its accessors plus direct construction of
 //! [`MmdModel`]/`MmdBone`/`MmdMaterial`/`MmdVertex`/`Deform`.
 
-use anima_mmd::{
-    Deform, MmdBone, MmdModel, MmdVertex, PmxEncoding, RestPoseEngine, VERTEX_STRIDE,
-};
+use anima_mmd::{Deform, MmdBone, MmdModel, MmdVertex, PmxEncoding, RestPoseEngine, VERTEX_STRIDE};
 
 fn bone(name: &str, position: [f32; 3], parent_index: i32, flags: u16) -> MmdBone {
     MmdBone {
@@ -235,7 +233,10 @@ fn negative_and_overrange_joint_indices_clamp_to_bone_count() {
         faces: Vec::new(),
         textures: Vec::new(),
         materials: Vec::new(),
-        bones: vec![bone("root", [0.0, 0.0, 0.0], -1, 0), bone("child", [1.0, 0.0, 0.0], 0, 0)],
+        bones: vec![
+            bone("root", [0.0, 0.0, 0.0], -1, 0),
+            bone("child", [1.0, 0.0, 0.0], 0, 0),
+        ],
         morphs: Vec::new(),
     };
 
@@ -249,5 +250,8 @@ fn negative_and_overrange_joint_indices_clamp_to_bone_count() {
     let bytes = engine.vertex_bytes();
     assert_eq!(bytes.len(), 2 * VERTEX_STRIDE);
     assert_eq!(u32::from_le_bytes(bytes[32..36].try_into().unwrap()), 0);
-    assert_eq!(u32::from_le_bytes(bytes[64 + 32..64 + 36].try_into().unwrap()), 1);
+    assert_eq!(
+        u32::from_le_bytes(bytes[64 + 32..64 + 36].try_into().unwrap()),
+        1
+    );
 }

@@ -30,7 +30,10 @@ use std::ffi::c_void;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Mutex;
 
-use anima_render::contract::{airi_render_handle, kind, CueStamp, RenderBackend, RendererBackend, TextureFormat, TextureRegistry};
+use anima_render::contract::{
+    airi_render_handle, kind, CueStamp, RenderBackend, RendererBackend, TextureFormat,
+    TextureRegistry,
+};
 
 #[path = "../../anima-mmd/tests/common/mod.rs"]
 mod common;
@@ -52,13 +55,21 @@ unsafe extern "C" fn register(ctx: *mut c_void, w: u32, h: u32) -> u32 {
     // Nounwind-safe: into_inner recovers data if a test failure poisoned
     // the mutex; panicking in this FFI callback aborts and masks the real
     // failure (backend Drop runs this during unwind).
-    state.mint_sizes.lock().unwrap_or_else(|e| e.into_inner()).push((w, h));
+    state
+        .mint_sizes
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push((w, h));
     state.next.fetch_add(1, Ordering::SeqCst)
 }
 
 unsafe extern "C" fn release(ctx: *mut c_void, id: u32) {
     let state = &*(ctx as *const RegistryState);
-    state.released_ids.lock().unwrap_or_else(|e| e.into_inner()).push(id);
+    state
+        .released_ids
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push(id);
 }
 
 /// Fresh MMD backend + registry state; reclaim the state box after drop.
@@ -91,7 +102,10 @@ fn released_sorted(state: *mut RegistryState) -> Vec<u32> {
 }
 
 fn bogus_handle() -> airi_render_handle {
-    airi_render_handle { id: 9999, texture_id: 0 }
+    airi_render_handle {
+        id: 9999,
+        texture_id: 0,
+    }
 }
 
 /// Error string of a failed public call: wrapper prefix + C++ lastError text.
@@ -258,7 +272,9 @@ fn write_model(dir: &std::path::Path, name: &str, bytes: &[u8]) -> String {
 fn load_vowel_model(backend: &mut RenderBackend, dir: &std::path::Path) -> airi_render_handle {
     write_body_png(dir);
     let path = write_model(dir, "model.pmx", &build_pmx(&[("あ", "a")]));
-    backend.load(&path).expect("synthetic PMX loads via public API")
+    backend
+        .load(&path)
+        .expect("synthetic PMX loads via public API")
 }
 
 // ---------------------------------------------------------------------------
@@ -287,22 +303,37 @@ fn invalid_loads_fail_with_cpp_load_prefix_and_mint_nothing() {
     // Missing file.
     let missing = dir.path().join("nope.pmx");
     let err = err_string(backend.load(missing.to_str().unwrap()).unwrap_err());
-    assert!(err.starts_with("airi_render_load_with_options failed: airi_mmd_load: "), "missing: {err}");
-    assert!(!err.trim().ends_with("airi_mmd_load:"), "driver detail present: {err}");
+    assert!(
+        err.starts_with("airi_render_load_with_options failed: airi_mmd_load: "),
+        "missing: {err}"
+    );
+    assert!(
+        !err.trim().ends_with("airi_mmd_load:"),
+        "driver detail present: {err}"
+    );
 
     // Empty path (empty string reaches the driver as a real C string).
     let err = err_string(backend.load("").unwrap_err());
-    assert!(err.starts_with("airi_render_load_with_options failed: airi_mmd_load: "), "empty: {err}");
+    assert!(
+        err.starts_with("airi_render_load_with_options failed: airi_mmd_load: "),
+        "empty: {err}"
+    );
 
     // Empty file.
     let empty = write_model(dir.path(), "empty.pmx", b"");
     let err = err_string(backend.load(&empty).unwrap_err());
-    assert!(err.starts_with("airi_render_load_with_options failed: airi_mmd_load: "), "empty file: {err}");
+    assert!(
+        err.starts_with("airi_render_load_with_options failed: airi_mmd_load: "),
+        "empty file: {err}"
+    );
 
     // Garbage bytes (not a PMX at all).
     let garbage = write_model(dir.path(), "garbage.pmx", b"this is not a pmx at all");
     let err = err_string(backend.load(&garbage).unwrap_err());
-    assert!(err.starts_with("airi_render_load_with_options failed: airi_mmd_load: "), "garbage: {err}");
+    assert!(
+        err.starts_with("airi_render_load_with_options failed: airi_mmd_load: "),
+        "garbage: {err}"
+    );
 
     // Vowel-bearing but carrying an unsupported flip morph: rejected before
     // any texture is minted, with the morph named in the error.
@@ -310,10 +341,16 @@ fn invalid_loads_fail_with_cpp_load_prefix_and_mint_nothing() {
     let err = err_string(backend.load(&flip).unwrap_err());
     assert!(err.contains("airi_mmd_load:"), "flip morph: {err}");
     assert!(err.contains("flipmorph"), "flip morph named: {err}");
-    assert!(err.contains("unsupported morph type 9"), "flip morph detail: {err}");
+    assert!(
+        err.contains("unsupported morph type 9"),
+        "flip morph detail: {err}"
+    );
 
     assert_eq!(minted(state), 0, "failed loads must mint no textures");
-    assert!(released_sorted(state).is_empty(), "failed loads release nothing");
+    assert!(
+        released_sorted(state).is_empty(),
+        "failed loads release nothing"
+    );
 
     // A blink-only model remains usable without treating blink as a vowel.
     let mute = write_model(dir.path(), "mute.pmx", &build_pmx(&[("まばたき", "blink")]));
@@ -345,17 +382,39 @@ fn load_with_options_scales_output_page_and_falls_back_on_bad_values() {
         (None, 512, "None keeps the default 512 output"),
         (Some(""), 512, "empty options keep the default 512 output"),
         (Some("{broken"), 512, "malformed JSON falls back to default"),
-        (Some(r#"{"mmdRenderScale":"not-a-number"}"#), 512, "wrong-typed scale falls back"),
-        (Some(r#"{"mmdRenderScale":0.5}"#), 256, "scale 0.5 halves the output edge"),
+        (
+            Some(r#"{"mmdRenderScale":"not-a-number"}"#),
+            512,
+            "wrong-typed scale falls back",
+        ),
+        (
+            Some(r#"{"mmdRenderScale":0.5}"#),
+            256,
+            "scale 0.5 halves the output edge",
+        ),
     ];
     for (options, edge, why) in cases {
         let (mut backend, state) = make_backend(kind::MMD);
-        let handle = backend.load_with_options(&path, options).expect("load_with_options");
-        assert_eq!(mint_sizes(state), vec![(2, 2), (edge, edge)], "{why} (minted)");
+        let handle = backend
+            .load_with_options(&path, options)
+            .expect("load_with_options");
+        assert_eq!(
+            mint_sizes(state),
+            vec![(2, 2), (edge, edge)],
+            "{why} (minted)"
+        );
         let pages = backend.pages(handle).expect("pages");
         assert_eq!(pages.len(), 2, "{why}");
-        assert_eq!((pages[1].width, pages[1].height), (edge, edge), "{why} (output page)");
-        assert_eq!(pages[1].pixels.len(), (edge as usize) * (edge as usize) * 4, "{why} (pixels)");
+        assert_eq!(
+            (pages[1].width, pages[1].height),
+            (edge, edge),
+            "{why} (output page)"
+        );
+        assert_eq!(
+            pages[1].pixels.len(),
+            (edge as usize) * (edge as usize) * 4,
+            "{why} (pixels)"
+        );
         backend.dispose(handle).expect("dispose");
         assert_eq!(released_sorted(state), vec![1, 2], "{why}");
         drop(backend);
@@ -367,7 +426,11 @@ fn load_with_options_scales_output_page_and_falls_back_on_bad_values() {
     let handle = backend
         .load_with_options(&path, Some(r#"{"mmdRenderScale":0.0}"#))
         .expect("scale-zero load");
-    assert_eq!(mint_sizes(state), vec![(2, 2), (51, 51)], "scale 0 clamps to 51");
+    assert_eq!(
+        mint_sizes(state),
+        vec![(2, 2), (51, 51)],
+        "scale 0 clamps to 51"
+    );
     let pages = backend.pages(handle).expect("pages");
     assert_eq!((pages[1].width, pages[1].height), (51, 51));
     backend.dispose(handle).expect("dispose");
@@ -381,7 +444,11 @@ fn pages_and_render_match_the_synthetic_model_through_public_api() {
     let (mut backend, state) = make_backend(kind::MMD);
     let handle = load_vowel_model(&mut backend, dir.path());
     assert_ne!(handle.id, 0);
-    assert_ne!(handle.texture_id, u32::MAX, "platform minted the output texture");
+    assert_ne!(
+        handle.texture_id,
+        u32::MAX,
+        "platform minted the output texture"
+    );
     // Base-colour page first (2x2 PNG), then the 512x512 shaded output.
     assert_eq!(mint_sizes(state), vec![(2, 2), (512, 512)]);
     assert_eq!(handle.texture_id, 2, "output texture is minted last");
@@ -396,15 +463,29 @@ fn pages_and_render_match_the_synthetic_model_through_public_api() {
     assert!(!pages[0].premultiplied_alpha);
     assert_eq!(pages[0].pixels.len(), 2 * 2 * 4);
     assert!(
-        pages[0].pixels.as_chunks::<4>().0.iter().all(|px| px == &BODY_PIXEL),
+        pages[0]
+            .pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|px| px == &BODY_PIXEL),
         "base page is the decoded PNG colour: {:?}",
         pages[0].pixels
     );
     assert_eq!(pages[1].name, "mmd-output");
     assert_eq!((pages[1].width, pages[1].height), (512, 512));
     assert_eq!(pages[1].pixels.len(), 512 * 512 * 4);
-    let opaque = pages[1].pixels.as_chunks::<4>().0.iter().filter(|px| px[3] > 0).count();
-    assert!(opaque > 100, "shaded output should carry a silhouette, got {opaque} opaque px");
+    let opaque = pages[1]
+        .pixels
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .filter(|px| px[3] > 0)
+        .count();
+    assert!(
+        opaque > 100,
+        "shaded output should carry a silhouette, got {opaque} opaque px"
+    );
 
     // Frame contract through the wrapper's count-sized buffers.
     let frame = backend.render(handle, 0.0).expect("render");
@@ -418,13 +499,22 @@ fn pages_and_render_match_the_synthetic_model_through_public_api() {
     for d in &g.draws {
         let vend = (d.vertex_offset + d.vertex_count) as usize;
         let iend = (d.index_offset + d.index_count) as usize;
-        assert!(vend <= g.vertices.len() && iend <= g.indices.len(), "draw escapes its buffers");
-        assert!((d.page as usize) < pages.len(), "draw page indexes the page table");
+        assert!(
+            vend <= g.vertices.len() && iend <= g.indices.len(),
+            "draw escapes its buffers"
+        );
+        assert!(
+            (d.page as usize) < pages.len(),
+            "draw page indexes the page table"
+        );
         assert_eq!(d.alpha, 1.0);
         assert_eq!(d.blend, anima_render::BlendMode::Normal);
     }
     let max_index = *g.indices.iter().max().unwrap() as usize;
-    assert!(max_index < g.vertices.len(), "index {max_index} escapes the vertex buffer");
+    assert!(
+        max_index < g.vertices.len(),
+        "index {max_index} escapes the vertex buffer"
+    );
 
     backend.dispose(handle).expect("dispose");
     assert_eq!(released_sorted(state), vec![1, 2]);
@@ -445,28 +535,54 @@ fn lip_sync_clamps_and_deforms_only_vertex0() {
     // Weight 1 applies the あ morph at the driver's 0.7 mouth-open cap:
     // +0.5 offset * 0.7 = +0.35 on vertex 0 only.
     backend.set_lip_sync(handle, 1.0).expect("lip sync 1");
-    assert_eq!(backend.get_lip_sync(handle).expect("lip sync readback"), 1.0);
+    assert_eq!(
+        backend.get_lip_sync(handle).expect("lip sync readback"),
+        1.0
+    );
     let open = backend.render(handle, 0.0).expect("open frame").geometry;
-    assert!((open.vertices[0].x - (-1.0 + 0.35)).abs() < 1e-6, "x={}", open.vertices[0].x);
+    assert!(
+        (open.vertices[0].x - (-1.0 + 0.35)).abs() < 1e-6,
+        "x={}",
+        open.vertices[0].x
+    );
     assert_eq!(open.vertices[0].y, baseline.vertices[0].y);
     assert_eq!(open.vertices[0].z, baseline.vertices[0].z);
-    assert_eq!(open.vertices[1..], baseline.vertices[1..], "only vertex 0 carries the morph");
+    assert_eq!(
+        open.vertices[1..],
+        baseline.vertices[1..],
+        "only vertex 0 carries the morph"
+    );
     assert_eq!(open.indices, baseline.indices);
 
     // Out-of-range weights clamp at both ends, in readback and geometry.
-    backend.set_lip_sync(handle, 2.5).expect("lip sync above range");
+    backend
+        .set_lip_sync(handle, 2.5)
+        .expect("lip sync above range");
     assert_eq!(backend.get_lip_sync(handle).expect("clamped high"), 1.0);
-    backend.set_lip_sync(handle, -1.0).expect("lip sync below range");
+    backend
+        .set_lip_sync(handle, -1.0)
+        .expect("lip sync below range");
     assert_eq!(backend.get_lip_sync(handle).expect("clamped low"), 0.0);
-    let restored = backend.render(handle, 0.0).expect("restored frame").geometry;
-    assert_eq!(restored.vertices, baseline.vertices, "zero lip-sync restores rest geometry exactly");
+    let restored = backend
+        .render(handle, 0.0)
+        .expect("restored frame")
+        .geometry;
+    assert_eq!(
+        restored.vertices, baseline.vertices,
+        "zero lip-sync restores rest geometry exactly"
+    );
 
     // The analyzer supplies final weights, not levels to scale a second time.
-    backend.set_visemes(handle, [1.0, 0.0, 0.0, 0.0, 0.0]).unwrap();
+    backend
+        .set_visemes(handle, [1.0, 0.0, 0.0, 0.0, 0.0])
+        .unwrap();
     let vowel = backend.render(handle, 0.0).unwrap().geometry;
     assert_eq!(vowel.vertices[0].x, -0.5);
     backend.set_visemes(handle, [0.0; 5]).unwrap();
-    assert_eq!(backend.render(handle, 0.0).unwrap().geometry.vertices, baseline.vertices);
+    assert_eq!(
+        backend.render(handle, 0.0).unwrap().geometry.vertices,
+        baseline.vertices
+    );
 
     backend.dispose(handle).expect("dispose");
     drop(backend);
@@ -491,11 +607,23 @@ fn emotion_roundtrips_kind_stamp_and_clamps_and_unknown_tag_keeps_previous_cue()
 
     // Tag/kind/stamp round-trip verbatim; intensity 2.5 clamps to 1.
     backend
-        .set_emotion(handle, "happy", "custom-kind", 2.5, CueStamp { seq: 41, ts_ms: 1700 })
+        .set_emotion(
+            handle,
+            "happy",
+            "custom-kind",
+            2.5,
+            CueStamp {
+                seq: 41,
+                ts_ms: 1700,
+            },
+        )
         .expect("emotion happy");
     let (tag, kind, intensity, stamp) = backend.get_emotion(handle).expect("emotion readback");
     assert_eq!(tag, "happy");
-    assert_eq!(kind, "custom-kind", "kind comes back verbatim, never hardcoded");
+    assert_eq!(
+        kind, "custom-kind",
+        "kind comes back verbatim, never hardcoded"
+    );
     assert_eq!(intensity, 1.0, "intensity clamps to [0,1]");
     assert_eq!((stamp.seq, stamp.ts_ms), (41, 1700));
 
@@ -503,29 +631,66 @@ fn emotion_roundtrips_kind_stamp_and_clamps_and_unknown_tag_keeps_previous_cue()
     // the live cue readable: the failed call must not replace it.
     let err = err_string(
         backend
-            .set_emotion(handle, "not-an-emotion", "custom-kind", 1.0, CueStamp { seq: 42, ts_ms: 1800 })
+            .set_emotion(
+                handle,
+                "not-an-emotion",
+                "custom-kind",
+                1.0,
+                CueStamp {
+                    seq: 42,
+                    ts_ms: 1800,
+                },
+            )
             .unwrap_err(),
     );
-    assert!(err.contains("airi_render_set_emotion failed"), "unknown tag: {err}");
-    assert!(err.contains("unknown emotion tag"), "unknown tag detail: {err}");
-    let (tag2, _, _, stamp2) = backend.get_emotion(handle).expect("previous cue after failure");
+    assert!(
+        err.contains("airi_render_set_emotion failed"),
+        "unknown tag: {err}"
+    );
+    assert!(
+        err.contains("unknown emotion tag"),
+        "unknown tag detail: {err}"
+    );
+    let (tag2, _, _, stamp2) = backend
+        .get_emotion(handle)
+        .expect("previous cue after failure");
     assert_eq!(tag2, "happy", "failed cue must not replace the live one");
     assert_eq!(stamp2.seq, 41);
 
     // Empty tag is likewise an unknown tag, never a silent clear.
     let err = err_string(
         backend
-            .set_emotion(handle, "", "custom-kind", 1.0, CueStamp { seq: 43, ts_ms: 1900 })
+            .set_emotion(
+                handle,
+                "",
+                "custom-kind",
+                1.0,
+                CueStamp {
+                    seq: 43,
+                    ts_ms: 1900,
+                },
+            )
             .unwrap_err(),
     );
     assert!(err.contains("unknown emotion tag"), "empty tag: {err}");
-    let (tag3, ..) = backend.get_emotion(handle).expect("cue after empty-tag failure");
+    let (tag3, ..) = backend
+        .get_emotion(handle)
+        .expect("cue after empty-tag failure");
     assert_eq!(tag3, "happy");
 
     // A second valid cue replaces tag/kind/stamp wholesale; negative
     // intensity clamps to 0 through both the C++ table and the driver.
     backend
-        .set_emotion(handle, "sad", "motion", -0.5, CueStamp { seq: 44, ts_ms: 2000 })
+        .set_emotion(
+            handle,
+            "sad",
+            "motion",
+            -0.5,
+            CueStamp {
+                seq: 44,
+                ts_ms: 2000,
+            },
+        )
         .expect("emotion sad");
     let (tag4, kind4, intensity4, stamp4) = backend.get_emotion(handle).expect("sad readback");
     assert_eq!((tag4.as_str(), kind4.as_str()), ("sad", "motion"));
@@ -555,18 +720,31 @@ fn emotion_cue_deforms_the_smile_morph_after_crossfade_frames() {
     assert_eq!(baseline.vertices[0].x, -1.0);
 
     backend
-        .set_emotion(handle, "happy", "emotion", 1.0, CueStamp { seq: 7, ts_ms: 700 })
+        .set_emotion(
+            handle,
+            "happy",
+            "emotion",
+            1.0,
+            CueStamp { seq: 7, ts_ms: 700 },
+        )
         .expect("happy cue");
     let mut frame = baseline.clone();
     for _ in 0..60 {
-        frame = backend.render(handle, 1.0 / 60.0).expect("crossfade frame").geometry;
+        frame = backend
+            .render(handle, 1.0 / 60.0)
+            .expect("crossfade frame")
+            .geometry;
     }
     let moved = frame.vertices[0].x;
     assert!(
         (moved - (-0.6)).abs() < 0.1,
         "smile crossfade should move vertex 0 toward -0.6, got {moved}"
     );
-    assert_eq!(frame.vertices[1..], baseline.vertices[1..], "smile morph touches vertex 0 only");
+    assert_eq!(
+        frame.vertices[1..],
+        baseline.vertices[1..],
+        "smile morph touches vertex 0 only"
+    );
 
     backend.dispose(handle).expect("dispose");
     drop(backend);
@@ -579,12 +757,27 @@ fn ambient_phase_clamps_at_both_ends_through_public_api() {
     let (mut backend, state) = make_backend(kind::MMD);
     let handle = load_vowel_model(&mut backend, dir.path());
 
-    assert_eq!(backend.get_ambient_phase(handle).expect("fresh ambient"), 0.0);
-    backend.set_ambient_phase(handle, 0.25).expect("ambient 0.25");
-    assert_eq!(backend.get_ambient_phase(handle).expect("ambient readback"), 0.25);
-    backend.set_ambient_phase(handle, 7.0).expect("ambient above range");
-    assert_eq!(backend.get_ambient_phase(handle).expect("clamped high"), 1.0);
-    backend.set_ambient_phase(handle, -3.0).expect("ambient below range");
+    assert_eq!(
+        backend.get_ambient_phase(handle).expect("fresh ambient"),
+        0.0
+    );
+    backend
+        .set_ambient_phase(handle, 0.25)
+        .expect("ambient 0.25");
+    assert_eq!(
+        backend.get_ambient_phase(handle).expect("ambient readback"),
+        0.25
+    );
+    backend
+        .set_ambient_phase(handle, 7.0)
+        .expect("ambient above range");
+    assert_eq!(
+        backend.get_ambient_phase(handle).expect("clamped high"),
+        1.0
+    );
+    backend
+        .set_ambient_phase(handle, -3.0)
+        .expect("ambient below range");
     assert_eq!(backend.get_ambient_phase(handle).expect("clamped low"), 0.0);
 
     backend.dispose(handle).expect("dispose");
@@ -603,36 +796,72 @@ fn invalid_handle_fails_every_verb_with_exact_cpp_unknown_handle_text() {
     assert_ne!(bogus.id, handle.id);
 
     let err = err_string(backend.pages(bogus).unwrap_err());
-    assert!(err.contains("airi_mmd_pages: unknown handle"), "pages: {err}");
+    assert!(
+        err.contains("airi_mmd_pages: unknown handle"),
+        "pages: {err}"
+    );
 
     let err = err_string(backend.render(bogus, 0.0).unwrap_err());
-    assert!(err.contains("airi_mmd_render: unknown handle"), "render: {err}");
+    assert!(
+        err.contains("airi_mmd_render: unknown handle"),
+        "render: {err}"
+    );
 
     let err = err_string(backend.set_lip_sync(bogus, 0.5).unwrap_err());
-    assert!(err.contains("airi_render_set_lip_sync failed"), "lip: {err}");
-    assert!(err.contains("airi_mmd_set_lip_sync: unknown handle"), "lip detail: {err}");
+    assert!(
+        err.contains("airi_render_set_lip_sync failed"),
+        "lip: {err}"
+    );
+    assert!(
+        err.contains("airi_mmd_set_lip_sync: unknown handle"),
+        "lip detail: {err}"
+    );
 
     let err = err_string(backend.set_ambient_phase(bogus, 0.5).unwrap_err());
-    assert!(err.contains("airi_mmd_set_ambient_phase: unknown handle"), "ambient: {err}");
+    assert!(
+        err.contains("airi_mmd_set_ambient_phase: unknown handle"),
+        "ambient: {err}"
+    );
 
     let err = err_string(
         backend
-            .set_emotion(bogus, "happy", "emotion", 1.0, CueStamp { seq: 1, ts_ms: 1 })
+            .set_emotion(
+                bogus,
+                "happy",
+                "emotion",
+                1.0,
+                CueStamp { seq: 1, ts_ms: 1 },
+            )
             .unwrap_err(),
     );
-    assert!(err.contains("airi_mmd_set_emotion: unknown handle"), "emotion: {err}");
+    assert!(
+        err.contains("airi_mmd_set_emotion: unknown handle"),
+        "emotion: {err}"
+    );
 
     let err = err_string(backend.set_options(bogus, "{}").unwrap_err());
-    assert!(err.contains("airi_mmd_set_options: unknown handle"), "options: {err}");
+    assert!(
+        err.contains("airi_mmd_set_options: unknown handle"),
+        "options: {err}"
+    );
 
     let err = err_string(backend.get_lip_sync(bogus).unwrap_err());
-    assert!(err.contains("airi_mmd_get_lip_sync: unknown handle"), "get lip: {err}");
+    assert!(
+        err.contains("airi_mmd_get_lip_sync: unknown handle"),
+        "get lip: {err}"
+    );
 
     let err = err_string(backend.get_emotion(bogus).unwrap_err());
-    assert!(err.contains("airi_mmd_get_emotion: unknown handle"), "get emotion: {err}");
+    assert!(
+        err.contains("airi_mmd_get_emotion: unknown handle"),
+        "get emotion: {err}"
+    );
 
     let err = err_string(backend.get_ambient_phase(bogus).unwrap_err());
-    assert!(err.contains("airi_mmd_get_ambient_phase: unknown handle"), "get ambient: {err}");
+    assert!(
+        err.contains("airi_mmd_get_ambient_phase: unknown handle"),
+        "get ambient: {err}"
+    );
 
     // The live model is unaffected by all of the above.
     assert!(backend.pages(handle).is_ok());
@@ -665,7 +894,10 @@ fn set_options_accepts_valid_empty_and_broken_json_on_live_model() {
             .set_options(handle, options)
             .unwrap_or_else(|e| panic!("set_options {options:?} must succeed: {e}"));
     }
-    let after = backend.render(handle, 0.0).expect("frame after options").geometry;
+    let after = backend
+        .render(handle, 0.0)
+        .expect("frame after options")
+        .geometry;
     assert_eq!(after.vertices, baseline.vertices);
     assert_eq!(after.indices, baseline.indices);
     assert_eq!(after.draws, baseline.draws);
@@ -683,33 +915,71 @@ fn dispose_releases_exactly_once_is_idempotent_and_blocks_later_verbs() {
     assert_eq!(minted(state), 2);
 
     backend.dispose(handle).expect("first dispose");
-    assert_eq!(released_sorted(state), vec![1, 2], "dispose releases both minted textures");
+    assert_eq!(
+        released_sorted(state),
+        vec![1, 2],
+        "dispose releases both minted textures"
+    );
 
     // Second dispose (through both inherent and trait surfaces) and dispose
     // of a never-known id succeed without releasing anything again: the C++
     // branch is `return 0` when the id is absent from the model table.
-    backend.dispose(handle).expect("second dispose is idempotent");
+    backend
+        .dispose(handle)
+        .expect("second dispose is idempotent");
     RendererBackend::dispose(&mut backend, handle).expect("trait dispose idempotent");
-    backend.dispose(bogus_handle()).expect("unknown-handle dispose is a no-op success");
+    backend
+        .dispose(bogus_handle())
+        .expect("unknown-handle dispose is a no-op success");
     assert_eq!(released_sorted(state), vec![1, 2], "no double release");
 
     // Every other verb now fails loudly against the dead handle.
     let err = err_string(backend.pages(handle).unwrap_err());
-    assert!(err.contains("airi_mmd_pages: unknown handle"), "pages after dispose: {err}");
-    let err = err_string(backend.render(handle, 0.0).unwrap_err());
-    assert!(err.contains("airi_mmd_render: unknown handle"), "render after dispose: {err}");
-    assert!(backend.set_lip_sync(handle, 0.5).is_err(), "set_lip_sync after dispose");
-    assert!(backend.set_ambient_phase(handle, 0.5).is_err(), "set_ambient_phase after dispose");
     assert!(
-        backend.set_emotion(handle, "happy", "emotion", 1.0, CueStamp::default()).is_err(),
+        err.contains("airi_mmd_pages: unknown handle"),
+        "pages after dispose: {err}"
+    );
+    let err = err_string(backend.render(handle, 0.0).unwrap_err());
+    assert!(
+        err.contains("airi_mmd_render: unknown handle"),
+        "render after dispose: {err}"
+    );
+    assert!(
+        backend.set_lip_sync(handle, 0.5).is_err(),
+        "set_lip_sync after dispose"
+    );
+    assert!(
+        backend.set_ambient_phase(handle, 0.5).is_err(),
+        "set_ambient_phase after dispose"
+    );
+    assert!(
+        backend
+            .set_emotion(handle, "happy", "emotion", 1.0, CueStamp::default())
+            .is_err(),
         "set_emotion after dispose"
     );
-    assert!(backend.set_options(handle, "{}").is_err(), "set_options after dispose");
-    assert!(backend.get_lip_sync(handle).is_err(), "get_lip_sync after dispose");
-    assert!(backend.get_emotion(handle).is_err(), "get_emotion after dispose");
-    assert!(backend.get_ambient_phase(handle).is_err(), "get_ambient_phase after dispose");
+    assert!(
+        backend.set_options(handle, "{}").is_err(),
+        "set_options after dispose"
+    );
+    assert!(
+        backend.get_lip_sync(handle).is_err(),
+        "get_lip_sync after dispose"
+    );
+    assert!(
+        backend.get_emotion(handle).is_err(),
+        "get_emotion after dispose"
+    );
+    assert!(
+        backend.get_ambient_phase(handle).is_err(),
+        "get_ambient_phase after dispose"
+    );
 
-    assert_eq!(released_sorted(state), vec![1, 2], "post-dispose verbs release nothing");
+    assert_eq!(
+        released_sorted(state),
+        vec![1, 2],
+        "post-dispose verbs release nothing"
+    );
 
     drop(backend);
     reclaim_state(state);
@@ -722,22 +992,43 @@ fn two_models_on_one_backend_are_isolated() {
     let first = load_vowel_model(&mut backend, dir.path());
     let second = load_vowel_model(&mut backend, dir.path());
     assert_ne!(first.id, second.id, "each load mints a distinct model id");
-    assert_eq!((first.texture_id, second.texture_id), (2, 4), "output textures minted per model");
-    assert_eq!(mint_sizes(state), vec![(2, 2), (512, 512), (2, 2), (512, 512)]);
+    assert_eq!(
+        (first.texture_id, second.texture_id),
+        (2, 4),
+        "output textures minted per model"
+    );
+    assert_eq!(
+        mint_sizes(state),
+        vec![(2, 2), (512, 512), (2, 2), (512, 512)]
+    );
 
     // Sinks are per-model: moving the first model's mouth leaves the second's.
     backend.set_lip_sync(first, 1.0).expect("first lip sync");
-    backend.set_ambient_phase(second, 0.75).expect("second ambient");
+    backend
+        .set_ambient_phase(second, 0.75)
+        .expect("second ambient");
     assert_eq!(backend.get_lip_sync(first).expect("first lip"), 1.0);
     assert_eq!(backend.get_lip_sync(second).expect("second lip"), 0.0);
-    assert_eq!(backend.get_ambient_phase(first).expect("first ambient"), 0.0);
-    assert_eq!(backend.get_ambient_phase(second).expect("second ambient"), 0.75);
+    assert_eq!(
+        backend.get_ambient_phase(first).expect("first ambient"),
+        0.0
+    );
+    assert_eq!(
+        backend.get_ambient_phase(second).expect("second ambient"),
+        0.75
+    );
 
     // Disposing the first releases only its textures; the second still works.
     backend.dispose(first).expect("dispose first");
     assert_eq!(released_sorted(state), vec![1, 2]);
-    let frame = backend.render(second, 0.0).expect("second still renders").geometry;
-    assert_eq!(frame.vertices[0].x, -1.0, "second model unaffected by first model's lip-sync");
+    let frame = backend
+        .render(second, 0.0)
+        .expect("second still renders")
+        .geometry;
+    assert_eq!(
+        frame.vertices[0].x, -1.0,
+        "second model unaffected by first model's lip-sync"
+    );
     let pages = backend.pages(second).expect("second pages");
     assert_eq!(pages[1].name, "mmd-output");
 
@@ -764,12 +1055,9 @@ fn trait_load_returns_first_frame_and_kind() {
     assert_eq!(frame.geometry.draws.len(), 1);
     assert_eq!(frame.geometry.vertices[0].x, -1.0);
 
-    let (handle2, frame2) = RendererBackend::load_with_options(
-        &mut backend,
-        &path,
-        Some(r#"{"mmdRenderScale":0.5}"#),
-    )
-    .expect("trait load_with_options");
+    let (handle2, frame2) =
+        RendererBackend::load_with_options(&mut backend, &path, Some(r#"{"mmdRenderScale":0.5}"#))
+            .expect("trait load_with_options");
     assert_ne!(handle2.id, handle.id);
     assert_eq!(frame2.geometry.vertices.len(), 4);
     let pages = backend.pages(handle2).expect("scaled pages");
@@ -790,10 +1078,17 @@ fn backend_drop_releases_live_model_textures() {
     let (mut backend, state) = make_backend(kind::MMD);
     let handle = load_vowel_model(&mut backend, dir.path());
     assert_eq!(minted(state), 2);
-    assert!(released_sorted(state).is_empty(), "nothing released while the model lives");
+    assert!(
+        released_sorted(state).is_empty(),
+        "nothing released while the model lives"
+    );
     let _ = handle;
 
     drop(backend);
-    assert_eq!(released_sorted(state), vec![1, 2], "destroy releases the live model's textures");
+    assert_eq!(
+        released_sorted(state),
+        vec![1, 2],
+        "destroy releases the live model's textures"
+    );
     reclaim_state(state);
 }

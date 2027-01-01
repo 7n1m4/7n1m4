@@ -804,9 +804,7 @@ mod tdd_w151_tests {
         let sentinel_ptr = std::ptr::dangling::<u8>();
         let mut out_ptr: *const u8 = sentinel_ptr;
         let mut out_len: usize = 77;
-        let rc = unsafe {
-            anima_live2d_bundle_moc(std::ptr::null(), &mut out_ptr, &mut out_len)
-        };
+        let rc = unsafe { anima_live2d_bundle_moc(std::ptr::null(), &mut out_ptr, &mut out_len) };
         assert_eq!(rc, ERR);
         assert_eq!(out_ptr, sentinel_ptr);
         assert_eq!(out_len, 77);
@@ -958,7 +956,10 @@ mod tdd_w151_tests {
             )
         };
         assert_eq!(rc, ERR);
-        assert_eq!(&err[..].iter().map(|&b| b as u8).collect::<Vec<u8>>(), b"live\0XXX");
+        assert_eq!(
+            &err[..].iter().map(|&b| b as u8).collect::<Vec<u8>>(),
+            b"live\0XXX"
+        );
         // Null everywhere (including err buffer): still a clean ERR.
         let rc = unsafe {
             anima_live2d_bundle_load(
@@ -990,8 +991,18 @@ mod tdd_w151_tests {
         let rc = unsafe { anima_live2d_bundle_moc(bundle, &mut ptr, &mut len) };
         assert_eq!(rc, OK);
         assert_eq!(len, 2);
-        assert_eq!(ptr, unsafe { bundle_ref(bundle) }.unwrap().model.moc_bytes.as_ptr());
-        assert_eq!(unsafe { std::slice::from_raw_parts(ptr, len) }, &[9u8, 8][..]);
+        assert_eq!(
+            ptr,
+            unsafe { bundle_ref(bundle) }
+                .unwrap()
+                .model
+                .moc_bytes
+                .as_ptr()
+        );
+        assert_eq!(
+            unsafe { std::slice::from_raw_parts(ptr, len) },
+            &[9u8, 8][..]
+        );
         unsafe { anima_live2d_bundle_destroy(bundle) };
     }
 
@@ -1125,7 +1136,13 @@ mod tdd_w151_tests {
         let mut pixels: *const u8 = sentinel_ptr;
         let mut pixels_len = 99usize;
         let rc = unsafe {
-            anima_live2d_bundle_output_page(bundle, &mut w, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut())
+            anima_live2d_bundle_output_page(
+                bundle,
+                &mut w,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
         };
         assert_eq!(rc, OK);
         assert_eq!((w, h, pixels_len), (512, 88, 99));
@@ -1159,16 +1176,7 @@ mod tdd_w151_tests {
     fn rasterize_null_drawables_on_live_bundle_yields_blank_page() {
         let bundle = boxed_bundle();
         let rc = unsafe {
-            anima_live2d_bundle_rasterize(
-                bundle,
-                512.0,
-                512.0,
-                0.0,
-                0.0,
-                1.0,
-                std::ptr::null(),
-                3,
-            )
+            anima_live2d_bundle_rasterize(bundle, 512.0, 512.0, 0.0, 0.0, 1.0, std::ptr::null(), 3)
         };
         assert_eq!(rc, OK);
         let page = unsafe { bundle_ref(bundle) }.unwrap().output_page.clone();
@@ -1177,16 +1185,7 @@ mod tdd_w151_tests {
         // Count 0 with a valid (ignored) slice pointer also succeeds.
         let drawable = null_drawable();
         let rc = unsafe {
-            anima_live2d_bundle_rasterize(
-                bundle,
-                512.0,
-                512.0,
-                0.0,
-                0.0,
-                1.0,
-                &drawable,
-                0,
-            )
+            anima_live2d_bundle_rasterize(bundle, 512.0, 512.0, 0.0, 0.0, 1.0, &drawable, 0)
         };
         assert_eq!(rc, OK);
         assert_eq!(

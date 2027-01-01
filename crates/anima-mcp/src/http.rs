@@ -858,7 +858,10 @@ mod tests {
     #[test]
     fn invalid_extra_header_is_rejected_without_echoing_the_value() {
         for headers in [
-            vec![("not a valid name!".to_string(), "SUPER-SECRET-VALUE".to_string())],
+            vec![(
+                "not a valid name!".to_string(),
+                "SUPER-SECRET-VALUE".to_string(),
+            )],
             vec![("X-Ok".to_string(), "bad\nvalue".to_string())],
         ] {
             let err = McpHttpClient::connect_with_auth_and_headers(
@@ -884,8 +887,14 @@ mod tests {
         )
         .unwrap();
         let rendered = format!("{client:?}");
-        assert!(rendered.contains("x-api-key"), "header name must stay visible: {rendered}");
-        assert!(!rendered.contains("C-1-SECRET"), "header value leaked in Debug: {rendered}");
+        assert!(
+            rendered.contains("x-api-key"),
+            "header name must stay visible: {rendered}"
+        );
+        assert!(
+            !rendered.contains("C-1-SECRET"),
+            "header value leaked in Debug: {rendered}"
+        );
         assert!(!client.scrub("uses C-1-SECRET here").contains("C-1-SECRET"));
     }
 
@@ -925,13 +934,17 @@ mod tdd_w112_tests {
     }
 
     fn token_client() -> McpHttpClient {
-        McpHttpClient::connect_with_auth("http://127.0.0.1:1/mcp", Some("s3cr3t.tok"))
-            .unwrap()
+        McpHttpClient::connect_with_auth("http://127.0.0.1:1/mcp", Some("s3cr3t.tok")).unwrap()
     }
 
     #[test]
     fn connect_rejects_non_http_schemes_and_invalid_urls() {
-        for bad in ["ftp://127.0.0.1/mcp", "ws://127.0.0.1/mcp", "/relative/mcp", ""] {
+        for bad in [
+            "ftp://127.0.0.1/mcp",
+            "ws://127.0.0.1/mcp",
+            "/relative/mcp",
+            "",
+        ] {
             assert!(
                 matches!(McpHttpClient::connect(bad), Err(McpError::Transport(_))),
                 "url {bad:?} must be rejected"
@@ -957,12 +970,18 @@ mod tdd_w112_tests {
         assert!(with.contains("***"), "{with}");
         assert!(!with.contains("s3cr3t"), "token leaked in Debug: {with}");
         let without = format!("{:?}", any_client());
-        assert!(!without.contains("***"), "no token should render as ***}}: {without}");
+        assert!(
+            !without.contains("***"),
+            "no token should render as ***}}: {without}"
+        );
     }
 
     #[test]
     fn scrub_replaces_every_token_occurrence_only_when_token_configured() {
-        assert_eq!(token_client().scrub("a s3cr3t.tok b s3cr3t.tok"), "a *** b ***");
+        assert_eq!(
+            token_client().scrub("a s3cr3t.tok b s3cr3t.tok"),
+            "a *** b ***"
+        );
         assert_eq!(any_client().scrub("s3cr3t.tok stays"), "s3cr3t.tok stays");
     }
 
@@ -975,7 +994,11 @@ mod tdd_w112_tests {
             data: Some(serde_json::json!({"nested": ["s3cr3t.tok", {"k": "s3cr3t.tok"}]})),
         };
         match client.scrub_error(err) {
-            McpError::JsonRpc { code, message, data } => {
+            McpError::JsonRpc {
+                code,
+                message,
+                data,
+            } => {
                 assert_eq!(code, -32000);
                 assert!(!message.contains("s3cr3t"), "message leaked: {message}");
                 let rendered = data.unwrap().to_string();
@@ -987,10 +1010,16 @@ mod tdd_w112_tests {
             McpError::Transport("t s3cr3t.tok".into()),
             McpError::Sse("s s3cr3t.tok".into()),
             McpError::Protocol("p s3cr3t.tok".into()),
-            McpError::HttpStatus { status: 401, body: "b s3cr3t.tok".into() },
+            McpError::HttpStatus {
+                status: 401,
+                body: "b s3cr3t.tok".into(),
+            },
         ] {
             assert!(
-                !client.scrub_error(variant).to_string().contains("s3cr3t.tok"),
+                !client
+                    .scrub_error(variant)
+                    .to_string()
+                    .contains("s3cr3t.tok"),
                 "token leaked through error variant"
             );
         }
@@ -1076,7 +1105,11 @@ mod tdd_w112_tests {
             7,
             r#"{"id":7,"error":{"code":-32601,"message":"nope","data":{"x":1}}}"#,
         ) {
-            Err(McpError::JsonRpc { code, message, data }) => {
+            Err(McpError::JsonRpc {
+                code,
+                message,
+                data,
+            }) => {
                 assert_eq!(code, -32601);
                 assert_eq!(message, "nope");
                 assert_eq!(data, Some(serde_json::json!({"x": 1})));
@@ -1104,12 +1137,17 @@ mod tdd_w112_tests {
             Some(serde_json::json!({"ok": true}))
         );
         assert_eq!(
-            client.handle_sse_frame(&frame(r#"{"id":9,"result":true}"#), 5).unwrap(),
+            client
+                .handle_sse_frame(&frame(r#"{"id":9,"result":true}"#), 5)
+                .unwrap(),
             None
         );
         assert_eq!(
             client
-                .handle_sse_frame(&frame(r#"{"method":"notifications/progress","params":{}}"#), 5)
+                .handle_sse_frame(
+                    &frame(r#"{"method":"notifications/progress","params":{}}"#),
+                    5
+                )
                 .unwrap(),
             None
         );
@@ -1263,7 +1301,11 @@ mod tdd_w112_step2_tests {
     fn timeout_round_trips_through_set_timeout_starting_from_default_const() {
         let mut client = McpHttpClient::connect("http://127.0.0.1:1/mcp").unwrap();
         assert_eq!(client.timeout(), DEFAULT_REQUEST_TIMEOUT);
-        for custom in [Duration::ZERO, Duration::from_millis(1), Duration::from_secs(42)] {
+        for custom in [
+            Duration::ZERO,
+            Duration::from_millis(1),
+            Duration::from_secs(42),
+        ] {
             client.set_timeout(custom);
             assert_eq!(client.timeout(), custom);
         }
@@ -1281,7 +1323,11 @@ mod tdd_w112_step2_tests {
         )
         .unwrap_err()
         {
-            McpError::JsonRpc { code, message, data } => {
+            McpError::JsonRpc {
+                code,
+                message,
+                data,
+            } => {
                 assert_eq!(code, -32042);
                 assert_eq!(message, "boom tok");
                 assert_eq!(data, Some(Value::String("s3cr3t.tok".to_string())));

@@ -102,7 +102,11 @@ mod tdd_w142_tests {
         let m = identity16();
         assert_eq!(m.len(), 16);
         for (i, v) in m.iter().enumerate() {
-            let expected = if matches!(i, 0 | 5 | 10 | 15) { 1.0 } else { 0.0 };
+            let expected = if matches!(i, 0 | 5 | 10 | 15) {
+                1.0
+            } else {
+                0.0
+            };
             assert_eq!(*v, expected, "index {i}");
         }
     }
@@ -113,7 +117,10 @@ mod tdd_w142_tests {
         let skin = extract_skin(&doc).expect("skin present");
         assert_eq!(skin.joints, vec![0, 1]);
         // Unnamed joint falls back to `joint_<index>`; named node keeps its name.
-        assert_eq!(skin.joint_names, vec!["hips".to_string(), "joint_1".to_string()]);
+        assert_eq!(
+            skin.joint_names,
+            vec!["hips".to_string(), "joint_1".to_string()]
+        );
         assert_eq!(skin.inverse_bind_poses.len(), skin.joints.len());
         assert!(skin.inverse_bind_poses.iter().all(|m| *m == identity16()));
     }

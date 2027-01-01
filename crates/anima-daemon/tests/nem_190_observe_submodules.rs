@@ -20,13 +20,13 @@ use dbus::{
     strings::BusName,
     Message,
 };
-use observe::{Bus, LockdownChange};
 use observe::logind;
 use observe::mpris;
 use observe::network;
 use observe::screensaver;
 use observe::systemd1;
 use observe::upower;
+use observe::{Bus, LockdownChange};
 use state::Source;
 use std::collections::HashMap;
 
@@ -54,13 +54,16 @@ fn network_msg(state: u64) -> Message {
         "State".to_string(),
         Variant(Box::new(state) as Box<dyn dbus::arg::RefArg>),
     );
-    props_changed("/org/freedesktop/NetworkManager", "org.freedesktop.NetworkManager", props)
+    props_changed(
+        "/org/freedesktop/NetworkManager",
+        "org.freedesktop.NetworkManager",
+        props,
+    )
 }
 
 fn screensaver_msg(iface: &str, active: bool) -> Message {
-    let mut msg =
-        Message::new_signal("/org/freedesktop/ScreenSaver", iface, "ActiveChanged")
-            .expect("signal");
+    let mut msg = Message::new_signal("/org/freedesktop/ScreenSaver", iface, "ActiveChanged")
+        .expect("signal");
     msg.append_all((active,));
     msg
 }
@@ -82,7 +85,11 @@ fn mpris_msg(status: &str) -> Message {
         "PlaybackStatus".to_string(),
         Variant(Box::new(status.to_string()) as Box<dyn dbus::arg::RefArg>),
     );
-    props_changed("/org/mpris/MediaPlayer2/player", "org.mpris.MediaPlayer2.Player", props)
+    props_changed(
+        "/org/mpris/MediaPlayer2/player",
+        "org.mpris.MediaPlayer2.Player",
+        props,
+    )
 }
 
 fn systemd1_msg(unit: &str, result: &str) -> Message {
@@ -92,7 +99,12 @@ fn systemd1_msg(unit: &str, result: &str) -> Message {
         "JobRemoved",
     )
     .expect("signal");
-    msg.append_all((99u32, unit.to_string(), "start".to_string(), result.to_string()));
+    msg.append_all((
+        99u32,
+        unit.to_string(),
+        "start".to_string(),
+        result.to_string(),
+    ));
     msg
 }
 
@@ -397,7 +409,10 @@ fn systemd1_done_failed_and_rejections() {
     // Failures always produce event text.
     for result in ["failed", "timeout", "canceled", "dependency", "skipped"] {
         let job = systemd1::parse(&systemd1_msg("nginx.service", result)).expect("failure parses");
-        assert!(matches!(job, systemd1::UnitJob::Failed { .. }), "result {result}");
+        assert!(
+            matches!(job, systemd1::UnitJob::Failed { .. }),
+            "result {result}"
+        );
         assert_eq!(job.unit(), "nginx.service");
         assert_eq!(
             job.event_text().as_deref(),
@@ -419,7 +434,12 @@ fn systemd1_done_failed_and_rejections() {
         "JobRemoved",
     )
     .expect("signal");
-    msg.append_all((1u32, "u.service".to_string(), "start".to_string(), "done".to_string()));
+    msg.append_all((
+        1u32,
+        "u.service".to_string(),
+        "start".to_string(),
+        "done".to_string(),
+    ));
     assert!(systemd1::parse(&msg).is_none());
 
     // Wrong member is rejected.
@@ -429,7 +449,12 @@ fn systemd1_done_failed_and_rejections() {
         "JobNew",
     )
     .expect("signal");
-    msg.append_all((1u32, "u.service".to_string(), "start".to_string(), "done".to_string()));
+    msg.append_all((
+        1u32,
+        "u.service".to_string(),
+        "start".to_string(),
+        "done".to_string(),
+    ));
     assert!(systemd1::parse(&msg).is_none());
 
     // Missing trailing arg is rejected.
@@ -544,7 +569,11 @@ fn match_rule_constants_are_scoped_and_unique() {
     assert!(screensaver::RULE_FREEDESKTOP.contains("org.freedesktop.ScreenSaver"));
     assert!(screensaver::RULE_GNOME.contains("org.gnome.ScreenSaver"));
     assert!(screensaver::RULE_KDE.contains("org.kde.ScreenSaver"));
-    for rule in [screensaver::RULE_FREEDESKTOP, screensaver::RULE_GNOME, screensaver::RULE_KDE] {
+    for rule in [
+        screensaver::RULE_FREEDESKTOP,
+        screensaver::RULE_GNOME,
+        screensaver::RULE_KDE,
+    ] {
         assert!(rule.contains("type='signal'"));
         assert!(rule.contains("member='ActiveChanged'"));
     }
@@ -581,8 +610,7 @@ fn parse_signal_does_not_cross_buses() {
     assert!(session_obs.is_none());
 
     // Unknown signal is dropped on both buses.
-    let unknown = Message::new_signal("/org/test", "org.test.Unknown", "Nothing")
-        .expect("signal");
+    let unknown = Message::new_signal("/org/test", "org.test.Unknown", "Nothing").expect("signal");
     assert_eq!(observe::parse_signal(Bus::Session, &unknown), None);
     assert_eq!(observe::parse_signal(Bus::System, &unknown), None);
 }

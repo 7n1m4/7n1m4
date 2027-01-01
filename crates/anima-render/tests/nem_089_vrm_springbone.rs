@@ -72,7 +72,10 @@ fn zero_dt_keeps_points_at_rest_and_pinned_root() {
     let mut chain2 = chain_3d();
     let center = [0.0, -0.05, 0.0];
     chain2.tick(0.0, Some((center, 0.02)));
-    assert_eq!(chain2.points[0].pos, rest[0], "zero-dt root pinned by collider");
+    assert_eq!(
+        chain2.points[0].pos, rest[0],
+        "zero-dt root pinned by collider"
+    );
     assert!(
         (dist(chain2.points[1].pos, center) - 0.02).abs() < EPS,
         "zero-dt collider push-out lands on surface, got {:?} dist {}",
@@ -137,7 +140,11 @@ fn collider_sphere_repels_point_to_surface() {
         mid,
         dist(mid, center)
     );
-    assert!(mid[1] < center[1], "mid must be pushed away from parent: {:?}", mid);
+    assert!(
+        mid[1] < center[1],
+        "mid must be pushed away from parent: {:?}",
+        mid
+    );
     assert!(all_finite(&chain));
 }
 
@@ -168,11 +175,7 @@ fn reset_to_rest_then_retick_matches_fresh_chain() {
     for _ in 0..30 {
         chain.tick(1.0 / 60.0, Some(([0.0, -0.05, 0.0], 0.02)));
     }
-    let offsets = [
-        [0.0, 0.0, 0.0],
-        [0.0, -0.05, 0.0],
-        [0.0, -0.1, 0.0],
-    ];
+    let offsets = [[0.0, 0.0, 0.0], [0.0, -0.05, 0.0], [0.0, -0.1, 0.0]];
     for (pt, o) in chain.points.iter_mut().zip(offsets.iter()) {
         pt.pos = *o;
         pt.prev = *o;
@@ -188,7 +191,13 @@ fn reset_to_rest_then_retick_matches_fresh_chain() {
     assert!(all_finite(&chain));
     assert!(all_finite(&fresh));
     for (pa, pb) in chain.points.iter().zip(fresh.points.iter()) {
-        assert_eq!(pa.pos, pb.pos, "reset-then-retick must match fresh chain pos");
-        assert_eq!(pa.prev, pb.prev, "reset-then-retick must match fresh chain prev");
+        assert_eq!(
+            pa.pos, pb.pos,
+            "reset-then-retick must match fresh chain pos"
+        );
+        assert_eq!(
+            pa.prev, pb.prev,
+            "reset-then-retick must match fresh chain prev"
+        );
     }
 }

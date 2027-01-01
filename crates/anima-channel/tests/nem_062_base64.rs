@@ -60,13 +60,19 @@ fn every_byte_value_produces_only_alphabet_or_padding() {
 #[test]
 fn length_invariant_for_many_lengths() {
     for len in 0..=64usize {
-        let data: Vec<u8> = (0..len).map(|i| i.wrapping_mul(37).wrapping_add(len) as u8).collect();
+        let data: Vec<u8> = (0..len)
+            .map(|i| i.wrapping_mul(37).wrapping_add(len) as u8)
+            .collect();
         let enc = base64_encode(&data);
         assert_eq!(enc.len(), len.div_ceil(3) * 4, "len {len}");
         let pad_count = enc.bytes().filter(|&b| b == b'=').count();
         assert_eq!(
             pad_count,
-            match len % 3 { 0 => 0, 1 => 2, _ => 1 },
+            match len % 3 {
+                0 => 0,
+                1 => 2,
+                _ => 1,
+            },
             "pad count len {len}"
         );
         if pad_count > 0 {

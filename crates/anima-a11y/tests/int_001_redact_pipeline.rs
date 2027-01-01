@@ -27,9 +27,18 @@ fn password_secret_and_api_key_patterns_are_redacted() {
     for (input, want) in cases {
         let out = redact(input);
         assert_eq!(out, want, "input: {input:?}");
-        assert!(!out.contains("hunter2"), "secret leaked: {input:?} -> {out:?}");
-        assert!(!out.contains("s3cr3t"), "secret leaked: {input:?} -> {out:?}");
-        assert!(!out.contains("abc123"), "secret leaked: {input:?} -> {out:?}");
+        assert!(
+            !out.contains("hunter2"),
+            "secret leaked: {input:?} -> {out:?}"
+        );
+        assert!(
+            !out.contains("s3cr3t"),
+            "secret leaked: {input:?} -> {out:?}"
+        );
+        assert!(
+            !out.contains("abc123"),
+            "secret leaked: {input:?} -> {out:?}"
+        );
     }
 }
 
@@ -46,7 +55,10 @@ fn quoted_json_credential_shapes_leave_no_value_bytes() {
     ];
     for input in cases {
         let out = redact(input);
-        assert!(!out.contains("secret"), "credential leaked: {input:?} -> {out:?}");
+        assert!(
+            !out.contains("secret"),
+            "credential leaked: {input:?} -> {out:?}"
+        );
         assert!(!out.contains("value"), "value leaked: {input:?} -> {out:?}");
     }
 }
@@ -74,12 +86,17 @@ fn unicode_and_multibyte_boundaries_are_preserved_around_redacted_spans() {
 #[test]
 fn empty_and_clean_strings_pass_through_byte_identical() {
     assert_eq!(redact(""), "");
-    assert_eq!(redact("media: Playing — track title (100%) [café] ✔ 1234"),
-        "media: Playing — track title (100%) [café] ✔ 1234");
+    assert_eq!(
+        redact("media: Playing — track title (100%) [café] ✔ 1234"),
+        "media: Playing — track title (100%) [café] ✔ 1234"
+    );
     assert_eq!(redact("network: state 70"), "network: state 70");
     assert_eq!(redact("disk-3 is full"), "disk-3 is full");
     assert_eq!(redact("task-list"), "task-list");
-    assert_eq!(redact("Enter your password to continue"), "Enter your password to continue");
+    assert_eq!(
+        redact("Enter your password to continue"),
+        "Enter your password to continue"
+    );
     assert_eq!(redact("cat /etc/passwd"), "cat /etc/passwd");
     assert_eq!(redact("mypassword=hunter2"), "mypassword=hunter2");
 }
@@ -112,7 +129,10 @@ fn idempotent_redaction_is_stable_across_repeated_application() {
         let twice = redact(&once);
         let thrice = redact(&twice);
         assert_eq!(once, twice, "idempotency failed (once vs twice): {input:?}");
-        assert_eq!(twice, thrice, "idempotency failed (twice vs thrice): {input:?}");
+        assert_eq!(
+            twice, thrice,
+            "idempotency failed (twice vs thrice): {input:?}"
+        );
     }
 }
 

@@ -5,11 +5,11 @@
 //! Covers local CA/leaf cert minting, PEM validity, SAN hostname handling,
 //! and idempotent reload from disk. Each test uses its own temp dir under /tmp.
 
+use anima_channel::certs::{rustls_certs, rustls_key, CA_CERT_FILE, CA_KEY_FILE, KEY_FILE};
 use anima_channel::{
     ca_cert_pem, certs_exist, get_or_create_certs, install_default_crypto_provider, san_domains,
     tls_server_config,
 };
-use anima_channel::certs::{rustls_certs, rustls_key, CA_CERT_FILE, CA_KEY_FILE, KEY_FILE};
 
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
@@ -21,7 +21,13 @@ fn san_domains_contains_fixed_loopbacks_and_extras_sorted_deduped() {
         "myhost.lan".to_string(),
         "example.local".to_string(),
     ]);
-    for expected in ["localhost", "127.0.0.1", "::1", "example.local", "myhost.lan"] {
+    for expected in [
+        "localhost",
+        "127.0.0.1",
+        "::1",
+        "example.local",
+        "myhost.lan",
+    ] {
         assert!(
             domains.iter().any(|d| d == expected),
             "{expected} missing in {domains:?}"
@@ -32,7 +38,10 @@ fn san_domains_contains_fixed_loopbacks_and_extras_sorted_deduped() {
         "san_domains must be sorted: {domains:?}"
     );
     assert_eq!(
-        domains.iter().collect::<std::collections::HashSet<_>>().len(),
+        domains
+            .iter()
+            .collect::<std::collections::HashSet<_>>()
+            .len(),
         domains.len(),
         "san_domains must be deduped: {domains:?}"
     );
@@ -60,7 +69,8 @@ fn mint_creates_all_files_and_valid_pems() {
             let mode = std::fs::metadata(dir.join(file))
                 .unwrap()
                 .permissions()
-                .mode() & 0o777;
+                .mode()
+                & 0o777;
             assert_eq!(mode, 0o600, "{file} must be owner-only");
         }
     }
@@ -77,8 +87,14 @@ fn idempotent_reload_from_disk_reuses_everything() {
     assert!(first.ca_generated);
 
     let second = get_or_create_certs(&dir, &domains).unwrap();
-    assert!(!second.generated, "second call must not regenerate the leaf");
-    assert!(!second.ca_generated, "second call must not regenerate the CA");
+    assert!(
+        !second.generated,
+        "second call must not regenerate the leaf"
+    );
+    assert!(
+        !second.ca_generated,
+        "second call must not regenerate the CA"
+    );
     assert_eq!(first.ca_cert_pem, second.ca_cert_pem);
     assert_eq!(first.cert_pem, second.cert_pem);
     assert_eq!(first.key_pem, second.key_pem);
@@ -103,8 +119,14 @@ fn san_change_remints_leaf_reuses_ca_and_updates_domains() {
     assert!(second.generated, "SAN change must re-mint the leaf");
     assert!(!second.ca_generated, "CA must be reused on SAN change");
     assert_eq!(first.ca_cert_pem, second.ca_cert_pem);
-    assert_ne!(first.cert_pem, second.cert_pem, "leaf must differ after SAN change");
-    assert_eq!(second.domains, d2, "bundle domains must reflect new SAN set");
+    assert_ne!(
+        first.cert_pem, second.cert_pem,
+        "leaf must differ after SAN change"
+    );
+    assert_eq!(
+        second.domains, d2,
+        "bundle domains must reflect new SAN set"
+    );
 }
 
 #[test]
@@ -134,7 +156,11 @@ fn pem_validity_rustls_parsers_and_server_config_roundtrip() {
     let dir = _tmp.path().to_path_buf();
     let bundle = get_or_create_certs(&dir, &["localhost".to_string()]).unwrap();
 
-    assert_eq!(rustls_certs(&bundle.cert_pem).len(), 1, "leaf PEM parses as one cert");
+    assert_eq!(
+        rustls_certs(&bundle.cert_pem).len(),
+        1,
+        "leaf PEM parses as one cert"
+    );
     assert_eq!(
         rustls_certs(&bundle.ca_cert_pem).len(),
         1,

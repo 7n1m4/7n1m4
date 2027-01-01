@@ -98,13 +98,95 @@ fn openai_compatible_rejects_blank_base_url() {
     }
 }
 
-#[test]
-fn openai_compatible_builds_with_explicit_base_url() {
+#[tokio::test]
+async fn openai_compatible_builds_with_explicit_base_url() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind loopback server");
+    let base_url = format!(
+        "http://127.0.0.1:{}/v1/",
+        listener.local_addr().expect("local addr").port()
+    );
+
     let mut cfg = compatible_cfg();
-    cfg.base_url = Some("http://127.0.0.1:9/v1/".to_owned());
+    cfg.base_url = Some(base_url);
     let client = build_tts_client(cfg).expect("builds once base_url supplied");
     assert_eq!(client.id(), "openai-compatible-audio-speech");
     assert_eq!(client.degraded_reason(), None);
+
+    // Construction and id alone do not prove the explicit base_url is used:
+    // synthesize against the loopback endpoint and inspect the request path.
+    let server = tokio::spawn(async move {
+        let (mut stream, _peer) = listener.accept().await.expect("accept");
+        let mut buf = Vec::new();
+        let mut chunk = [0u8; 4096];
+        let header_end = loop {
+            let n = stream.read(&mut chunk).await.expect("read request");
+            assert!(n > 0, "client closed before sending headers");
+            buf.extend_from_slice(&chunk[..n]);
+            if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                break pos;
+            }
+        };
+        let head = String::from_utf8_lossy(&buf[..header_end]).to_string();
+        let path = head
+            .split_whitespace()
+            .nth(1)
+            .expect("request target present")
+            .to_string();
+        let content_length = head
+            .split("\r\n")
+            .find_map(|line| {
+                let (name, value) = line.split_once(':')?;
+                name.eq_ignore_ascii_case("content-length")
+                    .then(|| value.trim().parse::<usize>().ok())
+                    .flatten()
+            })
+            .unwrap_or(0);
+        let mut body_seen = buf.len() - (header_end + 4);
+        while body_seen < content_length {
+            let n = stream.read(&mut chunk).await.expect("read body");
+            if n == 0 {
+                break;
+            }
+            body_seen += n;
+        }
+        stream
+            .write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Type: audio/mpeg\r\nContent-Length: 3\r\nConnection: close\r\n\r\n",
+            )
+            .await
+            .expect("write response head");
+        stream
+            .write_all(&[9, 8, 7])
+            .await
+            .expect("write response body");
+        stream.shutdown().await.expect("close response");
+        path
+    });
+
+    let stream = client
+        .synthesize("hello", "", &SynthesizeOptions::default())
+        .await
+        .expect("synthesize against explicit base_url");
+    let audio: Vec<u8> = {
+        use futures_util::StreamExt as _;
+        let mut out = Vec::new();
+        let mut stream = stream;
+        while let Some(chunk) = stream.next().await {
+            out.extend_from_slice(&chunk.expect("audio chunk ok"));
+        }
+        out
+    };
+    assert_eq!(audio, vec![9, 8, 7]);
+
+    let path = server.await.expect("loopback task");
+    assert_eq!(
+        path, "/v1/audio/speech",
+        "explicit base_url must be used verbatim for the speech endpoint"
+    );
 }
 
 #[tokio::test]
@@ -112,7 +194,10 @@ async fn openai_empty_text_rejected_at_synthesize_before_network() {
     let client = build_tts_client(openai_cfg()).expect("build openai client");
 
     for text in ["", "   ", "\n\t "] {
-        match client.synthesize(text, "", &SynthesizeOptions::default()).await {
+        match client
+            .synthesize(text, "", &SynthesizeOptions::default())
+            .await
+        {
             Ok(_) => panic!("expected error for empty text {text:?}, got Ok"),
             Err(e) => {
                 let msg = e.to_string();
@@ -128,7 +213,13 @@ async fn openai_empty_text_rejected_at_synthesize_before_network() {
 #[test]
 fn catalog_openai_compatible_rows_metadata() {
     let expected: &[(&str, &str, &str, &str, bool)] = &[
-        ("openai-audio-speech", "https://api.openai.com/v1/", "tts-1", "alloy", true),
+        (
+            "openai-audio-speech",
+            "https://api.openai.com/v1/",
+            "tts-1",
+            "alloy",
+            true,
+        ),
         (
             "openai-compatible-audio-speech",
             "",
@@ -136,8 +227,20 @@ fn catalog_openai_compatible_rows_metadata() {
             "alloy",
             false,
         ),
-        ("comet-api-speech", "https://api.cometapi.com/v1/", "tts-1", "alloy", true),
-        ("xai-audio-speech", "https://api.x.ai/v1/", "grok-2-tts", "Ara", true),
+        (
+            "comet-api-speech",
+            "https://api.cometapi.com/v1/",
+            "tts-1",
+            "alloy",
+            true,
+        ),
+        (
+            "xai-audio-speech",
+            "https://api.x.ai/v1/",
+            "grok-2-tts",
+            "Ara",
+            true,
+        ),
         (
             "airi-audio-server",
             "http://127.0.0.1:8095/v1/",
@@ -145,13 +248,24 @@ fn catalog_openai_compatible_rows_metadata() {
             "",
             false,
         ),
-        ("chatterbox", "http://127.0.0.1:8095/v1/", "omnivoice-tts", "", false),
-        ("index-tts-vllm", "http://localhost:11996/tts/", "IndexTTS-1.5", "", false),
+        (
+            "chatterbox",
+            "http://127.0.0.1:8095/v1/",
+            "omnivoice-tts",
+            "",
+            false,
+        ),
+        (
+            "index-tts-vllm",
+            "http://localhost:11996/tts/",
+            "IndexTTS-1.5",
+            "",
+            false,
+        ),
     ];
 
     for (id, base_url, model, voice, requires_key) in expected {
-        let def = find_tts_provider(id)
-            .unwrap_or_else(|| panic!("catalog row {id} missing"));
+        let def = find_tts_provider(id).unwrap_or_else(|| panic!("catalog row {id} missing"));
         assert_eq!(def.kind, TtsProviderKind::OpenAiCompatible, "{id} kind");
         assert_eq!(def.default_base_url, *base_url, "{id} base_url");
         assert_eq!(def.default_model, *model, "{id} model");
@@ -166,7 +280,11 @@ fn catalog_openai_compatible_rows_metadata() {
         .filter(|d| matches!(d.kind, TtsProviderKind::OpenAiCompatible))
         .map(|d| d.id)
         .collect();
-    assert_eq!(openai_ids.len(), 7, "expected 7 OpenAI-compatible ids, got {openai_ids:?}");
+    assert_eq!(
+        openai_ids.len(),
+        7,
+        "expected 7 OpenAI-compatible ids, got {openai_ids:?}"
+    );
     let mut seen = std::collections::HashSet::new();
     for id in &openai_ids {
         assert!(seen.insert(*id), "duplicate OpenAI-compatible id {id}");
@@ -185,7 +303,10 @@ fn explicit_unsupported_kind_on_openai_id_returns_unsupported_provider() {
                 "unexpected error: {msg}"
             );
             let def = find_tts_provider("openai-audio-speech").expect("catalog row");
-            assert!(msg.contains(def.note), "error must carry the row note: {msg}");
+            assert!(
+                msg.contains(def.note),
+                "error must carry the row note: {msg}"
+            );
         }
         Ok(_) => panic!("expected UnsupportedProvider, got Ok"),
     }

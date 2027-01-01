@@ -478,7 +478,6 @@ mod tdd_w120_step2_tests {
         assert_eq!(redact("PASSWORD=hunter2"), "***");
     }
 
-
     #[test]
     fn secret_equals_sign_at_end_of_input() {
         assert_eq!(redact("token="), "***");
@@ -497,8 +496,14 @@ mod tdd_w120_step2_tests {
 
     #[test]
     fn uppercase_keyword_in_sentence_form() {
-        assert_eq!(redact("the BEARER abcdef123 token was shown"), "the *** token was shown");
-        assert_eq!(redact("AUTHORIZATION: Basic dXNlcjpwYXNz end"), "AUTHORIZATION: *** end");
+        assert_eq!(
+            redact("the BEARER abcdef123 token was shown"),
+            "the *** token was shown"
+        );
+        assert_eq!(
+            redact("AUTHORIZATION: Basic dXNlcjpwYXNz end"),
+            "AUTHORIZATION: *** end"
+        );
     }
 
     #[test]

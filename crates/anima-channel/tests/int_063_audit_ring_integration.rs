@@ -12,7 +12,9 @@
 
 use std::path::Component;
 
-use anima_channel::audit::{AUDIT_APP_DIR_NAME, AUDIT_DIR_NAME, AUDIT_FILE_NAME, default_audit_path};
+use anima_channel::audit::{
+    default_audit_path, AUDIT_APP_DIR_NAME, AUDIT_DIR_NAME, AUDIT_FILE_NAME,
+};
 use tempfile::tempdir;
 
 #[test]
@@ -26,8 +28,14 @@ fn audit_constants_have_expected_values() {
 fn audit_constants_are_non_empty_and_separator_free() {
     for s in [AUDIT_FILE_NAME, AUDIT_APP_DIR_NAME, AUDIT_DIR_NAME] {
         assert!(!s.is_empty(), "audit constant must be non-empty");
-        assert!(!s.contains('/'), "audit constant must not contain '/': {s:?}");
-        assert!(!s.contains('\\'), "audit constant must not contain backslash: {s:?}");
+        assert!(
+            !s.contains('/'),
+            "audit constant must not contain '/': {s:?}"
+        );
+        assert!(
+            !s.contains('\\'),
+            "audit constant must not contain backslash: {s:?}"
+        );
     }
 }
 
@@ -38,10 +46,7 @@ fn audit_file_name_is_jsonl_extension() {
 
 #[test]
 fn default_audit_path_matches_data_dir_presence() {
-    assert_eq!(
-        default_audit_path().is_some(),
-        dirs::data_dir().is_some()
-    );
+    assert_eq!(default_audit_path().is_some(), dirs::data_dir().is_some());
 }
 
 #[test]
@@ -54,9 +59,15 @@ fn default_audit_path_ends_with_expected_components_when_present() {
     if let Some(path) = default_audit_path() {
         assert_eq!(path.file_name().expect("file name"), AUDIT_FILE_NAME);
         let audit_dir = path.parent().expect("audit dir parent");
-        assert_eq!(audit_dir.file_name().expect("audit dir name"), AUDIT_DIR_NAME);
+        assert_eq!(
+            audit_dir.file_name().expect("audit dir name"),
+            AUDIT_DIR_NAME
+        );
         let app_dir = audit_dir.parent().expect("app dir parent");
-        assert_eq!(app_dir.file_name().expect("app dir name"), AUDIT_APP_DIR_NAME);
+        assert_eq!(
+            app_dir.file_name().expect("app dir name"),
+            AUDIT_APP_DIR_NAME
+        );
     }
 }
 
@@ -97,7 +108,9 @@ fn default_audit_path_is_absolute_when_present() {
 fn audit_path_is_exactly_three_components_below_data_dir_when_present() {
     if let Some(path) = default_audit_path() {
         let data_dir = dirs::data_dir().expect("data dir present when path is Some");
-        let diff = path.strip_prefix(&data_dir).expect("audit path must be under data dir");
+        let diff = path
+            .strip_prefix(&data_dir)
+            .expect("audit path must be under data dir");
         let comps: Vec<Component> = diff.components().collect();
         assert_eq!(
             comps.len(),
@@ -119,7 +132,11 @@ fn audit_path_structure_matches_temp_dir_stand_in() {
         .join(AUDIT_FILE_NAME);
     assert_eq!(expected.file_name().expect("file name"), AUDIT_FILE_NAME);
     assert_eq!(
-        expected.parent().expect("audit dir parent").file_name().expect("audit dir name"),
+        expected
+            .parent()
+            .expect("audit dir parent")
+            .file_name()
+            .expect("audit dir name"),
         AUDIT_DIR_NAME
     );
     assert_eq!(

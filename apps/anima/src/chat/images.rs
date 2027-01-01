@@ -135,10 +135,7 @@ pub(super) fn describe_image(s: &mut State, index: usize) {
     let Some(file) = s.chat.images.files.get(index).cloned() else {
         return;
     };
-    if matches!(
-        s.chat.describe.outcome,
-        Some(DescribeOutcome::Pending)
-    ) {
+    if matches!(s.chat.describe.outcome, Some(DescribeOutcome::Pending)) {
         return;
     }
     let request = VisionDescribeRequest {
@@ -199,8 +196,7 @@ pub(super) fn describe_preview(s: &State) -> Option<El> {
             .gap(4.)
             .child(theme::hint(t, "Image description").key("chat-image-description-label"))
             .child(
-                el()
-                    .key("chat-image-description-scroll")
+                el().key("chat-image-description-scroll")
                     .w_full()
                     .min_w(0.)
                     .max_h(160.)

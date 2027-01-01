@@ -398,7 +398,14 @@ mod tdd_w074_tests {
         assert_eq!(empty_hits.len(), 1);
         assert_eq!(empty_hits[0].content, "empty char row");
 
-        assert_eq!(service.repo.search_scoped(&JournalScope::all(), 10).unwrap().len(), 5);
+        assert_eq!(
+            service
+                .repo
+                .search_scoped(&JournalScope::all(), 10)
+                .unwrap()
+                .len(),
+            5
+        );
         assert_eq!(service.count().unwrap(), 5);
     }
 
@@ -406,7 +413,12 @@ mod tdd_w074_tests {
     fn append_with_embedding_empty_vec_is_distinct_from_none() {
         let (_dir, service) = tdd_journal();
         let empty_id = service
-            .append_with_embedding_scoped(JournalKind::Note, "empty vec", vec![], &JournalScope::all())
+            .append_with_embedding_scoped(
+                JournalKind::Note,
+                "empty vec",
+                vec![],
+                &JournalScope::all(),
+            )
             .unwrap();
         let none_id = service.append(JournalKind::Note, "no vec").unwrap();
         let single_id = service
@@ -420,7 +432,14 @@ mod tdd_w074_tests {
 
         let entries = service.list_recent(10).unwrap();
         assert_eq!(entries.len(), 3);
-        let find = |id: &str| entries.iter().find(|e| e.id == id).expect("entry").embedding.clone();
+        let find = |id: &str| {
+            entries
+                .iter()
+                .find(|e| e.id == id)
+                .expect("entry")
+                .embedding
+                .clone()
+        };
         assert_eq!(find(&empty_id), Some(vec![]));
         assert_eq!(find(&none_id), None);
         assert_eq!(find(&single_id), Some(vec![42.5]));
@@ -431,7 +450,12 @@ mod tdd_w074_tests {
         let (_dir, service) = tdd_journal();
         let vector = vec![0.0_f32, -1.5, f32::MAX, f32::MIN_POSITIVE, 1_000_000.0];
         let id = service
-            .append_with_embedding_scoped(JournalKind::Summary, "edge floats", vector.clone(), &JournalScope::all())
+            .append_with_embedding_scoped(
+                JournalKind::Summary,
+                "edge floats",
+                vector.clone(),
+                &JournalScope::all(),
+            )
             .unwrap();
         let entries = service.list_recent(1).unwrap();
         assert_eq!(entries[0].id, id);
@@ -446,7 +470,9 @@ mod tdd_w074_tests {
         assert!(service.list_recent(10).unwrap().is_empty());
 
         for i in 0..4 {
-            service.append(JournalKind::Note, &format!("recent {i}")).unwrap();
+            service
+                .append(JournalKind::Note, &format!("recent {i}"))
+                .unwrap();
         }
 
         assert!(service.list_recent(0).unwrap().is_empty());
@@ -471,7 +497,9 @@ mod tdd_w074_tests {
         assert!(service.list_between(0, i64::MAX, 10).unwrap().is_empty());
 
         for i in 0..3 {
-            service.append(JournalKind::Note, &format!("bound {i}")).unwrap();
+            service
+                .append(JournalKind::Note, &format!("bound {i}"))
+                .unwrap();
         }
         let all = service.list_between(0, i64::MAX, 10).unwrap();
         assert_eq!(all.len(), 3);
@@ -492,12 +520,21 @@ mod tdd_w074_tests {
         assert_eq!(at_max.last().expect("last").id, all[2].id);
 
         // Just outside the populated window is empty.
-        assert!(service.list_between(min_ts - 1, min_ts - 1, 10).unwrap().is_empty());
-        assert!(service.list_between(max_ts + 1, max_ts + 1000, 10).unwrap().is_empty());
+        assert!(service
+            .list_between(min_ts - 1, min_ts - 1, 10)
+            .unwrap()
+            .is_empty());
+        assert!(service
+            .list_between(max_ts + 1, max_ts + 1000, 10)
+            .unwrap()
+            .is_empty());
         assert!(service.list_between(0, 0, 10).unwrap().is_empty());
 
         // Inverted ranges cannot match any row.
-        assert!(service.list_between(max_ts + 1000, min_ts, 10).unwrap().is_empty());
+        assert!(service
+            .list_between(max_ts + 1000, min_ts, 10)
+            .unwrap()
+            .is_empty());
         assert!(service.list_between(1, 0, 10).unwrap().is_empty());
 
         // Limit 0, truncation to the oldest row, and an oversized limit.
@@ -505,7 +542,10 @@ mod tdd_w074_tests {
         let one = service.list_between(0, i64::MAX, 1).unwrap();
         assert_eq!(one.len(), 1);
         assert_eq!(one[0].id, all[0].id);
-        assert_eq!(service.list_between(0, i64::MAX, usize::MAX).unwrap().len(), 3);
+        assert_eq!(
+            service.list_between(0, i64::MAX, usize::MAX).unwrap().len(),
+            3
+        );
     }
 
     #[test]
@@ -520,15 +560,24 @@ mod tdd_w074_tests {
             character_id: Some("char-count".to_string()),
             universe_id: None,
         };
-        service.append_scoped(JournalKind::Dream, "two", &scoped).unwrap();
         service
-            .append_with_embedding_scoped(JournalKind::Summary, "three", vec![1.0], &JournalScope::all())
+            .append_scoped(JournalKind::Dream, "two", &scoped)
+            .unwrap();
+        service
+            .append_with_embedding_scoped(
+                JournalKind::Summary,
+                "three",
+                vec![1.0],
+                &JournalScope::all(),
+            )
             .unwrap();
         assert_eq!(service.count().unwrap(), 3);
 
         // Rejected appends must not move the count.
         assert!(service.append(JournalKind::Note, "   ").is_err());
-        assert!(service.append_scoped(JournalKind::Note, "", &scoped).is_err());
+        assert!(service
+            .append_scoped(JournalKind::Note, "", &scoped)
+            .is_err());
         assert!(service
             .append_with_embedding_scoped(JournalKind::Note, "\t\n", vec![], &JournalScope::all())
             .is_err());

@@ -13,13 +13,15 @@
 
 use anima_mcp::{McpError, McpHttpClient, SESSION_ID_HEADER};
 
-const INITIALIZE_RESULT: &str =
-    r#"{"protocolVersion":"2024-11-05","capabilities":{},"serverInfo":{"name":"mock","version":"1"}}"#;
+const INITIALIZE_RESULT: &str = r#"{"protocolVersion":"2024-11-05","capabilities":{},"serverInfo":{"name":"mock","version":"1"}}"#;
 
 const TOKEN: &str = "s3cr3t.tok-1";
 
 fn json_response(id: u64, result: &str) -> String {
-    format!("{{\"jsonrpc\":\"2.0\",\"id\":{},\"result\":{}}}", id, result)
+    format!(
+        "{{\"jsonrpc\":\"2.0\",\"id\":{},\"result\":{}}}",
+        id, result
+    )
 }
 
 /// Mounts a successful `initialize` (JSON) plus the `notifications/initialized`
@@ -60,7 +62,12 @@ fn mount_close_delete(server: &mut mockito::ServerGuard) {
 
 #[test]
 fn connect_rejects_non_http_schemes_and_invalid_urls() {
-    for bad in ["ftp://127.0.0.1/mcp", "ws://127.0.0.1/mcp", "/relative/mcp", ""] {
+    for bad in [
+        "ftp://127.0.0.1/mcp",
+        "ws://127.0.0.1/mcp",
+        "/relative/mcp",
+        "",
+    ] {
         assert!(
             matches!(McpHttpClient::connect(bad), Err(McpError::Transport(_))),
             "url {bad:?} must be rejected",
@@ -76,7 +83,9 @@ fn connect_rejects_non_http_schemes_and_invalid_urls() {
 fn connection_refused_is_a_transport_error() {
     let mut client =
         McpHttpClient::connect("http://127.0.0.1:1/mcp").expect("connect builds without I/O");
-    let err = client.initialize().expect_err("nothing is listening on port 1");
+    let err = client
+        .initialize()
+        .expect_err("nothing is listening on port 1");
     assert!(matches!(err, McpError::Transport(_)));
 }
 
@@ -86,7 +95,10 @@ fn non_2xx_status_is_http_status_with_scrubbed_body() {
     server
         .mock("POST", "/mcp")
         .match_body(mockito::Matcher::Regex("\"method\":\"initialize\"".into()))
-        .match_header("authorization", mockito::Matcher::Exact(format!("Bearer {TOKEN}")))
+        .match_header(
+            "authorization",
+            mockito::Matcher::Exact(format!("Bearer {TOKEN}")),
+        )
         .with_status(401)
         .with_header("content-type", "application/json")
         .with_body(format!("{{\"error\":\"token {TOKEN} rejected\"}}"))
@@ -94,11 +106,9 @@ fn non_2xx_status_is_http_status_with_scrubbed_body() {
         .create();
     mount_close_delete(&mut server);
 
-    let mut client = McpHttpClient::connect_with_auth(
-        &format!("{}/mcp", server.url()),
-        Some(TOKEN),
-    )
-    .expect("valid token accepted");
+    let mut client =
+        McpHttpClient::connect_with_auth(&format!("{}/mcp", server.url()), Some(TOKEN))
+            .expect("valid token accepted");
     let err = client.initialize().expect_err("401 must surface");
     assert!(matches!(err, McpError::HttpStatus { status: 401, .. }));
     assert!(
@@ -169,7 +179,9 @@ fn jsonrpc_error_surfaces_as_json_rpc_error() {
 
     let mut client =
         McpHttpClient::connect(&format!("{}/mcp", server.url())).expect("connect builds");
-    let err = client.initialize().expect_err("JSON-RPC error must surface");
+    let err = client
+        .initialize()
+        .expect_err("JSON-RPC error must surface");
     assert!(matches!(err, McpError::JsonRpc { code: -32000, .. }));
     client.close();
 }
@@ -181,7 +193,10 @@ fn session_id_is_captured_and_resent_on_subsequent_requests() {
     // `tools/list` carries the captured session id.
     server
         .mock("POST", "/mcp")
-        .match_header(SESSION_ID_HEADER, mockito::Matcher::Exact("sess-123".to_string()))
+        .match_header(
+            SESSION_ID_HEADER,
+            mockito::Matcher::Exact("sess-123".to_string()),
+        )
         .match_body(mockito::Matcher::Regex("\"method\":\"tools/list\"".into()))
         .with_status(200)
         .with_header("content-type", "application/json")
@@ -206,7 +221,10 @@ fn bearer_token_is_sent_on_every_request() {
     // `initialize` carries the bearer token.
     server
         .mock("POST", "/mcp")
-        .match_header("authorization", mockito::Matcher::Exact(format!("Bearer {TOKEN}")))
+        .match_header(
+            "authorization",
+            mockito::Matcher::Exact(format!("Bearer {TOKEN}")),
+        )
         .match_body(mockito::Matcher::Regex("\"method\":\"initialize\"".into()))
         .with_status(200)
         .with_header("content-type", "application/json")
@@ -217,7 +235,10 @@ fn bearer_token_is_sent_on_every_request() {
     // `notifications/initialized` carries the bearer token.
     server
         .mock("POST", "/mcp")
-        .match_header("authorization", mockito::Matcher::Exact(format!("Bearer {TOKEN}")))
+        .match_header(
+            "authorization",
+            mockito::Matcher::Exact(format!("Bearer {TOKEN}")),
+        )
         .match_body(mockito::Matcher::Regex(
             "\"method\":\"notifications/initialized\"".into(),
         ))
@@ -228,8 +249,14 @@ fn bearer_token_is_sent_on_every_request() {
     // `tools/list` carries bearer token + session id.
     server
         .mock("POST", "/mcp")
-        .match_header("authorization", mockito::Matcher::Exact(format!("Bearer {TOKEN}")))
-        .match_header(SESSION_ID_HEADER, mockito::Matcher::Exact("sess-auth".to_string()))
+        .match_header(
+            "authorization",
+            mockito::Matcher::Exact(format!("Bearer {TOKEN}")),
+        )
+        .match_header(
+            SESSION_ID_HEADER,
+            mockito::Matcher::Exact("sess-auth".to_string()),
+        )
         .match_body(mockito::Matcher::Regex("\"method\":\"tools/list\"".into()))
         .with_status(200)
         .with_header("content-type", "application/json")
@@ -239,18 +266,22 @@ fn bearer_token_is_sent_on_every_request() {
     // `close()` `DELETE` carries bearer token + session id.
     server
         .mock("DELETE", "/mcp")
-        .match_header("authorization", mockito::Matcher::Exact(format!("Bearer {TOKEN}")))
-        .match_header(SESSION_ID_HEADER, mockito::Matcher::Exact("sess-auth".to_string()))
+        .match_header(
+            "authorization",
+            mockito::Matcher::Exact(format!("Bearer {TOKEN}")),
+        )
+        .match_header(
+            SESSION_ID_HEADER,
+            mockito::Matcher::Exact("sess-auth".to_string()),
+        )
         .with_status(204)
         .with_body("")
         .expect(1)
         .create();
 
-    let mut client = McpHttpClient::connect_with_auth(
-        &format!("{}/mcp", server.url()),
-        Some(TOKEN),
-    )
-    .expect("valid token accepted");
+    let mut client =
+        McpHttpClient::connect_with_auth(&format!("{}/mcp", server.url()), Some(TOKEN))
+            .expect("valid token accepted");
     client.initialize().expect("initialize with auth succeeds");
     assert_eq!(client.session_id(), Some("sess-auth".to_string()));
     client.tools_list().expect("tools/list with auth succeeds");

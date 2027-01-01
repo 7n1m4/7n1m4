@@ -5,8 +5,8 @@
 //! public API only.
 
 use anima_jsonrpc::{
-    encode_line, map_method_not_found, normalize_response_id,
-    response_to_result, JsonRpcError, JsonRpcNotification, JsonRpcRequest, METHOD_NOT_FOUND,
+    encode_line, map_method_not_found, normalize_response_id, response_to_result, JsonRpcError,
+    JsonRpcNotification, JsonRpcRequest, METHOD_NOT_FOUND,
 };
 use serde_json::{json, Value};
 
@@ -15,19 +15,33 @@ use serde_json::{json, Value};
 /// `anima-acp`.
 #[derive(Debug, PartialEq, Eq)]
 enum CodecError {
-    JsonRpc { code: i64, message: String, data: Option<Value> },
+    JsonRpc {
+        code: i64,
+        message: String,
+        data: Option<Value>,
+    },
     Protocol(String),
 }
 
 impl JsonRpcError for CodecError {
     fn json_rpc_error(code: i64, message: String, data: Option<Value>) -> Self {
-        Self::JsonRpc { code, message, data }
+        Self::JsonRpc {
+            code,
+            message,
+            data,
+        }
     }
     fn protocol_error(message: String) -> Self {
         Self::Protocol(message)
     }
     fn is_method_not_found(&self) -> bool {
-        matches!(self, Self::JsonRpc { code: METHOD_NOT_FOUND, .. })
+        matches!(
+            self,
+            Self::JsonRpc {
+                code: METHOD_NOT_FOUND,
+                ..
+            }
+        )
     }
 }
 
@@ -55,8 +69,8 @@ fn notification_round_trip_has_no_id() {
 
 #[test]
 fn encode_line_is_single_newline_terminated_frame() {
-    let line = encode_line::<CodecError>(&JsonRpcRequest::new(1, "ping", json!({"x": "a\nb"})))
-        .unwrap();
+    let line =
+        encode_line::<CodecError>(&JsonRpcRequest::new(1, "ping", json!({"x": "a\nb"}))).unwrap();
     assert!(line.ends_with('\n'));
     assert_eq!(line.matches('\n').count(), 1);
     assert!(!line.contains("\r"));

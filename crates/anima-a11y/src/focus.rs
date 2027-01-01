@@ -360,7 +360,12 @@ mod tdd_w119_tests {
         let mut b = signal(OBJECT_IFACE, "Activate", "/a/b/1", TEST_SENDER);
         b.append_all(("d".to_string(), "/x".to_string(), "T".to_string()));
         assert!(parse_focus_signal(&b).is_none());
-        let mut c = signal("org.a11y.atspi.Event.Object", "Other", "/a/b/1", TEST_SENDER);
+        let mut c = signal(
+            "org.a11y.atspi.Event.Object",
+            "Other",
+            "/a/b/1",
+            TEST_SENDER,
+        );
         c.append_all(("focused".to_string(), 1i32));
         assert!(parse_focus_signal(&c).is_none());
     }
@@ -408,12 +413,20 @@ mod tdd_w119_tests {
         };
         apply_focus_update(
             &mut cache,
-            &FocusUpdate { path: "/a".into(), sender: ":1.1".into(), title: Some("new".into()) },
+            &FocusUpdate {
+                path: "/a".into(),
+                sender: ":1.1".into(),
+                title: Some("new".into()),
+            },
         );
         assert_eq!(cache.best_title(), Some("new"));
         apply_focus_update(
             &mut cache,
-            &FocusUpdate { path: "/b".into(), sender: ":1.1".into(), title: None },
+            &FocusUpdate {
+                path: "/b".into(),
+                sender: ":1.1".into(),
+                title: None,
+            },
         );
         assert_eq!(cache.title, None);
         assert_eq!(cache.path.as_deref(), Some("/b"));
@@ -480,7 +493,11 @@ mod tdd_w119_s2_tests {
         };
         assert_eq!(c.best_title(), None, "empty string is filtered");
         c.title = Some("  ".to_string());
-        assert_eq!(c.best_title(), Some("  "), "whitespace-only is kept per !is_empty filter");
+        assert_eq!(
+            c.best_title(),
+            Some("  "),
+            "whitespace-only is kept per !is_empty filter"
+        );
         c.title = Some("Doc".to_string());
         assert_eq!(c.best_title(), Some("Doc"));
         c.title = None;
@@ -498,7 +515,11 @@ mod tdd_w119_s2_tests {
         };
         apply_focus_update(
             &mut cache,
-            &FocusUpdate { path: "/b".into(), sender: ":1.1".into(), title: None },
+            &FocusUpdate {
+                path: "/b".into(),
+                sender: ":1.1".into(),
+                title: None,
+            },
         );
         assert_eq!(cache.path.as_deref(), Some("/b"));
         assert_eq!(cache.sender.as_deref(), Some(":1.1"));

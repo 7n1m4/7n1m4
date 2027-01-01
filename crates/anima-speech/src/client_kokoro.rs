@@ -910,7 +910,8 @@ mod tests {
                 SAMPLE_RATE,
                 "sample rate"
             );
-            let data_len = u32::from_le_bytes([bytes[40], bytes[41], bytes[42], bytes[43]]) as usize;
+            let data_len =
+                u32::from_le_bytes([bytes[40], bytes[41], bytes[42], bytes[43]]) as usize;
             assert_eq!(
                 bytes.len(),
                 44 + data_len,
@@ -974,7 +975,10 @@ mod tdd_w009_tests {
 
     #[test]
     fn split_trailing_segment_without_delimiter_is_kept() {
-        assert_eq!(split_sentences("No terminator"), vec!["No terminator".to_string()]);
+        assert_eq!(
+            split_sentences("No terminator"),
+            vec!["No terminator".to_string()]
+        );
         assert_eq!(
             split_sentences("One. Two"),
             vec!["One.".to_string(), " Two".to_string()]
@@ -984,7 +988,10 @@ mod tdd_w009_tests {
     #[test]
     fn split_handles_semicolon_and_newline_delimiters() {
         let segs = split_sentences("a;b\nc.");
-        assert_eq!(segs, vec!["a;".to_string(), "b\n".to_string(), "c.".to_string()]);
+        assert_eq!(
+            segs,
+            vec!["a;".to_string(), "b\n".to_string(), "c.".to_string()]
+        );
     }
 
     #[test]
@@ -1136,7 +1143,10 @@ mod tdd_w009_tests {
         std::fs::remove_dir_all(dir.path().join("deep")).unwrap();
         std::fs::write(dir.path().join("kokoro-v1.0.onnx"), b"garbage").unwrap();
         // model_path parent creation must happen before the existence check result.
-        let cfg2 = KokoroConfig { model_path: dir.path().join("deep/nested/model.onnx"), ..cfg.clone() };
+        let cfg2 = KokoroConfig {
+            model_path: dir.path().join("deep/nested/model.onnx"),
+            ..cfg.clone()
+        };
         let err = KokoroSynthesizer::with_config(cfg2).unwrap_err();
         assert!(matches!(err, SpeechError::Provider(_)));
         assert!(err.to_string().contains("auto-download disabled"));
@@ -1177,7 +1187,9 @@ mod tdd_w009_tests {
         assert!(ok.is_ok());
         let mut missing = make_config(dir.path(), None);
         missing.model_path = dir.path().join("absent.onnx");
-        let err = KokoroSynthesizer::with_config_async(missing).await.unwrap_err();
+        let err = KokoroSynthesizer::with_config_async(missing)
+            .await
+            .unwrap_err();
         assert!(matches!(err, SpeechError::Provider(_)));
         assert!(err.to_string().contains("absent.onnx"));
     }
@@ -1238,8 +1250,8 @@ mod tdd_w009_tests {
     fn phonemes_with_missing_espeak_binary_errors() {
         let dir = tempfile::tempdir().unwrap();
         let missing = dir.path().join("definitely-not-espeak-ng");
-        let synth = KokoroSynthesizer::with_config(make_config(dir.path(), Some(missing.clone())))
-            .unwrap();
+        let synth =
+            KokoroSynthesizer::with_config(make_config(dir.path(), Some(missing.clone()))).unwrap();
         let err = synth.phonemes("hi").unwrap_err();
         assert!(matches!(err, SpeechError::Espeak(_)), "{err}");
         assert!(err.to_string().contains("failed to spawn"));
@@ -1308,7 +1320,10 @@ mod tdd_w009_tests {
         let dir = tempfile::tempdir().unwrap();
         let synth = synth_in(dir.path());
         let clone = synth.clone_handle();
-        assert!(Arc::ptr_eq(&clone.session, &synth.session), "session state shared");
+        assert!(
+            Arc::ptr_eq(&clone.session, &synth.session),
+            "session state shared"
+        );
         assert_eq!(clone.is_degraded(), synth.is_degraded());
         assert_eq!(clone.config.model_path, synth.config.model_path);
         assert_eq!(clone.config.voices_dir, synth.config.voices_dir);

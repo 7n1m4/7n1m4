@@ -521,12 +521,20 @@ mod tdd_w104_tests {
     use serde_json::json;
 
     fn o(id: &str, kind: &str) -> PermissionOption {
-        PermissionOption { option_id: id.into(), name: id.into(), kind: kind.into() }
+        PermissionOption {
+            option_id: id.into(),
+            name: id.into(),
+            kind: kind.into(),
+        }
     }
 
     #[test]
     fn w104_select_allow_matches_allow_prefix_only_and_first() {
-        let opts = vec![o("r", "reject_once"), o("a1", "allow_always"), o("a2", "allow_once")];
+        let opts = vec![
+            o("r", "reject_once"),
+            o("a1", "allow_always"),
+            o("a2", "allow_once"),
+        ];
         assert_eq!(select_allow(&opts), Some("a1".into()));
         // "allow" prefix is case-sensitive on the wire and exact-kind helpers differ.
         let opts2 = vec![o("x", "Allow_once"), o("y", "allow")];
@@ -544,7 +552,9 @@ mod tdd_w104_tests {
 
     #[test]
     fn w104_is_read_tool_ignores_name_and_raw_input_and_non_exact_kind() {
-        assert!(!is_read_tool(&json!({"kind": "read_file", "title": "open it", "name": "read"})));
+        assert!(!is_read_tool(
+            &json!({"kind": "read_file", "title": "open it", "name": "read"})
+        ));
         assert!(!is_read_tool(&json!({"rawInput": {"path": "read.txt"}})));
         assert!(is_read_tool(&json!({"title": "READING the manual"})));
         assert!(is_read_tool(&json!({"kind": "execute", "title": "ReAdMe"})));
@@ -573,7 +583,11 @@ mod tdd_w104_tests {
         // Non-read path must not fall back to allow options even when first.
         let opts = vec![o("allow", "allow_once"), o("deny-always", "reject_always")];
         assert_eq!(
-            decide_permission(PermissionPolicy::AutoRead, &json!({"kind": "delete"}), &opts),
+            decide_permission(
+                PermissionPolicy::AutoRead,
+                &json!({"kind": "delete"}),
+                &opts
+            ),
             PermissionOutcome::Cancelled
         );
     }

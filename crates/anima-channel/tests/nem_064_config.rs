@@ -9,13 +9,17 @@
 
 use std::fs;
 
-use anima_channel::config::{ChannelConfig, DEFAULT_HOSTNAME, load_or_heal};
+use anima_channel::config::{load_or_heal, ChannelConfig, DEFAULT_HOSTNAME};
 
 #[test]
 fn default_loopback_bind_and_fail_closed() {
     // Missing file → healed config binds loopback, fresh token, fail-closed.
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("nested").join("server-channel").join("config.json");
+    let path = dir
+        .path()
+        .join("nested")
+        .join("server-channel")
+        .join("config.json");
 
     let cfg = load_or_heal(&path).unwrap();
     assert_eq!(cfg.hostname, DEFAULT_HOSTNAME);
@@ -143,11 +147,7 @@ fn tls_config_opaque_flag_invariants() {
 
     // tlsConfig absent => plaintext.
     let path = dir.path().join("absent.json");
-    fs::write(
-        &path,
-        r#"{ "hostname": "127.0.0.1", "authToken": "tok" }"#,
-    )
-    .unwrap();
+    fs::write(&path, r#"{ "hostname": "127.0.0.1", "authToken": "tok" }"#).unwrap();
     let cfg = load_or_heal(&path).unwrap();
     assert_eq!(cfg.tls_config, None);
 
@@ -187,7 +187,11 @@ fn empty_or_missing_auth_token_regenerates() {
 
     // Valid token is preserved unchanged.
     let path = dir.path().join("valid.json");
-    fs::write(&path, r#"{ "hostname": "127.0.0.1", "authToken": "keep-me" }"#).unwrap();
+    fs::write(
+        &path,
+        r#"{ "hostname": "127.0.0.1", "authToken": "keep-me" }"#,
+    )
+    .unwrap();
     let cfg = load_or_heal(&path).unwrap();
     assert_eq!(cfg.auth_token, "keep-me");
 }

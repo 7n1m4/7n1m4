@@ -95,11 +95,7 @@ fn live2d_model3_missing_file_references() {
 fn live2d_model3_missing_moc() {
     let dir = TempDir::new().expect("temp dir");
     let model_path = dir.path().join("model.model3.json");
-    std::fs::write(
-        &model_path,
-        br#"{"FileReferences":{"Textures":[]}}"#,
-    )
-    .unwrap();
+    std::fs::write(&model_path, br#"{"FileReferences":{"Textures":[]}}"#).unwrap();
     let err = load_model(&model_path).unwrap_err();
     assert!(err.to_string().contains("Moc is missing"), "{err}");
 }

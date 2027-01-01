@@ -60,7 +60,8 @@ fn status_full_round_trip_keeps_exact_keys_and_explicit_nulls() {
 
 #[test]
 fn status_missing_each_required_field_errors() {
-    let base = r#"{"hostname":"127.0.0.1","port":6121,"tlsEnabled":false,"bound":true,"authToken":"tok"}"#;
+    let base =
+        r#"{"hostname":"127.0.0.1","port":6121,"tlsEnabled":false,"bound":true,"authToken":"tok"}"#;
     let required = ["hostname", "port", "tlsEnabled", "bound", "authToken"];
 
     for field in required {
@@ -124,10 +125,9 @@ fn status_optional_fields_absent_default_to_none() {
 
 #[test]
 fn apply_websocket_and_legacy_tls_both_populated_independently() {
-    let v: GatewayControlApply = serde_json::from_str(
-        r#"{"websocketTlsConfig":{},"tlsConfig":{"cert":"x","key":true}}"#,
-    )
-    .unwrap();
+    let v: GatewayControlApply =
+        serde_json::from_str(r#"{"websocketTlsConfig":{},"tlsConfig":{"cert":"x","key":true}}"#)
+            .unwrap();
     // Both spellings populate their own field; no precedence resolution at the DTO layer.
     assert_eq!(v.websocket_tls_config, Some(json!({})));
     assert_eq!(v.tls_config, Some(json!({"cert":"x","key":true})));
@@ -155,7 +155,10 @@ fn apply_full_round_trip_preserves_some_null_and_skips_none() {
         tls_config: None,
     };
     let s = serde_json::to_value(&v).unwrap();
-    assert_eq!(s, json!({"websocketTlsConfig": null, "authToken": "new-token", "hostname": "0.0.0.0"}));
+    assert_eq!(
+        s,
+        json!({"websocketTlsConfig": null, "authToken": "new-token", "hostname": "0.0.0.0"})
+    );
     assert!(!s.as_object().unwrap().contains_key("tlsConfig"));
 
     let back: GatewayControlApply = serde_json::from_value(s).unwrap();

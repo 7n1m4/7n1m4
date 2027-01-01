@@ -2072,7 +2072,9 @@ fn composer_notices(s: &State, mut panel: Notices) -> Notices {
     let t = s.conversation_theme();
     // Mobile opens tools from View; desktop keeps the switch in the header so
     // the composer's height still belongs to the transcript and the draft.
-    if (s.mobile || s.chat.tools.enabled()) && let Some(notice) = tools::notice(s) {
+    if (s.mobile || s.chat.tools.enabled())
+        && let Some(notice) = tools::notice(s)
+    {
         panel = if s.chat.tools.enabled() {
             panel.action(notice)
         } else {

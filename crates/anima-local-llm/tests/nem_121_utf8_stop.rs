@@ -6,10 +6,10 @@
 //! with E0603. Include them by path directly from `src/` instead — this
 //! exercises their exact exports without touching `src/`.
 
-#[path = "../src/utf8.rs"]
-mod utf8;
 #[path = "../src/stop.rs"]
 mod stop;
+#[path = "../src/utf8.rs"]
+mod utf8;
 
 use stop::StopMatcher;
 use utf8::PartialUtf8;

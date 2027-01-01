@@ -95,7 +95,8 @@ fn empty_persona_with_profile_has_no_leading_blank() {
     let out = PromptBuilder::new(String::new())
         .user_profile(Some(&full_profile()))
         .build();
-    let expected = "[User Profile]\nName: Alex\nDescription: A curious learner.\nPrompt: Always be concise.";
+    let expected =
+        "[User Profile]\nName: Alex\nDescription: A curious learner.\nPrompt: Always be concise.";
     assert_eq!(out, expected);
     assert!(!out.starts_with('\n'));
 }

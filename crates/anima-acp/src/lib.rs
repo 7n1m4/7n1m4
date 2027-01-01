@@ -102,7 +102,9 @@ mod tdd_w101_tests {
     #[test]
     fn session_update_agent_text_via_reexported_types() {
         let chunk = ContentChunk {
-            content: ContentBlock::Text { text: "hello".into() },
+            content: ContentBlock::Text {
+                text: "hello".into(),
+            },
             message_id: Some("m1".into()),
         };
         let update = SessionUpdate::AgentMessageChunk(chunk);

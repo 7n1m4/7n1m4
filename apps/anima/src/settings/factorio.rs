@@ -149,12 +149,11 @@ impl Editor {
         }
         self.enabled = next.enabled;
         self.address.replace_text(next.server_address.clone());
-        self.port
-            .replace_text(if next.server_port == 0 {
-                String::new()
-            } else {
-                next.server_port.to_string()
-            });
+        self.port.replace_text(if next.server_port == 0 {
+            String::new()
+        } else {
+            next.server_port.to_string()
+        });
         self.username.replace_text(next.username.clone());
         self.loaded = Some(next);
         self.forget_reach();

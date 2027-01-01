@@ -760,7 +760,8 @@ mod tdd_w100_tests {
     fn tdd_ca_matches_key_false_for_garbage_and_other_key() {
         let tmp = tempfile::tempdir().unwrap();
         let b = get_or_create_certs(tmp.path(), &["localhost".to_string()]).unwrap();
-        let own = KeyPair::from_pem(&fs::read_to_string(tmp.path().join(CA_KEY_FILE)).unwrap()).unwrap();
+        let own =
+            KeyPair::from_pem(&fs::read_to_string(tmp.path().join(CA_KEY_FILE)).unwrap()).unwrap();
         assert!(ca_cert_matches_key(&b.ca_cert_pem, &own));
         assert!(!ca_cert_matches_key("garbage", &own));
         assert!(!ca_cert_matches_key("", &own));
@@ -772,11 +773,23 @@ mod tdd_w100_tests {
     fn tdd_duplicate_unsorted_domains_normalized_and_reused() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path();
-        let first = get_or_create_certs(dir, &["b.example".to_string(), "a.example".to_string(), "b.example".to_string()]).unwrap();
-        assert_eq!(first.domains, vec!["a.example".to_string(), "b.example".to_string()]);
+        let first = get_or_create_certs(
+            dir,
+            &[
+                "b.example".to_string(),
+                "a.example".to_string(),
+                "b.example".to_string(),
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            first.domains,
+            vec!["a.example".to_string(), "b.example".to_string()]
+        );
         assert_eq!(sidecar_domains(dir), Some(first.domains.clone()));
         // Same set in different order/duplication reuses.
-        let second = get_or_create_certs(dir, &["b.example".to_string(), "a.example".to_string()]).unwrap();
+        let second =
+            get_or_create_certs(dir, &["b.example".to_string(), "a.example".to_string()]).unwrap();
         assert!(!second.generated && !second.ca_generated);
         assert_eq!(first.cert_pem, second.cert_pem);
         // ca_cert_pem loads exactly minted CA.
@@ -793,7 +806,10 @@ mod tdd_w100_tests {
             fs::write(dir.join(DOMAINS_FILE), corrupt).unwrap();
             assert_eq!(sidecar_domains(dir), None);
             let renewed = get_or_create_certs(dir, &domains).unwrap();
-            assert!(renewed.generated, "corrupt sidecar {corrupt:?} must remint leaf");
+            assert!(
+                renewed.generated,
+                "corrupt sidecar {corrupt:?} must remint leaf"
+            );
             assert!(!renewed.ca_generated);
             assert_eq!(renewed.ca_cert_pem, first.ca_cert_pem);
             assert_eq!(sidecar_domains(dir), Some(domains.clone()));
@@ -806,7 +822,11 @@ mod tdd_w100_tests {
         let dir = tmp.path();
         let domains = vec!["localhost".to_string()];
         let first = get_or_create_certs(dir, &domains).unwrap();
-        fs::write(dir.join(CA_KEY_FILE), "-----BEGIN PRIVATE KEY-----\n!!!\n-----END PRIVATE KEY-----\n").unwrap();
+        fs::write(
+            dir.join(CA_KEY_FILE),
+            "-----BEGIN PRIVATE KEY-----\n!!!\n-----END PRIVATE KEY-----\n",
+        )
+        .unwrap();
         let second = get_or_create_certs(dir, &domains).unwrap();
         assert!(second.ca_generated);
         assert!(second.generated);

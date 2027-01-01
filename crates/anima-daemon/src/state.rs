@@ -374,10 +374,16 @@ mod tdd_w047_tests {
     #[test]
     fn source_name_roundtrip_for_all_sources_and_rejects_noncanonical() {
         for s in Source::ALL {
-            assert_eq!(Source::from_name(s.name()), Some(s), "name({s:?}) must roundtrip");
+            assert_eq!(
+                Source::from_name(s.name()),
+                Some(s),
+                "name({s:?}) must roundtrip"
+            );
         }
         // from_name is exact-match: case, whitespace, and partial names miss.
-        for bad in ["", "Sleep", "SLEEP", " sleep", "sleep ", "slee", "lock\n", "Media", "units2"] {
+        for bad in [
+            "", "Sleep", "SLEEP", " sleep", "sleep ", "slee", "lock\n", "Media", "units2",
+        ] {
             assert_eq!(Source::from_name(bad), None, "{bad:?} must be rejected");
         }
     }
@@ -388,7 +394,11 @@ mod tdd_w047_tests {
         let names: HashSet<&str> = Source::ALL.iter().map(|s| s.name()).collect();
         assert_eq!(names.len(), 7, "every source name must be unique");
         let variants: HashSet<Source> = Source::ALL.iter().copied().collect();
-        assert_eq!(variants.len(), 7, "ALL must contain each variant exactly once");
+        assert_eq!(
+            variants.len(),
+            7,
+            "ALL must contain each variant exactly once"
+        );
     }
 
     #[test]
@@ -399,7 +409,11 @@ mod tdd_w047_tests {
         assert_eq!(a.paused_by(), "");
         assert!(!a.lockdown_active());
         for s in Source::ALL {
-            assert!(a.effective_armed(s), "{} fresh via Default must be armed", s.name());
+            assert!(
+                a.effective_armed(s),
+                "{} fresh via Default must be armed",
+                s.name()
+            );
         }
         assert_eq!(a.sources_json(), Awareness::new().sources_json());
     }
@@ -407,8 +421,14 @@ mod tdd_w047_tests {
     #[test]
     fn lockdown_begin_duplicate_reason_is_single_entry_and_end_clears_once() {
         let mut a = Awareness::new();
-        assert!(a.lockdown_begin(LockdownReason::Sleep), "first begin starts lockdown");
-        assert!(!a.lockdown_begin(LockdownReason::Sleep), "re-begin must not restart");
+        assert!(
+            a.lockdown_begin(LockdownReason::Sleep),
+            "first begin starts lockdown"
+        );
+        assert!(
+            !a.lockdown_begin(LockdownReason::Sleep),
+            "re-begin must not restart"
+        );
         assert!(!a.lockdown_begin(LockdownReason::Sleep));
         // One end clears the single stored entry fully.
         assert!(a.lockdown_end(LockdownReason::Sleep));
@@ -451,7 +471,11 @@ mod tdd_w047_tests {
             assert!(a.lockdown_active());
             assert!(a.paused());
             for s in Source::ALL {
-                assert!(!a.effective_armed(s), "{} must stay disarmed with one reason left", s.name());
+                assert!(
+                    !a.effective_armed(s),
+                    "{} must stay disarmed with one reason left",
+                    s.name()
+                );
             }
             assert!(a.lockdown_end(second_end));
             assert!(!a.lockdown_active());
@@ -502,7 +526,10 @@ mod tdd_w047_tests {
                 s.name()
             );
         }
-        assert!(!a.effective_armed(Source::Media), "pause+lockdown disarms effectively");
+        assert!(
+            !a.effective_armed(Source::Media),
+            "pause+lockdown disarms effectively"
+        );
         // Toggling a source while paused still updates sources_json and
         // takes effect once unpaused and unlocked.
         assert!(a.set_source(Source::Power, true));
@@ -519,10 +546,20 @@ mod tdd_w047_tests {
         // Walk ALL: disarming each in turn must flip exactly that source.
         let mut a = Awareness::new();
         for target in Source::ALL {
-            assert!(a.set_source(target, false), "{} initial disarm must report change", target.name());
+            assert!(
+                a.set_source(target, false),
+                "{} initial disarm must report change",
+                target.name()
+            );
             for s in Source::ALL {
                 let expected = a.sources_json()[s.name()] == serde_json::json!(true);
-                assert_eq!(a.effective_armed(s), expected, "{} after disarming {}", s.name(), target.name());
+                assert_eq!(
+                    a.effective_armed(s),
+                    expected,
+                    "{} after disarming {}",
+                    s.name(),
+                    target.name()
+                );
             }
         }
         // All disarmed: paused() is still false (pause/lockdown are separate).

@@ -104,7 +104,11 @@ extern "C" {
         out_draws: *mut c_void,
         draw_cap: usize,
     ) -> i32;
-    fn airi_live2d_set_lip_sync(backend: *mut c_void, handle: airi_render_handle, weight: f32) -> i32;
+    fn airi_live2d_set_lip_sync(
+        backend: *mut c_void,
+        handle: airi_render_handle,
+        weight: f32,
+    ) -> i32;
     fn airi_live2d_set_emotion(
         backend: *mut c_void,
         handle: airi_render_handle,
@@ -154,9 +158,16 @@ extern "C" {
         out_ptr: *mut *const u8,
         out_len: *mut usize,
     ) -> i32;
-    fn anima_live2d_bundle_set_options(bundle: *mut AnimaLive2dBundle, options_json: *const c_char) -> i32;
+    fn anima_live2d_bundle_set_options(
+        bundle: *mut AnimaLive2dBundle,
+        options_json: *const c_char,
+    ) -> i32;
     fn anima_live2d_bundle_set_lip_sync(bundle: *mut AnimaLive2dBundle, weight: f32);
-    fn anima_live2d_bundle_set_emotion(bundle: *mut AnimaLive2dBundle, tag: *const c_char, intensity: f32);
+    fn anima_live2d_bundle_set_emotion(
+        bundle: *mut AnimaLive2dBundle,
+        tag: *const c_char,
+        intensity: f32,
+    );
     fn anima_live2d_bundle_set_ambient_phase(bundle: *mut AnimaLive2dBundle, phase: f32);
     fn anima_live2d_bundle_eval_params(
         bundle: *mut AnimaLive2dBundle,
@@ -202,7 +213,10 @@ fn err_text(buf: &[u8]) -> String {
     String::from_utf8_lossy(&buf[..nul]).into_owned()
 }
 
-const UNKNOWN: airi_render_handle = airi_render_handle { id: 999_999, texture_id: 4242 };
+const UNKNOWN: airi_render_handle = airi_render_handle {
+    id: 999_999,
+    texture_id: 4242,
+};
 
 // --- Null backend -----------------------------------------------------------
 
@@ -244,14 +258,23 @@ fn null_backend_frame_counts_zeroes_and_dispose_returns_zero() {
 fn load_with_null_asset_or_null_out_handle_fails_with_null_argument() {
     let backend = make_backend(kind::LIVE2D);
     let path = CString::new("model.model3.json").unwrap();
-    let mut out = airi_render_handle { id: 424_242, texture_id: 3131 };
+    let mut out = airi_render_handle {
+        id: 424_242,
+        texture_id: 3131,
+    };
 
     // Null asset_path.
     let rc = unsafe { airi_live2d_load(backend, ptr::null(), &mut out) };
     assert_eq!(rc, 1);
     assert_eq!(last_error(backend), NULL_ARG);
     // Guard returns before touching *out_handle.
-    assert_eq!(out, airi_render_handle { id: 424_242, texture_id: 3131 });
+    assert_eq!(
+        out,
+        airi_render_handle {
+            id: 424_242,
+            texture_id: 3131
+        }
+    );
 
     // Null out_handle (valid asset path).
     let rc = unsafe { airi_live2d_load(backend, path.as_ptr(), ptr::null_mut()) };
@@ -270,11 +293,20 @@ fn load_with_null_asset_or_null_out_handle_fails_with_null_argument() {
 fn load_on_non_live2d_backend_fails_with_not_live2d_message() {
     let backend = make_backend(kind::VRM);
     let path = CString::new("model.model3.json").unwrap();
-    let mut out = airi_render_handle { id: 7, texture_id: 8 };
+    let mut out = airi_render_handle {
+        id: 7,
+        texture_id: 8,
+    };
     let rc = unsafe { airi_live2d_load(backend, path.as_ptr(), &mut out) };
     assert_eq!(rc, 1);
     assert_eq!(last_error(backend), NOT_LIVE2D);
-    assert_eq!(out, airi_render_handle { id: 7, texture_id: 8 });
+    assert_eq!(
+        out,
+        airi_render_handle {
+            id: 7,
+            texture_id: 8
+        }
+    );
     unsafe { airi_render_destroy(backend) };
 }
 
@@ -290,12 +322,21 @@ fn setters_and_render_on_unknown_handle_fail_with_no_core() {
     let cases: Vec<i32> = vec![
         unsafe { airi_live2d_set_options(backend, UNKNOWN, opts.as_ptr()) },
         unsafe { airi_live2d_set_lip_sync(backend, UNKNOWN, 0.5) },
-        unsafe { airi_live2d_set_emotion(backend, UNKNOWN, tag.as_ptr(), kind_s.as_ptr(), 1.0, 9, 123) },
+        unsafe {
+            airi_live2d_set_emotion(backend, UNKNOWN, tag.as_ptr(), kind_s.as_ptr(), 1.0, 9, 123)
+        },
         unsafe { airi_live2d_set_ambient_phase(backend, UNKNOWN, 0.25) },
         unsafe {
             airi_live2d_render(
-                backend, UNKNOWN, 0.1,
-                ptr::null_mut(), 0, ptr::null_mut(), 0, ptr::null_mut(), 0,
+                backend,
+                UNKNOWN,
+                0.1,
+                ptr::null_mut(),
+                0,
+                ptr::null_mut(),
+                0,
+                ptr::null_mut(),
+                0,
             )
         },
     ];
@@ -309,7 +350,10 @@ fn getters_on_unknown_handle_fail_with_no_core_and_leave_outs_untouched() {
     let backend = make_backend(kind::LIVE2D);
 
     let mut weight = 0.75f32;
-    assert_eq!(unsafe { airi_live2d_get_lip_sync(backend, UNKNOWN, &mut weight) }, 1);
+    assert_eq!(
+        unsafe { airi_live2d_get_lip_sync(backend, UNKNOWN, &mut weight) },
+        1
+    );
     assert_eq!(weight, 0.75);
     assert_eq!(last_error(backend), NO_CORE);
 
@@ -317,7 +361,15 @@ fn getters_on_unknown_handle_fail_with_no_core_and_leave_outs_untouched() {
     let (mut out_tag, mut out_kind) = (sentinel, sentinel);
     let (mut intensity, mut seq, mut ts) = (0.5f32, 99u64, 777i64);
     let rc = unsafe {
-        airi_live2d_get_emotion(backend, UNKNOWN, &mut out_tag, &mut out_kind, &mut intensity, &mut seq, &mut ts)
+        airi_live2d_get_emotion(
+            backend,
+            UNKNOWN,
+            &mut out_tag,
+            &mut out_kind,
+            &mut intensity,
+            &mut seq,
+            &mut ts,
+        )
     };
     assert_eq!(rc, 1);
     assert_eq!(out_tag, sentinel);
@@ -325,7 +377,10 @@ fn getters_on_unknown_handle_fail_with_no_core_and_leave_outs_untouched() {
     assert_eq!((intensity, seq, ts), (0.5, 99, 777));
 
     let mut phase = 0.3f32;
-    assert_eq!(unsafe { airi_live2d_get_ambient_phase(backend, UNKNOWN, &mut phase) }, 1);
+    assert_eq!(
+        unsafe { airi_live2d_get_ambient_phase(backend, UNKNOWN, &mut phase) },
+        1
+    );
     assert_eq!(phase, 0.3);
 
     unsafe { airi_render_destroy(backend) };
@@ -364,7 +419,13 @@ fn bundle_load_null_arguments_return_err_with_exact_message() {
 
     // Null asset_path.
     let rc = unsafe {
-        anima_live2d_bundle_load(ptr::null(), ptr::null(), &mut out, err.as_mut_ptr() as *mut c_char, err.len())
+        anima_live2d_bundle_load(
+            ptr::null(),
+            ptr::null(),
+            &mut out,
+            err.as_mut_ptr() as *mut c_char,
+            err.len(),
+        )
     };
     assert_eq!(rc, 1);
     assert_eq!(err_text(&err), BUNDLE_NULL);
@@ -373,7 +434,13 @@ fn bundle_load_null_arguments_return_err_with_exact_message() {
     // Null out_bundle (valid path): same message, no bundle written anywhere.
     err = [0u8; 512];
     let rc = unsafe {
-        anima_live2d_bundle_load(path.as_ptr(), ptr::null(), ptr::null_mut(), err.as_mut_ptr() as *mut c_char, err.len())
+        anima_live2d_bundle_load(
+            path.as_ptr(),
+            ptr::null(),
+            ptr::null_mut(),
+            err.as_mut_ptr() as *mut c_char,
+            err.len(),
+        )
     };
     assert_eq!(rc, 1);
     assert_eq!(err_text(&err), BUNDLE_NULL);
@@ -382,17 +449,27 @@ fn bundle_load_null_arguments_return_err_with_exact_message() {
 #[test]
 fn bundle_load_empty_and_nonexistent_paths_fail_without_writing_out_bundle() {
     // Sentinel: a leaked allocation whose address must survive untouched.
-    let sentinel: *mut AnimaLive2dBundle = Box::into_raw(Box::new(AnimaLive2dBundle { _opaque: [] }));
+    let sentinel: *mut AnimaLive2dBundle =
+        Box::into_raw(Box::new(AnimaLive2dBundle { _opaque: [] }));
 
     for p in ["", "/definitely/not/a/real/model.model3.json"] {
         let cpath = CString::new(p).unwrap();
         let mut err = [0u8; 512];
         let mut out = sentinel;
         let rc = unsafe {
-            anima_live2d_bundle_load(cpath.as_ptr(), ptr::null(), &mut out, err.as_mut_ptr() as *mut c_char, err.len())
+            anima_live2d_bundle_load(
+                cpath.as_ptr(),
+                ptr::null(),
+                &mut out,
+                err.as_mut_ptr() as *mut c_char,
+                err.len(),
+            )
         };
         assert_eq!(rc, 1, "path {p:?} must fail");
-        assert!(!err_text(&err).is_empty(), "path {p:?} must record an error");
+        assert!(
+            !err_text(&err).is_empty(),
+            "path {p:?} must record an error"
+        );
         // On failure the impl never writes *out_bundle.
         assert_eq!(out, sentinel);
     }
@@ -416,7 +493,10 @@ fn bundle_null_guards_return_err_and_leave_out_params_untouched() {
     assert_eq!(len_out, 12345);
 
     let opts = CString::new("{}").unwrap();
-    assert_eq!(unsafe { anima_live2d_bundle_set_options(ptr::null_mut(), opts.as_ptr()) }, 1);
+    assert_eq!(
+        unsafe { anima_live2d_bundle_set_options(ptr::null_mut(), opts.as_ptr()) },
+        1
+    );
     assert_eq!(
         unsafe {
             anima_live2d_bundle_rasterize(ptr::null_mut(), 1.0, 1.0, 0.0, 0.0, 1.0, ptr::null(), 0)
@@ -428,7 +508,15 @@ fn bundle_null_guards_return_err_and_leave_out_params_untouched() {
     let (mut w, mut h, mut pixels, mut pixels_len): (u32, u32, *const u8, usize) =
         (41, 42, sentinel_y, 6789);
     assert_eq!(
-        unsafe { anima_live2d_bundle_output_page(ptr::null(), &mut w, &mut h, &mut pixels, &mut pixels_len) },
+        unsafe {
+            anima_live2d_bundle_output_page(
+                ptr::null(),
+                &mut w,
+                &mut h,
+                &mut pixels,
+                &mut pixels_len,
+            )
+        },
         1
     );
     assert_eq!((w, h, pixels_len), (41, 42, 6789));

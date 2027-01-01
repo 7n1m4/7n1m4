@@ -37,7 +37,8 @@ fn multi_step_storyline_progression_advances_state_across_turns() {
         .unwrap();
         sim.variables.set(Variable::Intimacy, outcome.intimacy);
         sim.variables.set(Variable::Tension, outcome.tension);
-        sim.variables.set(Variable::TurnsElapsed, sim.variables.turns_elapsed + 1.0);
+        sim.variables
+            .set(Variable::TurnsElapsed, sim.variables.turns_elapsed + 1.0);
     }
 
     // 5 turns accumulate without hitting the clamp: intimacy 0+50=50,
@@ -181,9 +182,7 @@ fn narrative_prompt_inputs_reflect_mood_and_intimacy() {
     assert!(system.contains("\"topics\""));
     assert!(user.contains("User: hello"));
     assert!(user.contains("Character: hi there"));
-    assert!(user.ends_with(
-        "Generate 4 options for what the User could say next and the subtitle."
-    ));
+    assert!(user.ends_with("Generate 4 options for what the User could say next and the subtitle."));
 }
 
 #[test]
@@ -203,12 +202,8 @@ fn narrative_prompt_omits_non_finite_metrics_and_depth_crops_context() {
         context_depth: 1,
         ..Default::default()
     };
-    let (_, user) = narrative_prompt_with_settings(
-        "line one\nline two\nline three",
-        None,
-        None,
-        &settings,
-    );
+    let (_, user) =
+        narrative_prompt_with_settings("line one\nline two\nline three", None, None, &settings);
     assert!(user.contains("line three"));
     assert!(!user.contains("line one"));
 }
@@ -225,9 +220,7 @@ fn storyline_choice_payload_is_validated_and_capped() {
     assert_eq!(outcome.choices, ["one", "two", "three", "four"]);
 
     // A single over-limit choice is capped at NARRATIVE_MAX_CHOICE_BYTES.
-    let raw = format!(
-        r#"{{"subtitle":"Hi","topics":["{long_choice}"]}}"#
-    );
+    let raw = format!(r#"{{"subtitle":"Hi","topics":["{long_choice}"]}}"#);
     let outcome = parse_narrative(&raw).unwrap();
     assert_eq!(outcome.choices.len(), 1);
     assert_eq!(outcome.choices[0].len(), NARRATIVE_MAX_CHOICE_BYTES);

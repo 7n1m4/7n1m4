@@ -71,30 +71,26 @@ fn jsonrpc_success_and_error_response_round_trip() {
         "error": {"code": -32601, "message": "method not found", "data": {"method": "bogus"}}
     });
     let err = anima_jsonrpc::response_to_result::<McpError>(&error_resp).unwrap_err();
-    assert!(
-        matches!(
-            err,
-            McpError::JsonRpc {
-                code: -32601,
-                message,
-                data: Some(_)
-            } if message == "method not found"
-        )
-    );
+    assert!(matches!(
+        err,
+        McpError::JsonRpc {
+            code: -32601,
+            message,
+            data: Some(_)
+        } if message == "method not found"
+    ));
 
     // jsonrpc_error_from tolerates missing fields (code 0, "unknown error", no data).
     let bare = json!({"code": -32600});
     let typed = anima_jsonrpc::jsonrpc_error_from::<McpError>(&bare);
-    assert!(
-        matches!(
-            typed,
-            McpError::JsonRpc {
-                code: -32600,
-                message,
-                data: None
-            } if message == "unknown error"
-        )
-    );
+    assert!(matches!(
+        typed,
+        McpError::JsonRpc {
+            code: -32600,
+            message,
+            data: None
+        } if message == "unknown error"
+    ));
 }
 
 #[test]

@@ -6,9 +6,13 @@
 //! static registry and/or constructs in-memory configs.
 
 use anima_llm::{
-    build_client, ChatMessage, ChatRequest, CompatFlags, CredentialSchema, LlmError,
-    LlmProviderKind, ProviderConfig, ProviderDef, ProviderRegistry, Role,
+    build_client, ChatClient, ChatMessage, ChatRequest, CompatFlags, CredentialSchema, LlmError,
+    LlmProviderKind, ProviderConfig, ProviderDef, ProviderRegistry, Role, ToolSpec,
 };
+use futures_util::StreamExt as _;
+use mockito::{Matcher, Server};
+use serde_json::{json, Value};
+
 fn cfg(api_key: Option<&str>, base_url: Option<&str>) -> ProviderConfig {
     ProviderConfig {
         api_key: api_key.map(str::to_owned),
@@ -20,6 +24,61 @@ fn cfg(api_key: Option<&str>, base_url: Option<&str>) -> ProviderConfig {
 
 fn def(id: &str) -> ProviderDef {
     *ProviderRegistry::new().get(id).expect("{id} registered")
+}
+
+/// One-chunk SSE completion answering `hi`; callers assert on the request the
+/// mock received rather than on stream decoding (covered elsewhere).
+const SSE_ANSWER: &str = concat!(
+    "data: {\"id\":\"c1\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hi\"},\"finish_reason\":\"stop\"}]}\n\n",
+    "data: [DONE]\n\n",
+);
+
+fn chat_request(model: &str) -> ChatRequest {
+    ChatRequest::new(model, vec![ChatMessage::text(Role::User, "hello")])
+}
+
+fn url_config(api_key: Option<&str>, base_url: &str, model: &str) -> ProviderConfig {
+    ProviderConfig {
+        api_key: api_key.map(str::to_owned),
+        base_url: Some(base_url.to_owned()),
+        model: Some(model.to_owned()),
+        extra_json: serde_json::Map::new(),
+    }
+}
+
+/// Drive a streaming request to completion, returning the concatenated delta
+/// text.
+async fn answer_text(client: &dyn ChatClient, req: ChatRequest) -> String {
+    let mut stream = client.stream(req).await.expect("stream opens");
+    let mut text = String::new();
+    while let Some(chunk) = stream.next().await {
+        text.push_str(&chunk.expect("stream chunk").delta);
+    }
+    text
+}
+
+/// Mock `POST /v1/chat/completions` for `expected` (plus `stream: true`),
+/// carrying `Bearer <key>` when a key is given, and answer with [`SSE_ANSWER`].
+/// The caller awaits `mock.assert_async()` after the request has been sent, so
+/// a miss fails the test rather than passing silently.
+async fn chat_mock(server: &mut Server, key: Option<&str>, expected: Value) -> mockito::Mock {
+    let expected = match expected {
+        Value::Object(mut map) => {
+            map.insert("stream".into(), Value::Bool(true));
+            Value::Object(map)
+        }
+        other => other,
+    };
+    let mut mock = server
+        .mock("POST", "/v1/chat/completions")
+        .match_body(Matcher::PartialJson(expected))
+        .with_status(200)
+        .with_header("content-type", "text/event-stream")
+        .with_body(SSE_ANSWER);
+    if let Some(key) = key {
+        mock = mock.match_header("authorization", Matcher::Exact(format!("Bearer {key}")));
+    }
+    mock.create_async().await
 }
 
 #[test]
@@ -37,10 +96,89 @@ fn registry_catalog_count_unique_nonempty_ids() {
     // Stateless default registry agrees.
     assert_eq!(ProviderRegistry.len(), 41);
     assert_eq!(ProviderRegistry::new().len(), 41);
+
+    // A count alone would miss a substituted provider: pin the catalog's
+    // identities, and prove every row is a usable entry (resolvable by its own
+    // id, named, and supported by the OpenAI-compatible or local-server wire).
+    let mut ids = reg.all().iter().map(|d| d.id).collect::<Vec<&str>>();
+    ids.sort_unstable();
+    let mut expected = vec![
+        "302-ai",
+        "aihubmix",
+        "alibaba-cloud",
+        "atlascloud",
+        "azure-ai-foundry",
+        "azure-openai",
+        "byteplus",
+        "byteplus-coding-plan",
+        "cerebras-ai",
+        "cloudflare-workers-ai",
+        "comet-api",
+        "deepseek",
+        "featherless-ai",
+        "fireworks-ai",
+        "groq",
+        "kilo",
+        "laya-local",
+        "llama-cpp-local",
+        "lm-studio",
+        "mimo",
+        "minimax",
+        "mistral-ai",
+        "modelscope",
+        "moonshot-ai",
+        "n1n",
+        "novita-ai",
+        "nvidia",
+        "ollama",
+        "openai",
+        "openai-compatible",
+        "opencode-go",
+        "openjev-local",
+        "openpaths",
+        "openrouter-ai",
+        "opper",
+        "perplexity-ai",
+        "pollinations",
+        "together-ai",
+        "volcengine-coding-plan",
+        "xai",
+        "zai",
+    ];
+    expected.sort_unstable();
+    assert_eq!(ids, expected, "registry ids drifted from the catalog");
+    for d in reg.all() {
+        assert!(
+            matches!(
+                d.kind,
+                LlmProviderKind::OpenAiCompatible | LlmProviderKind::LocalServer
+            ),
+            "{}: unsupported provider kind {:?}",
+            d.id,
+            d.kind
+        );
+        assert_eq!(
+            reg.get(d.id).map(|found| found.id),
+            Some(d.id),
+            "{}: row is not resolvable by its own id",
+            d.id
+        );
+        assert!(
+            !d.label.trim().is_empty(),
+            "{}: catalog entry has no label",
+            d.id
+        );
+        assert_eq!(
+            d.credential.fields.is_empty(),
+            matches!(d.kind, LlmProviderKind::LocalServer) && !d.compat.chat,
+            "{}: credential surface disagrees with the row's kind",
+            d.id
+        );
+    }
 }
 
-#[test]
-fn lookup_by_id_returns_known_defs_and_kinds() {
+#[tokio::test]
+async fn lookup_by_id_returns_known_defs_and_kinds() {
     let reg = ProviderRegistry::new();
     let openai = reg.get("openai").expect("openai present");
     assert_eq!(openai.kind, LlmProviderKind::OpenAiCompatible);
@@ -57,6 +195,46 @@ fn lookup_by_id_returns_known_defs_and_kinds() {
     let cf = reg.get("cloudflare-workers-ai").unwrap();
     assert_eq!(cf.kind, LlmProviderKind::OpenAiCompatible);
     assert!(cf.credential.field("account_id").unwrap().required);
+
+    // The required account_id is enforced, not merely declared.
+    for account_id in [None, Some("   "), Some("acct/../../evil")] {
+        let mut config = cfg(Some("cf-token"), None);
+        if let Some(account_id) = account_id {
+            config
+                .extra_json
+                .insert("account_id".into(), account_id.into());
+        }
+        let err = match build_client(cf, config) {
+            Ok(_) => panic!("cloudflare must reject account_id {account_id:?}"),
+            Err(e) => e,
+        };
+        assert!(
+            matches!(
+                &err,
+                LlmError::InvalidConfig(m)
+                    if m == "cloudflare-workers-ai: invalid or missing account_id"
+            ),
+            "{account_id:?}: {err:?}"
+        );
+    }
+
+    // The selected providers actually speak their declared protocol: the
+    // OpenAI-compatible row and the local server both reach the
+    // OpenAI-compatible wire, keyless where no key is required.
+    let mut server = Server::new_async().await;
+    for (id, key) in [("openai", Some("sk-openai")), ("ollama", None)] {
+        let d = reg.get(id).unwrap();
+        let base = format!("{}/v1", server.url());
+        let mock = chat_mock(&mut server, key, json!({"model": "proto-model"})).await;
+        let client = build_client(d, url_config(key, &base, "proto-model")).expect("client builds");
+        assert_eq!(client.id(), id);
+        assert_eq!(
+            answer_text(&*client, chat_request("proto-model")).await,
+            "hi",
+            "{id}: wire response not surfaced"
+        );
+        mock.assert_async().await;
+    }
 }
 
 #[test]
@@ -144,10 +322,76 @@ fn credential_schemas_match_kind_requirements() {
         assert!(azure.credential.field("base_url").unwrap().required);
         assert!(azure.credential.field("model").unwrap().required);
     }
+
+    // Declared requirements are enforced at the config boundary, and secret
+    // fields stay concealed rather than echoed into diagnostics.
+    let secret_key = "sk-super-secret-value";
+    for d in reg.all() {
+        let required_key = d.credential.requires_api_key();
+        let required_url = d.credential.field("base_url").is_some_and(|f| f.required);
+        let config = ProviderConfig {
+            api_key: required_key.then(|| secret_key.to_owned()),
+            base_url: Some("https://example.invalid/v1".to_owned()),
+            model: Some("test-model".into()),
+            extra_json: serde_json::Map::new(),
+        };
+        assert!(
+            build_client(d, config.clone()).is_ok(),
+            "{}: schema-declared credentials must build",
+            d.id
+        );
+
+        // Each declared requirement, dropped on its own, must be rejected by
+        // identity instead of building a client that later fails obscurely.
+        for (required, missing) in [
+            (
+                required_key,
+                ProviderConfig {
+                    api_key: None,
+                    ..config.clone()
+                },
+            ),
+            (
+                required_url,
+                ProviderConfig {
+                    base_url: None,
+                    ..config.clone()
+                },
+            ),
+        ] {
+            if !required {
+                continue;
+            }
+            let err = match build_client(d, missing) {
+                Ok(_) => panic!("{}: build must reject the missing credential", d.id),
+                Err(e) => e,
+            };
+            assert!(
+                matches!(&err, LlmError::InvalidConfig(m) if m.starts_with(&format!("{}: ", d.id))),
+                "{}: {err:?}",
+                d.id
+            );
+            assert!(
+                !format!("{err:?}").contains(secret_key),
+                "{}: secret leaked into {err:?}",
+                d.id
+            );
+        }
+
+        // Only the API key is a secret; nothing else may be flagged secret.
+        for f in d.credential.fields {
+            assert!(
+                !f.secret || f.key == "api_key",
+                "{}: unexpected secret field {}",
+                d.id,
+                f.key
+            );
+        }
+    }
 }
 
-#[test]
-fn compat_flags_chat_wire_rows_vs_stub_rows() {
+#[tokio::test]
+async fn compat_flags_chat_wire_rows_vs_stub_rows() {
     let reg = ProviderRegistry::new();
     let wire_flags = |id: &str| -> CompatFlags { reg.get(id).unwrap().compat };
     // Fully wired OpenAI-compatible rows.
@@ -170,6 +414,20 @@ fn compat_flags_chat_wire_rows_vs_stub_rows() {
         let f = wire_flags(id);
         assert!(!f.chat, "{id} must not be chat");
         assert!(f.note.is_some(), "{id} must carry a note");
+        // The refusal explains itself and names the row it refused.
+        let client = build_client(reg.get(id).unwrap(), ProviderConfig::default()).unwrap();
+        for err in [
+            client.models().await.err(),
+            client.stream(chat_request("test-model")).await.err(),
+        ] {
+            match err {
+                Some(LlmError::UnsupportedProvider(msg)) => assert!(
+                    msg.starts_with(&format!("{id}: ")) && msg.len() > id.len() + 2,
+                    "{id}: explanation must name {id} and say why, got {msg:?}"
+                ),
+                other => panic!("{id}: expected an explained UnsupportedProvider, got {other:?}"),
+            }
+        }
     }
     // llama-cpp-local: native in-process, streaming but no tools/models endpoint.
     let llama = wire_flags("llama-cpp-local");
@@ -182,6 +440,59 @@ fn compat_flags_chat_wire_rows_vs_stub_rows() {
             assert!(d.compat.note.is_some(), "no_chat row {} lacks note", d.id);
         }
     }
+
+    // Advertised capabilities are execution-backed, not just labels: for a
+    // wired row the tool schema reaches the wire, the models endpoint answers,
+    // and the stream delivers the reply.
+    let mut server = Server::new_async().await;
+    let base = format!("{}/v1", server.url());
+    let tools = vec![ToolSpec::new(
+        "lookup",
+        "look up a fact",
+        r#"{"type":"object","properties":{}}"#,
+    )];
+    let chat_mock = chat_mock(
+        &mut server,
+        Some("sk-wire"),
+        json!({
+            "model": "wire-model",
+            "tools": [{
+                "type": "function",
+                "function": {"name": "lookup", "description": "look up a fact"},
+            }],
+        }),
+    )
+    .await;
+    let models_mock = server
+        .mock("GET", "/v1/models")
+        .match_header("authorization", "Bearer sk-wire")
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_body(r#"{"object":"list","data":[{"id":"wire-model","owned_by":"acme"}]}"#)
+        .create_async()
+        .await;
+
+    let d = reg.get("openai").unwrap();
+    let client = build_client(d, url_config(Some("sk-wire"), &base, "wire-model")).unwrap();
+    let mut req = chat_request("wire-model");
+    req.tools = tools;
+    assert_eq!(answer_text(&*client, req).await, "hi");
+    let listed = client.models().await.expect("models endpoint answers");
+    assert_eq!(listed.len(), 1, "models listing: {listed:?}");
+    assert_eq!(listed[0].id, "wire-model");
+    chat_mock.assert_async().await;
+    models_mock.assert_async().await;
+
+    // The stubbed row advertises no chat, so no wire call happens at all.
+    let untouched = server
+        .mock("POST", "/v1/chat/completions")
+        .expect(0)
+        .create_async()
+        .await;
+    let stub = reg.get("laya-local").unwrap();
+    let stub_client = build_client(stub, url_config(Some("sk-wire"), &base, "wire-model")).unwrap();
+    assert!(stub_client.models().await.is_err());
+    untouched.assert_async().await;
 }
 
 #[test]
@@ -290,8 +601,8 @@ fn provider_config_extra_str_round_trip_and_default() {
     assert_eq!(config.extra_str("missing"), None);
 }
 
-#[test]
-fn custom_provider_with_explicit_config_builds() {
+#[tokio::test]
+async fn custom_provider_with_explicit_config_builds() {
     let base = *ProviderRegistry::new().get("openai-compatible").unwrap();
     assert!(ProviderRegistry::new().get("custom-vendor").is_none());
     let def = ProviderDef {
@@ -310,4 +621,37 @@ fn custom_provider_with_explicit_config_builds() {
     )
     .unwrap();
     assert_eq!(client.id(), "custom-vendor");
+
+    // The explicit endpoint, auth and model must reach the compatible wire.
+    let mut server = Server::new_async().await;
+    let endpoint = format!("{}/v1", server.url());
+    let mock = chat_mock(
+        &mut server,
+        Some("sk-explicit"),
+        json!({
+            "model": "explicit-model",
+            "messages": [{"role": "user", "content": "hello"}],
+        }),
+    )
+    .await;
+    let client = build_client(
+        &def,
+        url_config(Some("sk-explicit"), &endpoint, "explicit-model"),
+    )
+    .unwrap();
+    assert_eq!(
+        answer_text(&*client, chat_request("explicit-model")).await,
+        "hi"
+    );
+    mock.assert_async().await;
+
+    // ...and its required credentials are still enforced for the custom row.
+    let err = match build_client(&def, cfg(None, Some(&endpoint))) {
+        Ok(_) => panic!("custom row must require an api_key"),
+        Err(e) => e,
+    };
+    assert!(
+        matches!(&err, LlmError::InvalidConfig(m) if m == "custom-vendor: api_key is required"),
+        "{err:?}"
+    );
 }

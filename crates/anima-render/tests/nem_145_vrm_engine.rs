@@ -191,11 +191,7 @@ fn set_expression_weight_changes_vertices() {
     let changed = before
         .iter()
         .zip(after.iter())
-        .any(|(b, a)| {
-            b.iter()
-                .zip(a.iter())
-                .any(|(x, y)| (x - y).abs() > 1e-4)
-        });
+        .any(|(b, a)| b.iter().zip(a.iter()).any(|(x, y)| (x - y).abs() > 1e-4));
     assert!(
         changed,
         "expression '{first_expr}' should morph at least one vertex"
@@ -222,13 +218,6 @@ fn set_visemes_changes_vertices() {
     let changed = before
         .iter()
         .zip(after.iter())
-        .any(|(b, a)| {
-            b.iter()
-                .zip(a.iter())
-                .any(|(x, y)| (x - y).abs() > 1e-4)
-        });
-    assert!(
-        changed,
-        "viseme 'aa' should morph at least one vertex"
-    );
+        .any(|(b, a)| b.iter().zip(a.iter()).any(|(x, y)| (x - y).abs() > 1e-4));
+    assert!(changed, "viseme 'aa' should morph at least one vertex");
 }

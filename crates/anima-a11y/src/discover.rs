@@ -206,7 +206,10 @@ mod tdd_w118_tests {
         assert_eq!(a, a.clone());
         assert_ne!(a, result(Some("unix:path=/tmp/a11y"), Some(true), None));
         assert_ne!(a, result(None, Some(false), None));
-        assert_ne!(a, result(Some("unix:path=/tmp/a11y"), Some(false), Some("x")));
+        assert_ne!(
+            a,
+            result(Some("unix:path=/tmp/a11y"), Some(false), Some("x"))
+        );
     }
 }
 
@@ -231,14 +234,18 @@ mod tdd_w118_step2_tests {
         let r = make(None, Some(true), None);
         assert!(r.available());
         assert!(r.summary_line().contains("apps are asked to build trees"));
-        assert!(r.summary_line().contains("available (a11y bus address fetched;"));
+        assert!(r
+            .summary_line()
+            .contains("available (a11y bus address fetched;"));
     }
 
     #[test]
     fn truth_none_reason_enabled_false_available() {
         let r = make(None, Some(false), None);
         assert!(r.available());
-        assert!(r.summary_line().contains("IsEnabled=false (apps may not build trees)"));
+        assert!(r
+            .summary_line()
+            .contains("IsEnabled=false (apps may not build trees)"));
     }
 
     #[test]
@@ -267,7 +274,11 @@ mod tdd_w118_step2_tests {
 
     #[test]
     fn truth_address_present_available_enabled_true_summary_omits_address() {
-        let r = make(Some("unix:path=/run/user/1000/at-spi/bus"), Some(true), None);
+        let r = make(
+            Some("unix:path=/run/user/1000/at-spi/bus"),
+            Some(true),
+            None,
+        );
         assert!(r.available());
         assert_eq!(
             r.summary_line(),
@@ -279,7 +290,11 @@ mod tdd_w118_step2_tests {
 
     #[test]
     fn truth_address_present_unavailable_summary_omits_address_and_enabled_wording() {
-        let r = make(Some("unix:path=/run/user/1000/at-spi/bus"), Some(false), Some("boom"));
+        let r = make(
+            Some("unix:path=/run/user/1000/at-spi/bus"),
+            Some(false),
+            Some("boom"),
+        );
         assert!(!r.available());
         assert_eq!(r.summary_line(), "unavailable (boom)");
         assert!(!r.summary_line().contains("unix:path="));

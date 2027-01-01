@@ -169,8 +169,7 @@ async fn url_join_ensures_trailing_slash_on_base() {
         content_type: "audio/mpeg".into(),
         body: b"ok".to_vec(),
     }]);
-    let client =
-        build_tts_client(openai_compatible_cfg(&server.url("v1/"))).expect("build");
+    let client = build_tts_client(openai_compatible_cfg(&server.url("v1/"))).expect("build");
     let _stream = client
         .synthesize("hello", "", &SynthesizeOptions::default())
         .await
@@ -226,7 +225,10 @@ async fn empty_text_guard_rejects_empty_and_whitespace() {
     for text in ["", "   \t\n  "] {
         let server = MockServer::start(Vec::<Scripted>::new());
         let client = build_tts_client(openai_compatible_cfg(&server.url("v1"))).expect("build");
-        let err = match client.synthesize(text, "", &SynthesizeOptions::default()).await {
+        let err = match client
+            .synthesize(text, "", &SynthesizeOptions::default())
+            .await
+        {
             Err(e) => e.to_string(),
             Ok(_) => panic!("expected an error for text {text:?}"),
         };
@@ -246,7 +248,10 @@ async fn error_body_long_text_truncated_to_512_chars_plus_ellipsis() {
         body: long.into_bytes(),
     }]);
     let client = build_tts_client(openai_compatible_cfg(&server.url("err"))).expect("build");
-    let msg = match client.synthesize("hello", "", &SynthesizeOptions::default()).await {
+    let msg = match client
+        .synthesize("hello", "", &SynthesizeOptions::default())
+        .await
+    {
         Err(e) => e.to_string(),
         Ok(_) => panic!("expected an error"),
     };
@@ -264,7 +269,10 @@ async fn error_body_exact_512_chars_is_not_truncated() {
         body: exact.clone().into_bytes(),
     }]);
     let client = build_tts_client(openai_compatible_cfg(&server.url("err"))).expect("build");
-    let msg = match client.synthesize("hello", "", &SynthesizeOptions::default()).await {
+    let msg = match client
+        .synthesize("hello", "", &SynthesizeOptions::default())
+        .await
+    {
         Err(e) => e.to_string(),
         Ok(_) => panic!("expected an error"),
     };
@@ -272,7 +280,10 @@ async fn error_body_exact_512_chars_is_not_truncated() {
         msg.contains(&exact),
         "512-char body must not be truncated, message: {msg}"
     );
-    assert!(!msg.ends_with('…'), "no ellipsis for exact fit, message: {msg}");
+    assert!(
+        !msg.ends_with('…'),
+        "no ellipsis for exact fit, message: {msg}"
+    );
 }
 
 // ---- byte_stream transport error mapping (truncated body on a 200) ----
@@ -310,5 +321,8 @@ async fn byte_stream_truncated_body_surfaces_transport_error() {
             saw_transport = true;
         }
     }
-    assert!(saw_transport, "expected a transport error from truncated body");
+    assert!(
+        saw_transport,
+        "expected a transport error from truncated body"
+    );
 }

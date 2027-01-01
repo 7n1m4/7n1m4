@@ -5,8 +5,8 @@
 //! `METHOD_NOT_FOUND`, and the `JsonRpcError` constructor helpers.
 
 use anima_jsonrpc::{
-    encode_line, jsonrpc_error_from, normalize_response_id,
-    response_to_result, JsonRpcError, JsonRpcNotification, JsonRpcRequest, METHOD_NOT_FOUND,
+    encode_line, jsonrpc_error_from, normalize_response_id, response_to_result, JsonRpcError,
+    JsonRpcNotification, JsonRpcRequest, METHOD_NOT_FOUND,
 };
 use serde_json::json;
 
@@ -15,19 +15,33 @@ use serde_json::json;
 /// `anima-mcp` or `anima-acp`.
 #[derive(Debug, PartialEq, Eq)]
 enum Jr50Error {
-    JsonRpc { code: i64, message: String, data: Option<serde_json::Value> },
+    JsonRpc {
+        code: i64,
+        message: String,
+        data: Option<serde_json::Value>,
+    },
     Protocol(String),
 }
 
 impl JsonRpcError for Jr50Error {
     fn json_rpc_error(code: i64, message: String, data: Option<serde_json::Value>) -> Self {
-        Self::JsonRpc { code, message, data }
+        Self::JsonRpc {
+            code,
+            message,
+            data,
+        }
     }
     fn protocol_error(message: String) -> Self {
         Self::Protocol(message)
     }
     fn is_method_not_found(&self) -> bool {
-        matches!(self, Self::JsonRpc { code: METHOD_NOT_FOUND, .. })
+        matches!(
+            self,
+            Self::JsonRpc {
+                code: METHOD_NOT_FOUND,
+                ..
+            }
+        )
     }
 }
 
@@ -42,7 +56,8 @@ fn request_numeric_and_string_ids_round_trip() {
     assert_eq!(numeric_value["params"], json!({"a": 1}));
 
     // Numeric id parsed from a wire string normalizes to the same key.
-    let wire: serde_json::Value = serde_json::from_str(r#"{"jsonrpc":"2.0","id":"42","method":"ping","params":{}}"#).unwrap();
+    let wire: serde_json::Value =
+        serde_json::from_str(r#"{"jsonrpc":"2.0","id":"42","method":"ping","params":{}}"#).unwrap();
     assert_eq!(normalize_response_id(&wire["id"]), Some(42));
 
     // encode_line produces a single newline-terminated line.
@@ -123,7 +138,8 @@ fn error_response_preserves_code_message_and_data() {
     );
 
     // Wrong-typed fields fall back to defaults while present-typed fields are kept.
-    let partial = jsonrpc_error_from::<Jr50Error>(&serde_json::json!({"code": -32099, "data": [1, 2]}));
+    let partial =
+        jsonrpc_error_from::<Jr50Error>(&serde_json::json!({"code": -32099, "data": [1, 2]}));
     assert_eq!(
         partial,
         Jr50Error::JsonRpc {
@@ -141,7 +157,13 @@ fn malformed_json_and_bad_version_fail_cleanly() {
     assert!(serde_json::from_str::<serde_json::Value>("").is_err());
 
     // A non-object response is a protocol error.
-    for bad in [json!(42), json!("ok"), json!([1]), serde_json::Value::Null, json!(true)] {
+    for bad in [
+        json!(42),
+        json!("ok"),
+        json!([1]),
+        serde_json::Value::Null,
+        json!(true),
+    ] {
         assert!(matches!(
             response_to_result::<Jr50Error>(&bad).unwrap_err(),
             Jr50Error::Protocol(_)

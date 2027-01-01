@@ -4,8 +4,8 @@
 //! Covers raster pixel blending/clipping/bounds, zero/empty surfaces,
 //! out-of-bounds coordinates, and deterministic RGBA output.
 
-use anima_render::raster::{Camera, Image, RasterTarget, Sample};
 use anima_render::raster::{rasterize_primitive, sample_base_color, to_rgba};
+use anima_render::raster::{Camera, Image, RasterTarget, Sample};
 
 fn indices(ids: &[u32]) -> Vec<u8> {
     ids.iter().flat_map(|i| i.to_le_bytes()).collect()
@@ -13,11 +13,21 @@ fn indices(ids: &[u32]) -> Vec<u8> {
 
 fn px(t: &RasterTarget, x: usize, y: usize) -> [u8; 4] {
     let o = (y * t.width as usize + x) * 4;
-    [t.pixels[o], t.pixels[o + 1], t.pixels[o + 2], t.pixels[o + 3]]
+    [
+        t.pixels[o],
+        t.pixels[o + 1],
+        t.pixels[o + 2],
+        t.pixels[o + 3],
+    ]
 }
 
 fn sample(u: f32, v: f32, depth: f32) -> Sample {
-    Sample { u, v, normal: [0.0, 0.0, 1.0], depth }
+    Sample {
+        u,
+        v,
+        normal: [0.0, 0.0, 1.0],
+        depth,
+    }
 }
 
 /// Triangle (-2,2),(2,2),(-2,-2) on a 4x4 target with the default camera
@@ -26,7 +36,15 @@ fn tri(depths: [f32; 3]) -> impl Fn(usize) -> ([f32; 3], Sample) {
     move |i| {
         let pos = [[-2.0, 2.0, 0.0], [2.0, 2.0, 0.0], [-2.0, -2.0, 0.0]][i];
         let us = [0.0f32, 1.0, 0.0][i];
-        (pos, Sample { u: us, v: 0.0, normal: [0.0, 0.0, 1.0], depth: depths[i] })
+        (
+            pos,
+            Sample {
+                u: us,
+                v: 0.0,
+                normal: [0.0, 0.0, 1.0],
+                depth: depths[i],
+            },
+        )
     }
 }
 
@@ -129,16 +147,33 @@ fn rasterize_oob_and_degenerate_inputs() {
 
     // Out-of-bounds index.
     let mut t = RasterTarget::new(4, 4);
-    rasterize_primitive(&mut t, 3, &indices(&[0, 1, 99]), &cam, tri([0.5; 3]), &|_| [1, 1, 1, 255]);
+    rasterize_primitive(
+        &mut t,
+        3,
+        &indices(&[0, 1, 99]),
+        &cam,
+        tri([0.5; 3]),
+        &|_| [1, 1, 1, 255],
+    );
     assert!(t.pixels.iter().all(|p| *p == 0));
 
     // Degenerate (collinear / repeated) triangle.
     let flat = |i: usize| {
         let pos = [-2.0 + i as f32, 0.0, 0.0];
-        (pos, Sample { u: 0.0, v: 0.0, normal: [0.0, 0.0, 1.0], depth: 0.5 })
+        (
+            pos,
+            Sample {
+                u: 0.0,
+                v: 0.0,
+                normal: [0.0, 0.0, 1.0],
+                depth: 0.5,
+            },
+        )
     };
     let mut t = RasterTarget::new(4, 4);
-    rasterize_primitive(&mut t, 3, &indices(&[0, 1, 2]), &cam, flat, &|_| [1, 1, 1, 255]);
+    rasterize_primitive(&mut t, 3, &indices(&[0, 1, 2]), &cam, flat, &|_| {
+        [1, 1, 1, 255]
+    });
     assert!(t.pixels.iter().all(|p| *p == 0));
 
     // Empty indices.
@@ -150,12 +185,21 @@ fn rasterize_oob_and_degenerate_inputs() {
     let mut partial = indices(&[0, 1]);
     partial.extend([9, 9]);
     let mut t = RasterTarget::new(4, 4);
-    rasterize_primitive(&mut t, 3, &partial, &cam, tri([0.5; 3]), &|_| [1, 1, 1, 255]);
+    rasterize_primitive(&mut t, 3, &partial, &cam, tri([0.5; 3]), &|_| {
+        [1, 1, 1, 255]
+    });
     assert!(t.pixels.iter().all(|p| *p == 0));
 
     // vertex_count = 0 with an index buffer must not panic or draw.
     let mut t = RasterTarget::new(4, 4);
-    rasterize_primitive(&mut t, 0, &indices(&[0, 1, 2]), &cam, tri([0.5; 3]), &|_| [1, 1, 1, 255]);
+    rasterize_primitive(
+        &mut t,
+        0,
+        &indices(&[0, 1, 2]),
+        &cam,
+        tri([0.5; 3]),
+        &|_| [1, 1, 1, 255],
+    );
     assert!(t.pixels.iter().all(|p| *p == 0));
 }
 
@@ -167,21 +211,63 @@ fn rasterize_depth_and_offscreen_clipping() {
 
     // Nearer depth wins.
     let mut t = RasterTarget::new(4, 4);
-    rasterize_primitive(&mut t, 3, &indices(&[0, 1, 2]), &cam, tri([0.5, 0.5, 0.5]), &|_| [255, 0, 0, 255]);
-    rasterize_primitive(&mut t, 3, &indices(&[0, 1, 2]), &cam, tri([0.1, 0.1, 0.1]), &|_| [0, 255, 0, 255]);
+    rasterize_primitive(
+        &mut t,
+        3,
+        &indices(&[0, 1, 2]),
+        &cam,
+        tri([0.5, 0.5, 0.5]),
+        &|_| [255, 0, 0, 255],
+    );
+    rasterize_primitive(
+        &mut t,
+        3,
+        &indices(&[0, 1, 2]),
+        &cam,
+        tri([0.1, 0.1, 0.1]),
+        &|_| [0, 255, 0, 255],
+    );
     assert_eq!(px(&t, 0, 0), [0, 255, 0, 255]);
     assert!((t.depth[0] - 0.1).abs() < 1e-6);
 
     // Farther depth loses.
     let mut t = RasterTarget::new(4, 4);
-    rasterize_primitive(&mut t, 3, &indices(&[0, 1, 2]), &cam, tri([0.5, 0.5, 0.5]), &|_| [255, 0, 0, 255]);
-    rasterize_primitive(&mut t, 3, &indices(&[0, 1, 2]), &cam, tri([0.9, 0.9, 0.9]), &|_| [0, 0, 255, 255]);
+    rasterize_primitive(
+        &mut t,
+        3,
+        &indices(&[0, 1, 2]),
+        &cam,
+        tri([0.5, 0.5, 0.5]),
+        &|_| [255, 0, 0, 255],
+    );
+    rasterize_primitive(
+        &mut t,
+        3,
+        &indices(&[0, 1, 2]),
+        &cam,
+        tri([0.9, 0.9, 0.9]),
+        &|_| [0, 0, 255, 255],
+    );
     assert_eq!(px(&t, 0, 0), [255, 0, 0, 255]);
 
     // Equal depth loses (>= test).
     let mut t = RasterTarget::new(4, 4);
-    rasterize_primitive(&mut t, 3, &indices(&[0, 1, 2]), &cam, tri([0.5, 0.5, 0.5]), &|_| [255, 0, 0, 255]);
-    rasterize_primitive(&mut t, 3, &indices(&[0, 1, 2]), &cam, tri([0.5, 0.5, 0.5]), &|_| [0, 255, 0, 255]);
+    rasterize_primitive(
+        &mut t,
+        3,
+        &indices(&[0, 1, 2]),
+        &cam,
+        tri([0.5, 0.5, 0.5]),
+        &|_| [255, 0, 0, 255],
+    );
+    rasterize_primitive(
+        &mut t,
+        3,
+        &indices(&[0, 1, 2]),
+        &cam,
+        tri([0.5, 0.5, 0.5]),
+        &|_| [0, 255, 0, 255],
+    );
     assert_eq!(px(&t, 0, 0), [255, 0, 0, 255]);
 
     // Fully off-screen triangle: no draw, no panic.
@@ -190,7 +276,9 @@ fn rasterize_depth_and_offscreen_clipping() {
         (pos, sample(0.0, 0.0, 0.5))
     };
     let mut t = RasterTarget::new(4, 4);
-    rasterize_primitive(&mut t, 3, &indices(&[0, 1, 2]), &cam, off, &|_| [5, 5, 5, 255]);
+    rasterize_primitive(&mut t, 3, &indices(&[0, 1, 2]), &cam, off, &|_| {
+        [5, 5, 5, 255]
+    });
     assert!(t.pixels.iter().all(|p| *p == 0));
     assert!(t.depth.iter().all(|d| *d == f32::INFINITY));
 }

@@ -172,7 +172,10 @@ fn query_ops_on_unknown_handle_return_error_codes() {
         backend.get_ambient_phase(h).is_err(),
         "get_ambient_phase on unknown handle must fail"
     );
-    assert!(backend.pages(h).is_err(), "pages on unknown handle must fail");
+    assert!(
+        backend.pages(h).is_err(),
+        "pages on unknown handle must fail"
+    );
     assert!(
         backend.render(h, 1.0 / 60.0).is_err(),
         "render on unknown handle must fail"
@@ -213,14 +216,23 @@ fn kind_constants_match_backend_kind() {
     assert_eq!(kind::MMD, 2);
     assert_eq!(kind::LIVE2D, 3);
     assert_eq!(BackendKind::from_wire(kind::VRM), Some(BackendKind::Vrm));
-    assert_eq!(BackendKind::from_wire(kind::SPINE), Some(BackendKind::Spine));
+    assert_eq!(
+        BackendKind::from_wire(kind::SPINE),
+        Some(BackendKind::Spine)
+    );
     assert_eq!(BackendKind::from_wire(kind::MMD), Some(BackendKind::Mmd));
-    assert_eq!(BackendKind::from_wire(kind::LIVE2D), Some(BackendKind::Live2d));
+    assert_eq!(
+        BackendKind::from_wire(kind::LIVE2D),
+        Some(BackendKind::Live2d)
+    );
 }
 
 #[test]
 fn zero_initialized_contract_types() {
-    let h = airi_render_handle { id: 0, texture_id: 0 };
+    let h = airi_render_handle {
+        id: 0,
+        texture_id: 0,
+    };
     assert_eq!(h.id, 0);
     assert_eq!(h.texture_id, 0);
 

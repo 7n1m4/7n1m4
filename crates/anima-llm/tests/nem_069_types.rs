@@ -6,7 +6,10 @@
 //! `ChatRequest`, `ContentPart`, `ImagePart`, `ModelInfo`, `Role`, `ToolCall`,
 //! `ToolSpec`. Deterministic serde round-trips and empty/optional edge cases.
 
-use anima_llm::{ChatChunk, ChatMessage, ChatRequest, ContentPart, ImagePart, ModelInfo, Role, ToolCall, ToolSpec};
+use anima_llm::{
+    ChatChunk, ChatMessage, ChatRequest, ContentPart, ImagePart, ModelInfo, Role, ToolCall,
+    ToolSpec,
+};
 
 #[test]
 fn role_serde_lowercase_and_case_sensitive() {
@@ -195,10 +198,8 @@ fn tool_spec_and_tool_call_serde_edge_cases() {
     let parsed: ToolCall = serde_json::from_str(r#"{"name":"f"}"#).unwrap();
     assert_eq!(parsed.id, None);
     assert_eq!(parsed.arguments, "");
-    let full: ToolCall = serde_json::from_str(
-        r#"{"id":"c1","name":"f","arguments":"{\"a\":1}"}"#,
-    )
-    .unwrap();
+    let full: ToolCall =
+        serde_json::from_str(r#"{"id":"c1","name":"f","arguments":"{\"a\":1}"}"#).unwrap();
     assert_eq!(full.id.as_deref(), Some("c1"));
     assert_eq!(full.arguments, r#"{"a":1}"#);
 }

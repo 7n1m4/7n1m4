@@ -136,7 +136,9 @@ mod tdd_w090_tests {
         // FIPS 180-1 example 2: exactly 56 bytes, so padding spills into a
         // second block (0x80 no longer fits before the length field).
         assert_eq!(
-            hex(&sha1(b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq")),
+            hex(&sha1(
+                b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"
+            )),
             "84983e441c3bd26ebaae4aa1f95129e5e54670f1"
         );
     }
@@ -146,10 +148,7 @@ mod tdd_w090_tests {
         // FIPS 180-1 example 3: exercises many blocks and the message
         // schedule for t >= 16 across all four round-function bands.
         let msg = vec![b'a'; 1_000_000];
-        assert_eq!(
-            hex(&sha1(&msg)),
-            "34aa973cd4c4daa4f61eeb2bdbad27316534016f"
-        );
+        assert_eq!(hex(&sha1(&msg)), "34aa973cd4c4daa4f61eeb2bdbad27316534016f");
     }
 
     #[test]

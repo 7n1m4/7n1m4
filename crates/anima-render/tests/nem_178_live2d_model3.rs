@@ -9,8 +9,8 @@ use std::io::Write;
 use std::path::Path;
 
 use anima_render::live2d_native::model3::{
-    DecodedTexture, ExpressionBlend, Expression, ExpressionParam, Live2dModel,
-    load_live2d_model, load_model, parse_expression_json,
+    load_live2d_model, load_model, parse_expression_json, DecodedTexture, Expression,
+    ExpressionBlend, ExpressionParam, Live2dModel,
 };
 
 /// Write one file under `root`, creating parents.
@@ -222,21 +222,30 @@ fn parse_expression_json_blend_modes_and_defaults() {
     assert_eq!(expr.fade_in_time, 0.2);
     assert_eq!(expr.fade_out_time, 0.4);
     assert_eq!(expr.parameters.len(), 3);
-    assert_eq!(expr.parameters[0], ExpressionParam {
-        id: "ParamMouthOpenY".to_string(),
-        value: 0.5,
-        blend: ExpressionBlend::Add,
-    });
-    assert_eq!(expr.parameters[1], ExpressionParam {
-        id: "ParamAngleX".to_string(),
-        value: 2.0,
-        blend: ExpressionBlend::Multiply,
-    });
-    assert_eq!(expr.parameters[2], ExpressionParam {
-        id: "ParamEyeLOpen".to_string(),
-        value: 0.25,
-        blend: ExpressionBlend::Overwrite,
-    });
+    assert_eq!(
+        expr.parameters[0],
+        ExpressionParam {
+            id: "ParamMouthOpenY".to_string(),
+            value: 0.5,
+            blend: ExpressionBlend::Add,
+        }
+    );
+    assert_eq!(
+        expr.parameters[1],
+        ExpressionParam {
+            id: "ParamAngleX".to_string(),
+            value: 2.0,
+            blend: ExpressionBlend::Multiply,
+        }
+    );
+    assert_eq!(
+        expr.parameters[2],
+        ExpressionParam {
+            id: "ParamEyeLOpen".to_string(),
+            value: 0.25,
+            blend: ExpressionBlend::Overwrite,
+        }
+    );
 
     // Missing FadeInTime/FadeOutTime and absent Blend fall back to defaults.
     let bytes = br#"{"Parameters":[{"Id":"ParamAngleX","Value":1.5}]}"#;

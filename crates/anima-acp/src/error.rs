@@ -199,10 +199,7 @@ mod tdd_w103_tests {
     fn protocol_error_constructor_maps_to_protocol_variant() {
         let err = AcpError::protocol_error("missing sessionId".into());
         assert!(matches!(&err, AcpError::Protocol(m) if m == "missing sessionId"));
-        assert_eq!(
-            err.to_string(),
-            "ACP protocol violation: missing sessionId"
-        );
+        assert_eq!(err.to_string(), "ACP protocol violation: missing sessionId");
         assert!(!err.is_method_not_found());
     }
 
@@ -250,7 +247,10 @@ mod tdd_w103_tests {
         let io = std::io::Error::from_raw_os_error(2);
         let expected = io.to_string();
         let err = AcpError::Spawn(io);
-        assert_eq!(err.to_string(), format!("failed to spawn ACP agent: {expected}"));
+        assert_eq!(
+            err.to_string(),
+            format!("failed to spawn ACP agent: {expected}")
+        );
         let src = err.source().expect("Spawn must expose io source");
         assert_eq!(src.to_string(), expected);
         assert!(!err.is_method_not_found());

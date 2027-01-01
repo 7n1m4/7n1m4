@@ -15,7 +15,7 @@ mod redact;
 #[path = "../src/audit.rs"]
 mod audit;
 
-use audit::{AuditLog, default_audit_path, now_ms, prune_contents, RETENTION_MS};
+use audit::{default_audit_path, now_ms, prune_contents, AuditLog, RETENTION_MS};
 
 use serde_json::Value;
 use tempfile::tempdir;
@@ -31,10 +31,12 @@ fn append_writes_one_redacted_jsonl_line_per_call() {
     let log = AuditLog::open(path.clone());
     log.append("media", "media: Playing", "track changed");
     let contents = std::fs::read_to_string(&path).expect("audit file written");
-    let line: Value =
-        serde_json::from_str(contents.trim()).expect("valid jsonl line");
+    let line: Value = serde_json::from_str(contents.trim()).expect("valid jsonl line");
     assert_eq!(line.get("source").and_then(|v| v.as_str()), Some("media"));
-    assert_eq!(line.get("event").and_then(|v| v.as_str()), Some("media: Playing"));
+    assert_eq!(
+        line.get("event").and_then(|v| v.as_str()),
+        Some("media: Playing")
+    );
     assert_eq!(
         line.get("detail").and_then(|v| v.as_str()),
         Some("track changed")

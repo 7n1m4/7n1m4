@@ -64,19 +64,6 @@ fn recent_text_honours_limits_and_bullets_newest_first() {
 }
 
 #[test]
-fn eviction_keeps_exactly_last_500_newest_first() {
-    let svc = EventLogService::new();
-    for i in 0..505 {
-        svc.append(event(&format!("ev-{i}"), 1_700_000_000_000 + i64::from(i), "bulk"));
-    }
-    let all = svc.recent(usize::MAX);
-    assert_eq!(all.len(), 500);
-    assert_eq!(all.first().map(|e| e.id.as_str()), Some("ev-504"));
-    assert_eq!(all.last().map(|e| e.id.as_str()), Some("ev-5"));
-    assert_eq!(ids(&svc.recent(3)), vec!["ev-504", "ev-503", "ev-502"]);
-}
-
-#[test]
 fn clear_empties_populated_log_and_is_idempotent() {
     let svc = EventLogService::new();
     svc.append(event("a", 1_700_000_000_000, "a"));

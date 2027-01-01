@@ -509,14 +509,12 @@ async fn split_tokens_keep_identity_cues_and_persisted_history_across_reopen() {
     assert_eq!(first.request.messages[0].role, Role::User);
     assert_eq!(first.request.messages[0].content, "Hello, Anima!");
     assert!(first.request.tools.is_empty(), "tools are off by default");
-    assert!(
-        !first
-            .request
-            .system
-            .as_deref()
-            .unwrap_or("")
-            .contains("v0.9")
-    );
+    assert!(!first
+        .request
+        .system
+        .as_deref()
+        .unwrap_or("")
+        .contains("v0.9"));
     first
         .chunks
         .send(Ok(ChatChunk::text("Hel<|ACT:emo")))
@@ -733,12 +731,10 @@ async fn stop_before_delta_is_terminal_once_and_stale_stop_cannot_cancel_replace
         old_call.chunks.is_closed(),
         "cancel really drops the provider stream"
     );
-    assert!(
-        old_call
-            .chunks
-            .send(Ok(ChatChunk::text("stale-A-end")))
-            .is_err()
-    );
+    assert!(old_call
+        .chunks
+        .send(Ok(ChatChunk::text("stale-A-end")))
+        .is_err());
     assert!(!handle.stop("replace", &old.message_id).await.unwrap());
 
     let submitted = {
@@ -763,12 +759,10 @@ async fn stop_before_delta_is_terminal_once_and_stale_stop_cannot_cancel_replace
     assert!(!handle.stop("replace", "").await.unwrap());
     assert!(!handle.stop("replace", &old.message_id).await.unwrap());
     assert!(old_call.chunks.send(Ok(ChatChunk::text("stale"))).is_err());
-    assert!(
-        old_call
-            .chunks
-            .send(Err(LlmError::Provider("late A failure".into())))
-            .is_err()
-    );
+    assert!(old_call
+        .chunks
+        .send(Err(LlmError::Provider("late A failure".into())))
+        .is_err());
     // A's unread notifications must resolve to the live B snapshot, not to
     // a stopped A or its last text. A reader delayed past B gets B's seal.
     assert_eq!(next_change(&mut late).await, &partial);
@@ -1201,24 +1195,20 @@ async fn a_failed_burst_cannot_be_resealed_or_release_the_next_turn() {
     assert_eq!(failed.message_id, first.message_id);
     assert!(failed.text.ends_with("d63|"));
     assert_eq!(failed.outcome, Some(TurnOutcome::Failed));
-    assert!(
-        !handle
-            .stop("failed-burst", &first.message_id)
-            .await
-            .unwrap()
-    );
+    assert!(!handle
+        .stop("failed-burst", &first.message_id)
+        .await
+        .unwrap());
     let second = handle.send(request("failed-burst", "again")).await.unwrap();
     let held = call(&mut calls).await;
     let live = next_change(&mut late).await;
     assert_eq!(live.message_id, second.message_id);
     assert!(live.text.is_empty());
     assert_eq!(live.outcome, None);
-    assert!(
-        handle
-            .stop("failed-burst", &second.message_id)
-            .await
-            .unwrap()
-    );
+    assert!(handle
+        .stop("failed-burst", &second.message_id)
+        .await
+        .unwrap());
     assert_eq!(
         terminal(&handle, "failed-burst").await.outcome,
         Some(TurnOutcome::Cancelled)
@@ -1599,13 +1589,11 @@ async fn replacement_refuses_active_generation_and_retires_previous_turn_cursor_
         handle.scrub_media(ScrubDecision::Backup).await,
         Err(TransferError::SessionBusy)
     ));
-    assert!(
-        handle
-            .scrub_media(ScrubDecision::Cancel)
-            .await
-            .unwrap()
-            .is_none()
-    );
+    assert!(handle
+        .scrub_media(ScrubDecision::Cancel)
+        .await
+        .unwrap()
+        .is_none());
     assert!(!paths.data.join("scrub-backups").exists());
     assert_eq!(handle.history_revision(&id).unwrap(), revision);
     assert_eq!(
@@ -1875,10 +1863,8 @@ async fn stop_before_and_after_admission_targets_only_the_held_submission() {
         .unwrap()
         .unwrap()
         .id;
-    assert!(
-        std::iter::from_fn(|| changes.try_recv().ok())
-            .any(|event| matches!(event, AppEvent::SessionsChanged))
-    );
+    assert!(std::iter::from_fn(|| changes.try_recv().ok())
+        .any(|event| matches!(event, AppEvent::SessionsChanged)));
     handle.activate_session(Some(&session)).await.unwrap();
     let revision = handle.history_revision(&session).unwrap();
     let (release, writer) = park_writer(&handle).await;
@@ -2015,10 +2001,9 @@ async fn setup_cancellation_and_serialized_storage_do_not_block_stop() {
     .await;
     release_tx.send(()).unwrap();
     blocked.await.unwrap();
-    assert!(
-        stop.expect("Stop bypasses a parked serialized writer")
-            .unwrap()
-    );
+    assert!(stop
+        .expect("Stop bypasses a parked serialized writer")
+        .unwrap());
     let cancelled = terminal(&handle, "setup-cancel").await;
     assert_eq!(cancelled.outcome, Some(TurnOutcome::Cancelled));
     assert!(
@@ -2063,13 +2048,11 @@ async fn accepted_attachments_use_fail_soft_vision_and_trigger_only_keeps_user_c
     assert!(system.contains("[IMAGE ANALYSIS]"));
     assert!(system.contains("[Visual analysis unavailable due to provider error]"));
     assert_eq!(primary.request.messages.last().unwrap().content, "look");
-    assert!(
-        primary
-            .request
-            .messages
-            .iter()
-            .all(|message| message.images.is_empty())
-    );
+    assert!(primary
+        .request
+        .messages
+        .iter()
+        .all(|message| message.images.is_empty()));
     finish(
         primary,
         [
@@ -2137,21 +2120,17 @@ async fn accepted_attachments_use_fail_soft_vision_and_trigger_only_keeps_user_c
     );
     handle.send(trigger).await.unwrap();
     let primary = call(&mut calls).await;
-    assert!(
-        primary
-            .request
-            .system
-            .as_deref()
-            .unwrap()
-            .starts_with("PERSONA-TRIGGER\n")
-    );
-    assert!(
-        primary
-            .request
-            .messages
-            .iter()
-            .any(|message| message.content == "look")
-    );
+    assert!(primary
+        .request
+        .system
+        .as_deref()
+        .unwrap()
+        .starts_with("PERSONA-TRIGGER\n"));
+    assert!(primary
+        .request
+        .messages
+        .iter()
+        .any(|message| message.content == "look"));
     finish(
         primary,
         [ChatChunk::text("trigger reply"), ChatChunk::finish("stop")],
@@ -2253,12 +2232,10 @@ async fn fifth_generation_waits_for_capacity_and_cancelled_queue_does_not_reach_
         "cancelled queued work never starts later"
     );
     for (reply, held) in active {
-        assert!(
-            handle
-                .stop(&reply.session_id, &reply.message_id)
-                .await
-                .unwrap()
-        );
+        assert!(handle
+            .stop(&reply.session_id, &reply.message_id)
+            .await
+            .unwrap());
         assert_eq!(
             terminal(&handle, &reply.session_id).await.outcome,
             Some(TurnOutcome::Cancelled)
@@ -2758,12 +2735,10 @@ async fn session_character_pins_persona_acting_acl_and_grounding_at_acceptance()
     );
     terminal(&handle, &alpha_session.id).await;
     for (reply, held) in blockers {
-        assert!(
-            handle
-                .stop(&reply.session_id, &reply.message_id)
-                .await
-                .unwrap()
-        );
+        assert!(handle
+            .stop(&reply.session_id, &reply.message_id)
+            .await
+            .unwrap());
         terminal(&handle, &reply.session_id).await;
         assert!(held.chunks.is_closed());
     }

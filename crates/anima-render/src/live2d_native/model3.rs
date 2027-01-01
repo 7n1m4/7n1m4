@@ -914,7 +914,10 @@ mod tdd_w152_tests {
     fn zip_source(files: &[(&str, Vec<u8>)]) -> AssetSource {
         AssetSource::Zip {
             prefix: String::new(),
-            files: files.iter().map(|(k, v)| (k.to_string(), v.clone())).collect(),
+            files: files
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.clone()))
+                .collect(),
         }
     }
 
@@ -976,7 +979,10 @@ mod tdd_w152_tests {
         assert_eq!(normalize_rel("a/b/../c").as_deref(), Some("a/c"));
         assert_eq!(normalize_rel("a\\b\\c").as_deref(), Some("a/b/c"));
         // Leading slash components are empty and dropped, not kept absolute.
-        assert_eq!(normalize_rel("/textures/t.png").as_deref(), Some("textures/t.png"));
+        assert_eq!(
+            normalize_rel("/textures/t.png").as_deref(),
+            Some("textures/t.png")
+        );
     }
 
     #[test]
@@ -1070,7 +1076,8 @@ mod tdd_w152_tests {
 
     #[test]
     fn load_model_and_alias_err_on_nonexistent_path() {
-        let path = std::env::temp_dir().join("tdd_w152_absent_crate_anima_render_9f3a/model.model3.json");
+        let path =
+            std::env::temp_dir().join("tdd_w152_absent_crate_anima_render_9f3a/model.model3.json");
         assert!(!path.exists());
         let err = load_model(&path).unwrap_err().to_string();
         assert!(err.contains("does not exist"), "err: {err}");
@@ -1080,12 +1087,35 @@ mod tdd_w152_tests {
     #[test]
     fn parse_idle_motion_missing_and_malformed_groups_are_none() {
         let source = zip_source(&[("idle.motion3.json", MOTION_JSON.to_vec())]);
-        assert!(parse_idle_motion(&serde_json::json!({}), &source).unwrap().is_none());
-        assert!(parse_idle_motion(&serde_json::json!({"Motions": []}), &source).unwrap().is_none());
-        assert!(parse_idle_motion(&serde_json::json!({"Motions": {}}), &source).unwrap().is_none());
-        assert!(parse_idle_motion(&serde_json::json!({"Motions": {"Idle": {}}}), &source).unwrap().is_none());
-        assert!(parse_idle_motion(&serde_json::json!({"Motions": {"Idle": []}}), &source).unwrap().is_none());
-        assert!(parse_idle_motion(&serde_json::json!({"Motions": {"Idle": [{"Nope": 1}]}}), &source).unwrap().is_none());
+        assert!(parse_idle_motion(&serde_json::json!({}), &source)
+            .unwrap()
+            .is_none());
+        assert!(
+            parse_idle_motion(&serde_json::json!({"Motions": []}), &source)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            parse_idle_motion(&serde_json::json!({"Motions": {}}), &source)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            parse_idle_motion(&serde_json::json!({"Motions": {"Idle": {}}}), &source)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            parse_idle_motion(&serde_json::json!({"Motions": {"Idle": []}}), &source)
+                .unwrap()
+                .is_none()
+        );
+        assert!(parse_idle_motion(
+            &serde_json::json!({"Motions": {"Idle": [{"Nope": 1}]}}),
+            &source
+        )
+        .unwrap()
+        .is_none());
     }
 
     #[test]

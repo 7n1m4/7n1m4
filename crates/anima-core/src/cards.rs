@@ -2227,6 +2227,19 @@ mod tests {
         let serialized = serde_json::to_vec(&card).unwrap();
         let reparsed = parse_card_json(&serialized).unwrap();
         assert_eq!(card, reparsed);
+
+        // Minimal wrapped v3 payload: same spec/version/name path as the rich
+        // fixture, with every optional field left at its default.
+        let minimal = serde_json::json!({
+            "spec": "chara_card_v3",
+            "spec_version": "3.0",
+            "data": {"name": "Bob", "description": "d"}
+        });
+        let minimal_card = parse_card_json(&serde_json::to_vec(&minimal).unwrap()).unwrap();
+        assert_eq!(minimal_card.spec, CardSpec::V3);
+        assert_eq!(minimal_card.spec_version.as_deref(), Some("3.0"));
+        assert_eq!(minimal_card.name(), "Bob");
+        assert!(minimal_card.airi_extension().is_none());
     }
 
     #[test]
@@ -2264,6 +2277,21 @@ mod tests {
         assert_eq!(card.spec, CardSpec::V2);
         assert!(card.spec_version.is_none());
         assert_eq!(card.name(), "Flat Fiona");
+
+        // A flat card with no explicit spec/spec_version also lands on the
+        // backward-compatible V2 import path.
+        let minimal = serde_json::json!({
+            "name": "Alice",
+            "description": "desc",
+            "first_mes": "hello",
+            "nickname": "Nick",
+            "alternate_greetings": ["alt1"],
+        });
+        let minimal_card =
+            parse_card_json(&serde_json::to_vec(&minimal).unwrap()).expect("flat parses");
+        assert_eq!(minimal_card.spec, CardSpec::V2);
+        assert_eq!(minimal_card.spec_version, None);
+        assert_eq!(minimal_card.name(), "Alice");
     }
 
     #[test]
@@ -2780,27 +2808,6 @@ mod tdd_w067_tests {
         })
         .to_string()
         .into_bytes()
-    }
-
-    #[test]
-    fn parse_card_json_flat_ok() {
-        let card = parse_card_json(&flat_card_json("Alice")).expect("flat parses");
-        assert_eq!(card.spec, CardSpec::V2);
-        assert_eq!(card.spec_version, None);
-    }
-
-    #[test]
-    fn parse_card_json_wrapped_v3_ok() {
-        let json = serde_json::json!({
-            "spec": "chara_card_v3",
-            "spec_version": "3.0",
-            "data": {"name": "Bob", "description": "d"}
-        })
-        .to_string();
-        let card = parse_card_json(json.as_bytes()).expect("wrapped parses");
-        assert_eq!(card.spec, CardSpec::V3);
-        assert_eq!(card.spec_version.as_deref(), Some("3.0"));
-        assert_eq!(card.name(), "Bob");
     }
 
     #[test]

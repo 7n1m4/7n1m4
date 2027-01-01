@@ -1117,7 +1117,8 @@ fn microphone_consent_reviews_the_saved_input_and_exact_destination_for_both_act
     run(handle.update::<AudioDeviceSettings>(|audio| {
         audio.selected_input_device = "Studio USB".into();
         audio.input_enabled = true;
-    })).unwrap();
+    }))
+    .unwrap();
     for instance in ["", "studio"] {
         run(handle.save_provider(ProviderEdit {
             id: TRANSCRIPTION.into(),
@@ -1128,7 +1129,8 @@ fn microphone_consent_reviews_the_saved_input_and_exact_destination_for_both_act
             api_key: Some("fixture-secret".into()),
             model: "test-model".into(),
             ..Default::default()
-        })).unwrap();
+        }))
+        .unwrap();
     }
     for (selection, destination) in [
         ("whisper-local".into(), "Whisper on this device".to_owned()),
@@ -1149,10 +1151,15 @@ fn microphone_consent_reviews_the_saved_input_and_exact_destination_for_both_act
             let tree = ui.accessibility_json();
             let review = node(&tree, prompt).unwrap().to_string();
             assert!(review.contains("Studio USB") && review.contains(&destination));
-            assert_eq!(review.contains("remote account"), destination.starts_with(TRANSCRIPTION));
+            assert_eq!(
+                review.contains("remote account"),
+                destination.starts_with(TRANSCRIPTION)
+            );
             assert!(!review.contains("Unsaved microphone"));
             assert!(!review.contains("fixture-secret") && !review.contains("example.invalid"));
-            assert!(ui.find("voice-mic-opening").is_none() && ui.find("voice-test-status").is_none());
+            assert!(
+                ui.find("voice-mic-opening").is_none() && ui.find("voice-test-status").is_none()
+            );
             if destination.ends_with(":studio") {
                 ui.update(|_, tx| tx.scroll_into_view(prompt));
                 ui.frame(DT);
@@ -1182,8 +1189,14 @@ fn microphone_consent_blocks_unreviewable_input_or_destination_before_capture() 
             press(ui, start);
             assert!(ui.find(allow).is_none());
             assert!(ui.find(error).is_some());
-            assert!(!ui.accessibility_json().to_string().contains("sk-do-not-disclose"));
-            assert!(ui.find("voice-mic-opening").is_none() && ui.find("voice-test-status").is_none());
+            assert!(
+                !ui.accessibility_json()
+                    .to_string()
+                    .contains("sk-do-not-disclose")
+            );
+            assert!(
+                ui.find("voice-mic-opening").is_none() && ui.find("voice-test-status").is_none()
+            );
             if start == "voice-listen" {
                 press(ui, "voice-mic-cancel");
             }

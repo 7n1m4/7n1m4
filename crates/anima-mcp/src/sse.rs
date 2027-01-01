@@ -423,7 +423,10 @@ mod tdd_w113_tests {
             b"id: first\nid: bad\0value\ndata: x\n\n",
             b"id: bad\0only\ndata: y\n\n",
         ]);
-        assert_eq!(frames, vec![frame(None, Some("first"), "x"), frame(None, None, "y")]);
+        assert_eq!(
+            frames,
+            vec![frame(None, Some("first"), "x"), frame(None, None, "y")]
+        );
     }
 
     #[test]
@@ -436,7 +439,10 @@ mod tdd_w113_tests {
     fn only_one_space_after_colon_is_stripped_from_value() {
         // Two spaces: one is the separator, the other belongs to the value.
         let frames = parse_all(&[b"data:  leading\ndata:tail:with:colons\n\n"]);
-        assert_eq!(frames, vec![frame(None, None, " leading\ntail:with:colons")]);
+        assert_eq!(
+            frames,
+            vec![frame(None, None, " leading\ntail:with:colons")]
+        );
     }
 
     #[test]
@@ -469,11 +475,17 @@ mod tdd_w113_tests {
         assert!(parser.feed(b"").is_empty());
         assert!(parser.finish().is_empty());
         assert!(parser.finish().is_empty());
-        assert_eq!(parser.feed(b"data: one\n\n"), vec![frame(None, None, "one")]);
+        assert_eq!(
+            parser.feed(b"data: one\n\n"),
+            vec![frame(None, None, "one")]
+        );
         assert!(parser.feed(b"data: two").is_empty());
         assert_eq!(parser.finish(), vec![frame(None, None, "two")]);
         // A later frame must not resurrect metadata from a finished frame.
-        assert_eq!(parser.feed(b"data: three\n\n"), vec![frame(None, None, "three")]);
+        assert_eq!(
+            parser.feed(b"data: three\n\n"),
+            vec![frame(None, None, "three")]
+        );
     }
 }
 
@@ -544,9 +556,7 @@ mod tdd_w113_step2_tests {
         // Frame 1: explicit empty id => Some(""), not None.
         // Frame 2: no id line => None (no carry-over).
         // Frame 3: id present only there => that id.
-        let frames = parse_all(&[
-            b"id:\ndata: a\n\nid: 42\ndata: b\n\ndata: c\n\n",
-        ]);
+        let frames = parse_all(&[b"id:\ndata: a\n\nid: 42\ndata: b\n\ndata: c\n\n"]);
         assert_eq!(
             frames,
             vec![

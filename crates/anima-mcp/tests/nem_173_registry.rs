@@ -26,12 +26,8 @@ fn empty_servers_array_yields_empty_vec() {
         .expect(1)
         .create();
 
-    let entries = list_registry_servers(
-        &format!("{}/v0.1/servers", server.url()),
-        "",
-        10,
-    )
-    .expect("empty registry is not an error");
+    let entries = list_registry_servers(&format!("{}/v0.1/servers", server.url()), "", 10)
+        .expect("empty registry is not an error");
 
     assert!(entries.is_empty());
 }
@@ -54,12 +50,8 @@ fn duplicate_server_names_both_preserved() {
         .expect(1)
         .create();
 
-    let entries = list_registry_servers(
-        &format!("{}/v0.1/servers", server.url()),
-        "",
-        10,
-    )
-    .expect("duplicate names parse");
+    let entries = list_registry_servers(&format!("{}/v0.1/servers", server.url()), "", 10)
+        .expect("duplicate names parse");
 
     assert_eq!(entries.len(), 2);
     assert_eq!(entries[0].name, "io.example/dup");
@@ -80,11 +72,7 @@ fn missing_servers_key_is_protocol_error() {
         .expect(1)
         .create();
 
-    match list_registry_servers(
-        &format!("{}/v0.1/servers", server.url()),
-        "",
-        10,
-    ) {
+    match list_registry_servers(&format!("{}/v0.1/servers", server.url()), "", 10) {
         Err(McpError::Protocol(message)) => {
             assert!(message.contains("servers"), "unexpected message: {message}");
         }
@@ -104,11 +92,7 @@ fn non_array_servers_is_protocol_error() {
         .expect(1)
         .create();
 
-    match list_registry_servers(
-        &format!("{}/v0.1/servers", server.url()),
-        "",
-        10,
-    ) {
+    match list_registry_servers(&format!("{}/v0.1/servers", server.url()), "", 10) {
         Err(McpError::Protocol(message)) => {
             assert!(message.contains("servers"), "unexpected message: {message}");
         }
@@ -128,11 +112,7 @@ fn invalid_json_body_is_protocol_error() {
         .expect(1)
         .create();
 
-    match list_registry_servers(
-        &format!("{}/v0.1/servers", server.url()),
-        "",
-        10,
-    ) {
+    match list_registry_servers(&format!("{}/v0.1/servers", server.url()), "", 10) {
         Err(McpError::Protocol(message)) => {
             assert!(
                 message.contains("not valid JSON"),
@@ -155,11 +135,7 @@ fn http_error_status_surfaces_typed_error() {
         .expect(1)
         .create();
 
-    match list_registry_servers(
-        &format!("{}/v0.1/servers", server.url()),
-        "",
-        10,
-    ) {
+    match list_registry_servers(&format!("{}/v0.1/servers", server.url()), "", 10) {
         Err(McpError::HttpStatus { status, body }) => {
             assert_eq!(status, 502);
             assert_eq!(body, "bad gateway");
@@ -183,12 +159,8 @@ fn limit_zero_sent_verbatim_and_empty_query_omits_search() {
         .expect(1)
         .create();
 
-    let entries = list_registry_servers(
-        &format!("{}/v0.1/servers", server.url()),
-        "",
-        0,
-    )
-    .expect("limit 0 is sent verbatim");
+    let entries = list_registry_servers(&format!("{}/v0.1/servers", server.url()), "", 0)
+        .expect("limit 0 is sent verbatim");
 
     assert!(entries.is_empty());
 }
@@ -209,12 +181,8 @@ fn non_empty_query_includes_search_param() {
         .expect(1)
         .create();
 
-    let entries = list_registry_servers(
-        &format!("{}/v0.1/servers", server.url()),
-        "widgets",
-        25,
-    )
-    .expect("search query is forwarded");
+    let entries = list_registry_servers(&format!("{}/v0.1/servers", server.url()), "widgets", 25)
+        .expect("search query is forwarded");
 
     assert!(entries.is_empty());
 }

@@ -7,18 +7,18 @@
 
 use anima_core::chat::ChatService;
 use anima_core::grounding::{
-    assemble, build_grounding_messages, budget_grounding_messages, format_recent_topics_block,
+    assemble, budget_grounding_messages, build_grounding_messages, format_recent_topics_block,
     GroundingBlock, GroundingBudget, RecentTopicItem, SemanticMemoryItem,
 };
 use anima_core::prompt::PromptBuilder;
-use anima_core::recent_topics::{clean_phrase, extract_text_topics, score_recent_topics};
 use anima_core::recent_topics::RecentTopicsInput;
+use anima_core::recent_topics::{clean_phrase, extract_text_topics, score_recent_topics};
 use anima_core::settings::UserProfileSettings;
 use anima_llm::{ChatChunk, ChatProvider, ChatRequest, ChatStream, LlmError, ModelInfo};
 use anima_store::Database;
 use async_trait::async_trait;
-use std::sync::{Arc, Mutex};
 use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex};
 use tempfile::tempdir;
 
 fn test_db() -> (tempfile::TempDir, Database) {
@@ -28,7 +28,7 @@ fn test_db() -> (tempfile::TempDir, Database) {
 }
 
 /// Recording mock provider that captures every `ChatRequest` reaching it and
-/// terminates the stream immediately with a single finish chunk.
+/// yields a text chunk and a stop finish chunk.
 struct RecordingMockClient {
     requests: Arc<Mutex<Vec<ChatRequest>>>,
 }
@@ -141,26 +141,13 @@ fn grounding_assembly_preserves_insertion_order_across_all_block_types() {
     let out = assemble(&blocks, GroundingBudget::default());
 
     assert!(out.starts_with("[IMAGE ANALYSIS]"));
+    assert!(out.find("[IMAGE ANALYSIS]").unwrap() < out.find("[ENVIRONMENTAL AWARENESS]").unwrap());
+    assert!(out.find("[ENVIRONMENTAL AWARENESS]").unwrap() < out.find("stmm continuity").unwrap());
+    assert!(out.find("stmm continuity").unwrap() < out.find("lifetime artifact").unwrap());
+    assert!(out.find("lifetime artifact").unwrap() < out.find("[VISUAL STATE BOARD]").unwrap());
+    assert!(out.find("[VISUAL STATE BOARD]").unwrap() < out.find("[RECENT TOPICS]").unwrap());
     assert!(
-        out.find("[IMAGE ANALYSIS]").unwrap()
-            < out.find("[ENVIRONMENTAL AWARENESS]").unwrap()
-    );
-    assert!(
-        out.find("[ENVIRONMENTAL AWARENESS]").unwrap()
-            < out.find("stmm continuity").unwrap()
-    );
-    assert!(
-        out.find("stmm continuity").unwrap() < out.find("lifetime artifact").unwrap()
-    );
-    assert!(
-        out.find("lifetime artifact").unwrap() < out.find("[VISUAL STATE BOARD]").unwrap()
-    );
-    assert!(
-        out.find("[VISUAL STATE BOARD]").unwrap() < out.find("[RECENT TOPICS]").unwrap()
-    );
-    assert!(
-        out.find("[RECENT TOPICS]").unwrap()
-            < out.find("[DATING SIM CLIMAX RESOLUTION]").unwrap()
+        out.find("[RECENT TOPICS]").unwrap() < out.find("[DATING SIM CLIMAX RESOLUTION]").unwrap()
     );
 
     assert!(out.contains("a cat"));
@@ -301,9 +288,7 @@ fn grounding_recent_topics_formatter_two_decimal_weights() {
             weight: 123.456,
         },
     ]);
-    assert!(out.ends_with(
-        "gardening (weight: 1.00), music (weight: -0.50), code (weight: 123.46)"
-    ));
+    assert!(out.ends_with("gardening (weight: 1.00), music (weight: -0.50), code (weight: 123.46)"));
     let empty = format_recent_topics_block(&[]);
     assert!(empty.ends_with("\n---\n"));
     assert!(!empty.contains("(weight:"));
@@ -361,10 +346,7 @@ fn recent_topics_clean_phrase_and_extraction() {
         ["abc", "abcd", "abc abcd"]
     );
     assert_eq!(
-        extracted
-            .iter()
-            .map(|t| t.is_bigram)
-            .collect::<Vec<_>>(),
+        extracted.iter().map(|t| t.is_bigram).collect::<Vec<_>>(),
         [false, false, true]
     );
 
@@ -392,10 +374,7 @@ fn recent_topics_clean_phrase_and_extraction() {
 #[test]
 fn persona_join_no_profile_byte_identical() {
     let persona = "You are a helpful assistant.";
-    assert_eq!(
-        PromptBuilder::new(persona.to_string()).build(),
-        persona
-    );
+    assert_eq!(PromptBuilder::new(persona.to_string()).build(), persona);
     assert_eq!(
         PromptBuilder::new(persona.to_string())
             .user_profile(None)
@@ -459,16 +438,18 @@ async fn scene_hint_appended_verbatim_after_grounding_and_bounded() {
 
     assert!(system.starts_with(persona), "persona must lead: {system:?}");
     assert!(
-        system.contains("Current datetime:"),
-        "datetime must be present: {system:?}"
+        system.find("\nCurrent datetime:").is_some(),
+        "datetime must follow persona on its own line: {system:?}"
+    );
+    let dt_at = system.find("Current datetime:").unwrap();
+    let hint_at = system.find(hint).unwrap();
+    assert!(
+        dt_at < hint_at,
+        "datetime must precede scene hint: {system:?}"
     );
     assert!(
         system.ends_with(hint),
-        "hint must land verbatim at the tail: {system:?}"
-    );
-    assert!(
-        system.find("Current datetime:").unwrap() < system.len() - hint.len() - 2,
-        "hint must follow daemon grounding: {system:?}"
+        "scene hint must be last verbatim: {system:?}"
     );
 
     // Overlong hint is bounded at 2500 chars with a truncation marker.
@@ -501,15 +482,8 @@ async fn datetime_injection_is_unconditional_and_precedes_grounding() {
     let session = service.new_session_with_title("Datetime").unwrap();
 
     // Empty session: no grounding blocks, but datetime is unconditional.
-    let system = send_and_capture(
-        &service,
-        &requests,
-        &session.id,
-        "datetime probe",
-        "",
-        None,
-    )
-    .await;
+    let system =
+        send_and_capture(&service, &requests, &session.id, "datetime probe", "", None).await;
     assert!(
         system.starts_with("Current datetime: "),
         "datetime must lead an empty-turn system prompt: {system:?}"
@@ -520,35 +494,4 @@ async fn datetime_injection_is_unconditional_and_precedes_grounding() {
     // The datetime carries both ISO-8601 and locale halves.
     assert!(system.contains("Z ("), "{system}");
     assert!(system.contains(" UTC)"), "{system}");
-}
-
-#[tokio::test]
-async fn persona_prepended_before_datetime_grounding_and_scene_hint() {
-    let (_dir, db) = test_db();
-    let service = ChatService::new(db);
-    let (client, requests) = RecordingMockClient::new();
-    service.register_client("mock", Arc::new(client));
-    let session = service.new_session_with_title("Ordering").unwrap();
-    let persona = "PERSONA-ORDER";
-
-    let hint = "scene: midnight bazaar";
-    let system = send_and_capture(
-        &service,
-        &requests,
-        &session.id,
-        "ordering probe",
-        persona,
-        Some(hint),
-    )
-    .await;
-
-    assert!(system.starts_with(persona), "persona must be first: {system:?}");
-    assert!(
-        system.find("\nCurrent datetime:").is_some(),
-        "datetime must follow persona: {system:?}"
-    );
-    let dt_at = system.find("Current datetime:").unwrap();
-    let hint_at = system.find(hint).unwrap();
-    assert!(dt_at < hint_at, "datetime must precede scene hint: {system:?}");
-    assert!(system.ends_with(hint), "scene hint must be last: {system:?}");
 }

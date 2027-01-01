@@ -20,7 +20,11 @@ const MODE_ENV: &str = "NEM_175_ACP_MOCK_MODE";
 const SUFFIX_ENV: &str = "NEM_175_ACP_MOCK_SUFFIX";
 
 fn write_response(w: &mut impl Write, id: &Value, result: Value) {
-    let _ = writeln!(w, "{}", json!({ "jsonrpc": "2.0", "id": id, "result": result }));
+    let _ = writeln!(
+        w,
+        "{}",
+        json!({ "jsonrpc": "2.0", "id": id, "result": result })
+    );
     let _ = w.flush();
 }
 
@@ -97,9 +101,7 @@ fn mock_entry() {
                 "session/new" => {
                     write_response(&mut stdout, &id, json!({ "sessionId": session_id }))
                 }
-                "session/load" | "session/delete" | "session/set_mode"
-                    if sid == session_id =>
-                {
+                "session/load" | "session/delete" | "session/set_mode" if sid == session_id => {
                     write_error(&mut stdout, &id, -32002, "Resource not found");
                 }
                 "session/cancel" => {}
@@ -176,7 +178,9 @@ fn agent_eof_before_initialize_yields_closed() {
 #[test]
 fn malformed_stdout_lines_are_skipped_until_valid_response() {
     let client = spawn_mock("malformed", PermissionPolicy::Prompt);
-    let init = client.initialize().expect("initialize must succeed past junk lines");
+    let init = client
+        .initialize()
+        .expect("initialize must succeed past junk lines");
     assert_eq!(init.protocol_version, 1);
 }
 

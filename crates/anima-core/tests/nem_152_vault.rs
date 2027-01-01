@@ -8,7 +8,9 @@
 //!   - Corrupt ZIP / tampered archive rejection
 //!   - INSERT OR IGNORE idempotent re-import (sessions, messages, cards)
 
-use anima_core::vault::{collect_archive, commit_archive, inspect_archive, zip_stored, VaultSelection};
+use anima_core::vault::{
+    collect_archive, commit_archive, inspect_archive, zip_stored, VaultSelection,
+};
 use anima_store::{
     CardRepo, Database, MessageRepo, ProviderRepo, SessionRepo, StoredMessage, StoredProvider,
 };
@@ -132,7 +134,9 @@ fn roundtrip_chats_memory_and_sqlite_cards() {
     assert_eq!(report.message_count, 2);
     assert!(report.includes_secrets);
     assert!(report.companion_names.contains(&"SqliteHero".to_string()));
-    assert!(report.companion_names.contains(&"FilesystemHero".to_string()));
+    assert!(report
+        .companion_names
+        .contains(&"FilesystemHero".to_string()));
 
     // Import into a fresh db and verify lossless restore.
     let (_dst_dir, dst_db) = new_db("nem152-dst");
@@ -149,15 +153,23 @@ fn roundtrip_chats_memory_and_sqlite_cards() {
         vec!["providers".to_string(), "characters".to_string()]
     );
 
-    let sessions = SessionRepo::new(dst_db.clone()).list().expect("list sessions");
+    let sessions = SessionRepo::new(dst_db.clone())
+        .list()
+        .expect("list sessions");
     assert_eq!(sessions.len(), 2);
     let ids: Vec<_> = sessions.iter().map(|s| s.id.as_str()).collect();
     assert!(ids.contains(&"s1"));
     assert!(ids.contains(&"s2"));
-    let messages = MessageRepo::new(dst_db.clone()).list_all().expect("list messages");
+    let messages = MessageRepo::new(dst_db.clone())
+        .list_all()
+        .expect("list messages");
     assert_eq!(messages.len(), 2);
-    assert!(messages.iter().any(|m| m.id == "m1" && m.content == "hello"));
-    assert!(messages.iter().any(|m| m.id == "m2" && m.content == "world"));
+    assert!(messages
+        .iter()
+        .any(|m| m.id == "m1" && m.content == "hello"));
+    assert!(messages
+        .iter()
+        .any(|m| m.id == "m2" && m.content == "world"));
     let card = CardRepo::new(dst_db.clone())
         .get("card-1")
         .expect("get card")
@@ -175,17 +187,27 @@ fn collect_excludes_provider_config_when_providers_not_selected() {
     seed_providers(&db);
     seed_chats(&db);
 
-    let archive = collect_archive(&db, &[], VaultSelection {
-        characters: false,
-        chats: true,
-        memory: false,
-        providers: false,
-    })
+    let archive = collect_archive(
+        &db,
+        &[],
+        VaultSelection {
+            characters: false,
+            chats: true,
+            memory: false,
+            providers: false,
+        },
+    )
     .expect("collect chats only");
 
     let text = String::from_utf8_lossy(&archive);
-    assert!(!text.contains("sk-secret-12345"), "provider config leaked without providers domain");
-    assert!(!text.contains("sk-ant-secret"), "anthropic key leaked without providers domain");
+    assert!(
+        !text.contains("sk-secret-12345"),
+        "provider config leaked without providers domain"
+    );
+    assert!(
+        !text.contains("sk-ant-secret"),
+        "anthropic key leaked without providers domain"
+    );
     assert!(!inspect_archive(&archive).expect("inspect").includes_secrets);
 }
 
@@ -194,17 +216,27 @@ fn collect_includes_provider_config_when_providers_selected() {
     let (_dir, db) = new_db("nem152-with-providers");
     seed_providers(&db);
 
-    let archive = collect_archive(&db, &[], VaultSelection {
-        characters: false,
-        chats: false,
-        memory: false,
-        providers: true,
-    })
+    let archive = collect_archive(
+        &db,
+        &[],
+        VaultSelection {
+            characters: false,
+            chats: false,
+            memory: false,
+            providers: true,
+        },
+    )
     .expect("collect providers only");
 
     let text = String::from_utf8_lossy(&archive);
-    assert!(text.contains("sk-secret-12345"), "provider config must be present");
-    assert!(text.contains("sk-ant-secret"), "anthropic key must be present");
+    assert!(
+        text.contains("sk-secret-12345"),
+        "provider config must be present"
+    );
+    assert!(
+        text.contains("sk-ant-secret"),
+        "anthropic key must be present"
+    );
     assert!(inspect_archive(&archive).expect("inspect").includes_secrets);
 }
 
@@ -231,10 +263,17 @@ fn commit_rejects_provider_config_even_in_handcrafted_archive() {
     .expect("zip");
 
     let report = commit_archive(&db, &archive).expect("commit must not error");
-    assert!(report.applied.is_empty(), "providers must not be applied: {:?}", report.applied);
+    assert!(
+        report.applied.is_empty(),
+        "providers must not be applied: {:?}",
+        report.applied
+    );
     assert_eq!(report.not_applied, vec!["providers".to_string()]);
     assert_eq!(
-        ProviderRepo::new(db.clone()).list().expect("list providers").len(),
+        ProviderRepo::new(db.clone())
+            .list()
+            .expect("list providers")
+            .len(),
         0,
         "no provider rows may be inserted"
     );
@@ -258,7 +297,10 @@ fn commit_rejects_corrupt_zip_without_writes() {
     assert!(commit_archive(&db, &tampered).is_err());
     // No partial writes may have landed from any of the above.
     assert_eq!(
-        SessionRepo::new(db.clone()).list().expect("list sessions").len(),
+        SessionRepo::new(db.clone())
+            .list()
+            .expect("list sessions")
+            .len(),
         0,
         "corrupt archive must not write anything"
     );
@@ -268,7 +310,9 @@ fn commit_rejects_corrupt_zip_without_writes() {
 fn inspect_rejects_tampered_manifest_and_missing_manifest() {
     let bad_manifest = zip_stored(&[(
         "manifest.json",
-        serde_json::to_vec(&json!({"format": "nope", "version": 1})).unwrap().as_slice(),
+        serde_json::to_vec(&json!({"format": "nope", "version": 1}))
+            .unwrap()
+            .as_slice(),
     )])
     .expect("zip");
     assert!(inspect_archive(&bad_manifest).is_err());
@@ -279,7 +323,9 @@ fn inspect_rejects_tampered_manifest_and_missing_manifest() {
     // Wrong format marker is rejected even though it parses as JSON.
     let wrong_format = zip_stored(&[(
         "manifest.json",
-        serde_json::to_vec(&json!({"format": "not-airi-vault", "version": 1})).unwrap().as_slice(),
+        serde_json::to_vec(&json!({"format": "not-airi-vault", "version": 1}))
+            .unwrap()
+            .as_slice(),
     )])
     .expect("zip");
     assert!(inspect_archive(&wrong_format).is_err());
@@ -293,12 +339,16 @@ fn inspect_rejects_tampered_manifest_and_missing_manifest() {
 fn reimport_skips_existing_rows_and_wins() {
     let (_src_dir, src_db) = new_db("nem152-src-idempotent");
     seed_chats(&src_db);
-    let archive = collect_archive(&src_db, &[], VaultSelection {
-        characters: false,
-        chats: true,
-        memory: true,
-        providers: false,
-    })
+    let archive = collect_archive(
+        &src_db,
+        &[],
+        VaultSelection {
+            characters: false,
+            chats: true,
+            memory: true,
+            providers: false,
+        },
+    )
     .expect("collect archive");
 
     let (_dst_dir, dst_db) = new_db("nem152-dst-idempotent");
@@ -324,10 +374,14 @@ fn reimport_skips_existing_rows_and_wins() {
     assert_eq!(first.messages_skipped, 1); // m1 skipped
 
     // Existing rows keep their original values.
-    let sessions = SessionRepo::new(dst_db.clone()).list().expect("list sessions");
+    let sessions = SessionRepo::new(dst_db.clone())
+        .list()
+        .expect("list sessions");
     let s1 = sessions.iter().find(|s| s.id == "s1").expect("s1");
     assert_eq!(s1.title, "original title");
-    let messages = MessageRepo::new(dst_db.clone()).list_all().expect("list messages");
+    let messages = MessageRepo::new(dst_db.clone())
+        .list_all()
+        .expect("list messages");
     let m1 = messages.iter().find(|m| m.id == "m1").expect("m1");
     assert_eq!(m1.content, "original content");
 
@@ -337,8 +391,17 @@ fn reimport_skips_existing_rows_and_wins() {
     assert_eq!(second.sessions_skipped, 2);
     assert_eq!(second.messages_inserted, 0);
     assert_eq!(second.messages_skipped, 2);
-    assert_eq!(SessionRepo::new(dst_db.clone()).list().expect("list").len(), 2);
-    assert_eq!(MessageRepo::new(dst_db.clone()).list_all().expect("list").len(), 2);
+    assert_eq!(
+        SessionRepo::new(dst_db.clone()).list().expect("list").len(),
+        2
+    );
+    assert_eq!(
+        MessageRepo::new(dst_db.clone())
+            .list_all()
+            .expect("list")
+            .len(),
+        2
+    );
 }
 
 #[test]
@@ -368,7 +431,10 @@ fn sqlite_card_restore_is_idempotent() {
     assert_eq!(
         dst_db
             .with_connection(|conn| {
-                let n: i64 = conn.query_row("select count(*) from cards where id = 'card-1'", [], |r| r.get(0))?;
+                let n: i64 =
+                    conn.query_row("select count(*) from cards where id = 'card-1'", [], |r| {
+                        r.get(0)
+                    })?;
                 Ok::<i64, anyhow::Error>(n)
             })
             .expect("count cards"),

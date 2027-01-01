@@ -99,12 +99,18 @@ fn lipsync_decay_follows_one_step_per_frame() {
     lip.set_rms(0.0);
     let first = lip.tick(DT);
     let expected = (1.0 - DT / DECAY_TAU).max(0.0);
-    assert!((first - expected).abs() < 1e-6, "first={first} expected={expected}");
+    assert!(
+        (first - expected).abs() < 1e-6,
+        "first={first} expected={expected}"
+    );
     // Each subsequent frame subtracts the same fixed step.
     let second = lip.tick(DT);
     let expected2 = (expected - DT / DECAY_TAU).max(0.0);
     assert!((second - expected2).abs() < 1e-6, "second={second}");
-    assert!(second < first, "weight should decay monotonically toward zero");
+    assert!(
+        second < first,
+        "weight should decay monotonically toward zero"
+    );
 }
 
 /// A sustained silence eventually drives the weight to (and holds at) zero.
@@ -202,8 +208,16 @@ fn aa_morph_survives_clear_managed() {
         drive_and_merge(&mut lip, &mut expr, 0.6, DT);
     }
     // Managed preset faded to neutral; the unmanaged `aa` morph persists.
-    assert!(expr.weight("happy").abs() < 1e-3, "happy={}", expr.weight("happy"));
-    assert!((expr.weight("aa") - 0.6).abs() < 1e-6, "aa={}", expr.weight("aa"));
+    assert!(
+        expr.weight("happy").abs() < 1e-3,
+        "happy={}",
+        expr.weight("happy")
+    );
+    assert!(
+        (expr.weight("aa") - 0.6).abs() < 1e-6,
+        "aa={}",
+        expr.weight("aa")
+    );
 }
 
 /// A mid-transition `apply_external` of the `aa` morph is not clobbered by the
@@ -229,13 +243,7 @@ fn aa_morph_injected_mid_transition_is_not_clobbered() {
 /// before they reach morph mixing.
 #[test]
 fn viseme_weights_are_sanitized_before_morph_mixing() {
-    let sanitized = VisemeWeights::new([
-        f32::NAN,
-        f32::INFINITY,
-        f32::NEG_INFINITY,
-        -0.5,
-        2.0,
-    ]);
+    let sanitized = VisemeWeights::new([f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -0.5, 2.0]);
     assert_eq!(sanitized, VisemeWeights::new([0.0, 0.0, 0.0, 0.0, 1.0]));
     assert_eq!(VisemeWeights::default(), VisemeWeights::new([0.0; 5]));
 }
@@ -247,7 +255,13 @@ fn five_vowel_visemes_drive_distinct_presets_independently() {
     let mut expr = ExpressionEngine::new(make_emotions());
     // VRM/MMD slot order: aa, ih, ou, ee, oh. Each slot maps to a preset pair.
     let values = [1.0, 0.8, 0.6, 0.4, 0.2];
-    let presets: [(&str, &str); 5] = [("aa", "a"), ("ih", "i"), ("ou", "u"), ("ee", "e"), ("oh", "o")];
+    let presets: [(&str, &str); 5] = [
+        ("aa", "a"),
+        ("ih", "i"),
+        ("ou", "u"),
+        ("ee", "e"),
+        ("oh", "o"),
+    ];
     for (index, pair) in presets.iter().enumerate() {
         for preset in [pair.0, pair.1] {
             expr.apply_external(preset, values[index]);
@@ -272,7 +286,13 @@ fn five_vowel_visemes_coexist_with_emotion_blend() {
     let mut expr = ExpressionEngine::new(make_emotions());
     expr.set_emotion("happy", 1.0, Some(200));
     let values = [0.5, 0.0, 0.0, 0.0, 0.0];
-    let presets: [(&str, &str); 5] = [("aa", "a"), ("ih", "i"), ("ou", "u"), ("ee", "e"), ("oh", "o")];
+    let presets: [(&str, &str); 5] = [
+        ("aa", "a"),
+        ("ih", "i"),
+        ("ou", "u"),
+        ("ee", "e"),
+        ("oh", "o"),
+    ];
     for _ in 0..40 {
         for (index, pair) in presets.iter().enumerate() {
             for preset in [pair.0, pair.1] {
@@ -306,7 +326,13 @@ fn full_pipeline_stays_bounded_over_long_run() {
         // Five vowel slots derived from the scalar `aa` weight, each mapped onto
         // its preset pair (VRM/MMD order: aa, ih, ou, ee, oh).
         let values = [aa, aa * 0.5, aa * 0.25, aa * 0.75, aa * 0.125];
-        let presets: [(&str, &str); 5] = [("aa", "a"), ("ih", "i"), ("ou", "u"), ("ee", "e"), ("oh", "o")];
+        let presets: [(&str, &str); 5] = [
+            ("aa", "a"),
+            ("ih", "i"),
+            ("ou", "u"),
+            ("ee", "e"),
+            ("oh", "o"),
+        ];
         for (index, pair) in presets.iter().enumerate() {
             for preset in [pair.0, pair.1] {
                 expr.apply_external(preset, values[index]);

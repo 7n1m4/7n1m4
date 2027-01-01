@@ -8,10 +8,16 @@
 //! exports. WAV output is reachable via `build_tts_client("speech-noop")` →
 //! `SpeechSynthesizer::synthesize`, which emits a 44-byte mono 24 kHz s16le WAV
 //! with zero PCM data (`wav_from_pcm16(&[], 24_000, 1)`).
+//!
+//! Header validity is not judged by the byte layout alone: the produced bytes are
+//! fed to the real WAV parser (`rune_audio::wav::{probe_wav, decode_wav}`), which
+//! must accept the good header and reject truncated or mis-magicked variants.
 
-use anima_speech::{build_tts_client, AudioFormat, SynthesizeOptions, TtsProviderConfig};
+use anima_speech::{build_tts_client, SynthesizeOptions, TtsProviderConfig};
 use bytes::Bytes;
 use futures_util::TryStreamExt;
+use rune_audio::error::AudioError;
+use rune_audio::wav::{decode_wav, probe_wav, WavEncoding};
 
 const NOOP_WAV_LEN: usize = 44;
 const NOOP_SAMPLE_RATE: u32 = 24_000;
@@ -71,22 +77,14 @@ async fn wav_header_encode_via_noop_matches_riff_pcm_spec() {
     // RIFF/WAVE header encode through the public `speech-noop` synthesize path.
     let wav = collect_noop_wav().await;
     assert_riff_pcm_header(&wav, 0, NOOP_SAMPLE_RATE, NOOP_CHANNELS);
-}
 
-#[tokio::test]
-async fn wav_empty_pcm_via_noop_has_zero_data_chunk() {
     // Empty PCM: 44-byte header only, data chunk size = 0.
-    let wav = collect_noop_wav().await;
     assert_eq!(wav.len(), NOOP_WAV_LEN);
     assert_eq!(u32_le(&wav, 4), 36, "RIFF size = 36 + 0");
     assert_eq!(u32_le(&wav, 40), 0, "data chunk size = 0");
     assert!(wav[44..].is_empty(), "no PCM payload after header");
-}
 
-#[tokio::test]
-async fn wav_mono_24k_sample_rate_fields_via_noop() {
     // Mono channel and 24 kHz sample-rate fields carried through the header.
-    let wav = collect_noop_wav().await;
     assert_eq!(u16_le(&wav, 22), NOOP_CHANNELS, "mono");
     assert_eq!(u32_le(&wav, 24), NOOP_SAMPLE_RATE, "sample rate");
     assert_eq!(
@@ -94,17 +92,26 @@ async fn wav_mono_24k_sample_rate_fields_via_noop() {
         NOOP_SAMPLE_RATE * NOOP_CHANNELS as u32 * 2,
         "byte rate = sample_rate * channels * 2"
     );
-    assert_eq!(u16_le(&wav, 32), NOOP_CHANNELS * 2, "block align = channels * 2");
+    assert_eq!(
+        u16_le(&wav, 32),
+        NOOP_CHANNELS * 2,
+        "block align = channels * 2"
+    );
     assert_eq!(u16_le(&wav, 34), 16, "bits per sample = 16");
-}
 
-#[tokio::test]
-async fn wav_audio_format_serde_round_trip() {
-    // `AudioFormat::Wav` is a public export; serde round-trip is deterministic.
-    let json = serde_json::to_string(&AudioFormat::Wav).expect("serialize Wav");
-    assert_eq!(json, "\"wav\"");
-    let parsed: AudioFormat = serde_json::from_str(&json).expect("deserialize Wav");
-    assert_eq!(parsed, AudioFormat::Wav);
+    // The real WAV parser accepts the produced header and reads back those fields.
+    let info = probe_wav(&wav).expect("noop WAV probes as valid RIFF/WAVE");
+    assert_eq!(info.encoding, WavEncoding::Pcm);
+    assert_eq!(info.channels, NOOP_CHANNELS);
+    assert_eq!(info.sample_rate, NOOP_SAMPLE_RATE);
+    assert_eq!(info.bits_per_sample, 16);
+    assert_eq!(info.block_align, NOOP_CHANNELS * 2);
+    assert_eq!(info.total_frames, 0, "empty data chunk carries no frames");
+
+    let decoded = decode_wav(&wav).expect("noop WAV decodes");
+    assert_eq!(decoded.info.sample_rate, NOOP_SAMPLE_RATE);
+    assert_eq!(decoded.info.channels, NOOP_CHANNELS);
+    assert!(decoded.samples.is_empty(), "no samples in an empty WAV");
 }
 
 #[tokio::test]
@@ -114,12 +121,36 @@ async fn wav_truncated_header_is_detected() {
     let truncated = &wav[..40]; // cuts off the data chunk size at offsets 40-43
     assert_eq!(&truncated[0..4], b"RIFF");
     assert_eq!(&truncated[8..12], b"WAVE");
-    assert_eq!(&truncated[36..40], b"data", "data chunk ID present at offset 36");
+    assert_eq!(
+        &truncated[36..40],
+        b"data",
+        "data chunk ID present at offset 36"
+    );
     assert!(
         truncated.get(40..44).is_none(),
         "data chunk size field is absent in a truncated header"
     );
     assert!(truncated.len() < 44, "full header requires 44 bytes");
+
+    // The actual WAV parser rejects the truncated header: no data chunk survives.
+    assert_eq!(
+        probe_wav(truncated).expect_err("truncated header must be rejected"),
+        AudioError::MissingData
+    );
+    assert_eq!(
+        decode_wav(truncated).expect_err("truncated header must not decode"),
+        AudioError::MissingData
+    );
+    // Even one missing byte of the data chunk size field is fatal.
+    assert_eq!(
+        probe_wav(&wav[..43]).expect_err("43-byte header is incomplete"),
+        AudioError::MissingData
+    );
+    // A header-only stream cut inside the fmt chunk is an outright EOF.
+    assert_eq!(
+        probe_wav(&wav[..20]).expect_err("fmt payload is incomplete"),
+        AudioError::UnexpectedEof
+    );
 }
 
 #[tokio::test]
@@ -134,4 +165,22 @@ async fn wav_invalid_header_magic_is_detected() {
     let mut bad_wave = wav.clone();
     bad_wave[8..12].copy_from_slice(b"NOPE");
     assert_ne!(&bad_wave[8..12], b"WAVE", "corrupted WAVE magic");
+
+    // The parser reports an invalid signature for both corrupted headers.
+    assert_eq!(
+        probe_wav(&bad_riff).expect_err("bad RIFF magic must be rejected"),
+        AudioError::InvalidSignature
+    );
+    assert_eq!(
+        probe_wav(&bad_wave).expect_err("bad WAVE magic must be rejected"),
+        AudioError::InvalidSignature
+    );
+    assert_eq!(
+        decode_wav(&bad_riff).expect_err("bad RIFF magic must not decode"),
+        AudioError::InvalidSignature
+    );
+    assert_eq!(
+        decode_wav(&bad_wave).expect_err("bad WAVE magic must not decode"),
+        AudioError::InvalidSignature
+    );
 }

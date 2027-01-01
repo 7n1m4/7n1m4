@@ -29,7 +29,7 @@ fn _link_anchor() -> *const u8 {
 #[path = "../../anima-mmd/tests/common/mod.rs"]
 mod common;
 
-use common::{base_header, w_f32, w_index_signed, w_index_unsigned, w_str, w_u8, w_u32};
+use common::{base_header, w_f32, w_index_signed, w_index_unsigned, w_str, w_u32, w_u8};
 
 #[repr(C)]
 struct Backend {
@@ -98,11 +98,7 @@ unsafe extern "C" {
     fn airi_render_destroy(b: *mut Backend);
     fn airi_render_last_error(b: *mut Backend) -> *const c_char;
     fn airi_render_is_available(b: *mut Backend) -> i32;
-    fn airi_render_load(
-        b: *mut Backend,
-        p: *const c_char,
-        o: *mut Handle,
-    ) -> i32;
+    fn airi_render_load(b: *mut Backend, p: *const c_char, o: *mut Handle) -> i32;
     fn airi_render_set_options(b: *mut Backend, h: Handle, opts: *const c_char) -> i32;
     fn airi_render_pages(
         b: *mut Backend,
@@ -379,10 +375,12 @@ fn make_backend(kind: i32) -> (Guard, *mut RegistryState) {
         last_w: AtomicU32::new(0),
         last_h: AtomicU32::new(0),
     }));
-    let b = unsafe {
-        airi_render_create(kind, Some(register), Some(release), state as *mut c_void)
-    };
-    assert!(!b.is_null(), "airi_render_create returned null for kind {kind}");
+    let b =
+        unsafe { airi_render_create(kind, Some(register), Some(release), state as *mut c_void) };
+    assert!(
+        !b.is_null(),
+        "airi_render_create returned null for kind {kind}"
+    );
     (Guard(b), state)
 }
 
@@ -597,7 +595,10 @@ fn w_u16(buf: &mut Vec<u8>, v: u16) {
 
 fn load_vrm(g: &Guard, path: &std::path::Path) -> Handle {
     let cp = c(path.to_str().unwrap());
-    let mut h = Handle { id: 0, texture_id: 0 };
+    let mut h = Handle {
+        id: 0,
+        texture_id: 0,
+    };
     let rc = unsafe { airi_vrm_load(g.0, cp.as_ptr(), &mut h) };
     assert_eq!(rc, 0, "vrm load failed: {}", err(g));
     assert_ne!(h.id, 0);
@@ -606,7 +607,10 @@ fn load_vrm(g: &Guard, path: &std::path::Path) -> Handle {
 
 fn load_spine(g: &Guard, path: &std::path::Path) -> Handle {
     let cp = c(path.to_str().unwrap());
-    let mut h = Handle { id: 0, texture_id: 0 };
+    let mut h = Handle {
+        id: 0,
+        texture_id: 0,
+    };
     let rc = unsafe { airi_render_load(g.0, cp.as_ptr(), &mut h) };
     assert_eq!(rc, 0, "spine load failed: {}", err(g));
     assert_ne!(h.id, 0);
@@ -615,7 +619,10 @@ fn load_spine(g: &Guard, path: &std::path::Path) -> Handle {
 
 fn load_mmd(g: &Guard, path: &std::path::Path) -> Handle {
     let cp = c(path.to_str().unwrap());
-    let mut h = Handle { id: 0, texture_id: 0 };
+    let mut h = Handle {
+        id: 0,
+        texture_id: 0,
+    };
     let rc = unsafe { airi_mmd_load_with_options(g.0, cp.as_ptr(), std::ptr::null(), &mut h) };
     assert_eq!(rc, 0, "mmd load failed: {}", err(g));
     assert_ne!(h.id, 0);
@@ -648,26 +655,54 @@ fn expect_render_ok(g: &Guard, kind: i32, h: Handle) {
     let rc = match kind {
         KIND_VRM => unsafe {
             airi_vrm_render(
-                g.0, h, 1.0 / 60.0, verts.as_mut_ptr(), nv, idx.as_mut_ptr(), ni,
-                draws.as_mut_ptr(), nd,
+                g.0,
+                h,
+                1.0 / 60.0,
+                verts.as_mut_ptr(),
+                nv,
+                idx.as_mut_ptr(),
+                ni,
+                draws.as_mut_ptr(),
+                nd,
             )
         },
         KIND_MMD => unsafe {
             airi_mmd_render(
-                g.0, h, 1.0 / 60.0, verts.as_mut_ptr(), nv, idx.as_mut_ptr(), ni,
-                draws.as_mut_ptr(), nd,
+                g.0,
+                h,
+                1.0 / 60.0,
+                verts.as_mut_ptr(),
+                nv,
+                idx.as_mut_ptr(),
+                ni,
+                draws.as_mut_ptr(),
+                nd,
             )
         },
         KIND_LIVE2D => unsafe {
             airi_live2d_render(
-                g.0, h, 1.0 / 60.0, verts.as_mut_ptr(), nv, idx.as_mut_ptr(), ni,
-                draws.as_mut_ptr(), nd,
+                g.0,
+                h,
+                1.0 / 60.0,
+                verts.as_mut_ptr(),
+                nv,
+                idx.as_mut_ptr(),
+                ni,
+                draws.as_mut_ptr(),
+                nd,
             )
         },
         _ => unsafe {
             airi_render_render(
-                g.0, h, 1.0 / 60.0, verts.as_mut_ptr(), nv, idx.as_mut_ptr(), ni,
-                draws.as_mut_ptr(), nd,
+                g.0,
+                h,
+                1.0 / 60.0,
+                verts.as_mut_ptr(),
+                nv,
+                idx.as_mut_ptr(),
+                ni,
+                draws.as_mut_ptr(),
+                nd,
             )
         },
     };
@@ -715,8 +750,7 @@ fn vrm_create_load_pages_counts_render_sinks_dispose() {
         assert!(count >= 1, "expected at least one page, got {count}");
         let mut pages = vec![std::mem::zeroed::<Page>(); count];
         let mut count2 = 0usize;
-        let rc =
-            airi_vrm_pages(g.0, h, pages.as_mut_ptr(), count, &mut count2);
+        let rc = airi_vrm_pages(g.0, h, pages.as_mut_ptr(), count, &mut count2);
         assert_eq!(rc, 0, "vrm pages read: {}", err(&g));
         assert_eq!(count2, count);
         let last = &pages[count - 1];
@@ -740,21 +774,13 @@ fn vrm_create_load_pages_counts_render_sinks_dispose() {
     let tag = c("happy");
     let kind = c("emotion");
     assert_eq!(
-        unsafe {
-            airi_vrm_set_emotion(
-                g.0, h, tag.as_ptr(), kind.as_ptr(), 1.8, 7, 1234
-            )
-        },
+        unsafe { airi_vrm_set_emotion(g.0, h, tag.as_ptr(), kind.as_ptr(), 1.8, 7, 1234) },
         0
     );
     let (mut ot, mut ok) = (std::ptr::null(), std::ptr::null());
     let (mut inten, mut seq, mut ts) = (0.0f32, 0u64, 0i64);
     assert_eq!(
-        unsafe {
-            airi_vrm_get_emotion(
-                g.0, h, &mut ot, &mut ok, &mut inten, &mut seq, &mut ts
-            )
-        },
+        unsafe { airi_vrm_get_emotion(g.0, h, &mut ot, &mut ok, &mut inten, &mut seq, &mut ts) },
         0
     );
     assert_eq!(txt(ot), "happy");
@@ -773,12 +799,25 @@ fn vrm_create_load_pages_counts_render_sinks_dispose() {
     assert_eq!(unsafe { airi_vrm_get_lip_sync(g.0, bogus, &mut w) }, 1);
     assert_eq!(
         unsafe {
-            airi_vrm_render(g.0, bogus, 0.0, std::ptr::null_mut(), 0, std::ptr::null_mut(), 0, std::ptr::null_mut(), 0)
+            airi_vrm_render(
+                g.0,
+                bogus,
+                0.0,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                0,
+            )
         },
         1
     );
     let mut c7 = 77usize;
-    assert_eq!(unsafe { airi_vrm_pages(g.0, bogus, std::ptr::null_mut(), 0, &mut c7) }, 1);
+    assert_eq!(
+        unsafe { airi_vrm_pages(g.0, bogus, std::ptr::null_mut(), 0, &mut c7) },
+        1
+    );
     assert_eq!(c7, 77);
 
     // Dispose is idempotent and releases every minted texture exactly once.
@@ -787,7 +826,11 @@ fn vrm_create_load_pages_counts_render_sinks_dispose() {
     assert_eq!(unsafe { airi_vrm_dispose(g.0, h) }, 0);
     assert_eq!(released(state), registered);
     assert_eq!(unsafe { airi_vrm_dispose(g.0, h) }, 0);
-    assert_eq!(released(state), registered, "second dispose releases nothing");
+    assert_eq!(
+        released(state),
+        registered,
+        "second dispose releases nothing"
+    );
 
     drop(g);
     reclaim(state);
@@ -821,7 +864,10 @@ fn spine_create_load_pages_counts_render_sinks_dispose() {
         assert_eq!(count, 1);
         assert_eq!(page.format, 0, "AIRI_RENDER_TEX_RGBA8");
         assert!(!page.pixels.is_null());
-        assert_eq!(page.pixels_len, page.width as usize * page.height as usize * 4);
+        assert_eq!(
+            page.pixels_len,
+            page.width as usize * page.height as usize * 4
+        );
     }
 
     // Frame counts + render.
@@ -866,21 +912,13 @@ fn spine_create_load_pages_counts_render_sinks_dispose() {
     let tag = c("surprised");
     let kind = c("motion");
     assert_eq!(
-        unsafe {
-            airi_render_set_emotion(
-                g.0, h, tag.as_ptr(), kind.as_ptr(), 0.6, 11, -555
-            )
-        },
+        unsafe { airi_render_set_emotion(g.0, h, tag.as_ptr(), kind.as_ptr(), 0.6, 11, -555) },
         0
     );
     let (mut ot, mut ok) = (std::ptr::null(), std::ptr::null());
     let (mut inten, mut seq, mut ts) = (0.0f32, 0u64, 0i64);
     assert_eq!(
-        unsafe {
-            airi_render_get_emotion(
-                g.0, h, &mut ot, &mut ok, &mut inten, &mut seq, &mut ts
-            )
-        },
+        unsafe { airi_render_get_emotion(g.0, h, &mut ot, &mut ok, &mut inten, &mut seq, &mut ts) },
         0
     );
     assert_eq!(txt(ot), "surprised");
@@ -890,23 +928,20 @@ fn spine_create_load_pages_counts_render_sinks_dispose() {
 
     assert_eq!(unsafe { airi_render_set_ambient_phase(g.0, h, 0.9) }, 0);
     let mut phase = 0.0f32;
-    assert_eq!(unsafe { airi_render_get_ambient_phase(g.0, h, &mut phase) }, 0);
+    assert_eq!(
+        unsafe { airi_render_get_ambient_phase(g.0, h, &mut phase) },
+        0
+    );
     assert!((phase - 0.9).abs() < 1e-6);
 
     // Visemes: five-vowel burst round-trip (Spine maps to lip-sync max).
     assert_eq!(
-        unsafe {
-            airi_render_set_visemes(
-                g.0, h, 0.1, 0.2, 0.3, 0.4, 0.5
-            )
-        },
+        unsafe { airi_render_set_visemes(g.0, h, 0.1, 0.2, 0.3, 0.4, 0.5) },
         0
     );
     let (mut aa, mut ih, mut ou, mut ee, mut oh) = (0.0f32, 0.0, 0.0, 0.0, 0.0);
     assert_eq!(
-        unsafe {
-            airi_render_get_visemes(g.0, h, &mut aa, &mut ih, &mut ou, &mut ee, &mut oh)
-        },
+        unsafe { airi_render_get_visemes(g.0, h, &mut aa, &mut ih, &mut ou, &mut ee, &mut oh) },
         0
     );
     assert!((aa - 0.1).abs() < 1e-6);
@@ -921,12 +956,25 @@ fn spine_create_load_pages_counts_render_sinks_dispose() {
     assert_eq!(unsafe { airi_render_get_lip_sync(g.0, bogus, &mut w) }, 2);
     assert_eq!(
         unsafe {
-            airi_render_render(g.0, bogus, 0.0, std::ptr::null_mut(), 0, std::ptr::null_mut(), 0, std::ptr::null_mut(), 0)
+            airi_render_render(
+                g.0,
+                bogus,
+                0.0,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                0,
+            )
         },
         2
     );
     let mut c7 = 77usize;
-    assert_eq!(unsafe { airi_render_pages(g.0, bogus, std::ptr::null_mut(), 0, &mut c7) }, 2);
+    assert_eq!(
+        unsafe { airi_render_pages(g.0, bogus, std::ptr::null_mut(), 0, &mut c7) },
+        2
+    );
     assert_eq!(c7, 77);
 
     // Dispose is idempotent and releases every minted texture exactly once.
@@ -935,7 +983,11 @@ fn spine_create_load_pages_counts_render_sinks_dispose() {
     assert_eq!(unsafe { airi_render_dispose(g.0, h) }, 0);
     assert_eq!(released(state), registered);
     assert_eq!(unsafe { airi_render_dispose(g.0, h) }, 0);
-    assert_eq!(released(state), registered, "second dispose releases nothing");
+    assert_eq!(
+        released(state),
+        registered,
+        "second dispose releases nothing"
+    );
 
     drop(g);
     reclaim(state);
@@ -982,21 +1034,13 @@ fn mmd_create_load_pages_counts_render_sinks_dispose() {
     let tag = c("neutral");
     let kind = c("expression");
     assert_eq!(
-        unsafe {
-            airi_mmd_set_emotion(
-                g.0, h, tag.as_ptr(), kind.as_ptr(), 2.5, 3, 777
-            )
-        },
+        unsafe { airi_mmd_set_emotion(g.0, h, tag.as_ptr(), kind.as_ptr(), 2.5, 3, 777) },
         0
     );
     let (mut ot, mut ok) = (std::ptr::null(), std::ptr::null());
     let (mut inten, mut seq, mut ts) = (0.0f32, 0u64, 0i64);
     assert_eq!(
-        unsafe {
-            airi_mmd_get_emotion(
-                g.0, h, &mut ot, &mut ok, &mut inten, &mut seq, &mut ts
-            )
-        },
+        unsafe { airi_mmd_get_emotion(g.0, h, &mut ot, &mut ok, &mut inten, &mut seq, &mut ts) },
         0
     );
     assert_eq!(txt(ot), "neutral");
@@ -1015,12 +1059,25 @@ fn mmd_create_load_pages_counts_render_sinks_dispose() {
     assert_eq!(unsafe { airi_mmd_get_lip_sync(g.0, bogus, &mut w) }, 1);
     assert_eq!(
         unsafe {
-            airi_mmd_render(g.0, bogus, 0.0, std::ptr::null_mut(), 0, std::ptr::null_mut(), 0, std::ptr::null_mut(), 0)
+            airi_mmd_render(
+                g.0,
+                bogus,
+                0.0,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                0,
+            )
         },
         1
     );
     let mut c7 = 77usize;
-    assert_eq!(unsafe { airi_mmd_pages(g.0, bogus, std::ptr::null_mut(), 0, &mut c7) }, 1);
+    assert_eq!(
+        unsafe { airi_mmd_pages(g.0, bogus, std::ptr::null_mut(), 0, &mut c7) },
+        1
+    );
     assert_eq!(c7, 77);
 
     // Dispose is idempotent and releases every minted texture exactly once.
@@ -1029,7 +1086,11 @@ fn mmd_create_load_pages_counts_render_sinks_dispose() {
     assert_eq!(unsafe { airi_mmd_dispose(g.0, h) }, 0);
     assert_eq!(released(state), registered);
     assert_eq!(unsafe { airi_mmd_dispose(g.0, h) }, 0);
-    assert_eq!(released(state), registered, "second dispose releases nothing");
+    assert_eq!(
+        released(state),
+        registered,
+        "second dispose releases nothing"
+    );
 
     drop(g);
     reclaim(state);
@@ -1043,12 +1104,24 @@ fn live2d_unavailable_without_core_loud_errors() {
     assert_eq!(unsafe { airi_live2d_is_available(g.0) }, 0);
 
     // Load fails loudly with "Cubism Core not present" and mints nothing.
-    let mut h = Handle { id: 5, texture_id: 5 };
+    let mut h = Handle {
+        id: 5,
+        texture_id: 5,
+    };
     let rc = unsafe {
-        airi_live2d_load_with_options(g.0, c("/any/model3.json").as_ptr(), std::ptr::null(), &mut h)
+        airi_live2d_load_with_options(
+            g.0,
+            c("/any/model3.json").as_ptr(),
+            std::ptr::null(),
+            &mut h,
+        )
     };
     assert_ne!(rc, 0, "live2d load must fail without Core");
-    assert_eq!((h.id, h.texture_id), (5, 5), "failed load must not write the handle");
+    assert_eq!(
+        (h.id, h.texture_id),
+        (5, 5),
+        "failed load must not write the handle"
+    );
     assert!(
         err(&g).contains("Cubism Core not present"),
         "unexpected error: {}",
@@ -1064,7 +1137,13 @@ fn live2d_unavailable_without_core_loud_errors() {
     assert_eq!(
         unsafe {
             airi_live2d_set_emotion(
-                g.0, bogus, c("happy").as_ptr(), c("emotion").as_ptr(), 0.5, 1, 2
+                g.0,
+                bogus,
+                c("happy").as_ptr(),
+                c("emotion").as_ptr(),
+                0.5,
+                1,
+                2,
             )
         },
         1
@@ -1072,15 +1151,23 @@ fn live2d_unavailable_without_core_loud_errors() {
     assert_eq!(unsafe { airi_live2d_set_ambient_phase(g.0, bogus, 0.5) }, 1);
     assert_eq!(
         unsafe {
-            airi_live2d_render(g.0, bogus, 0.0, std::ptr::null_mut(), 0, std::ptr::null_mut(), 0, std::ptr::null_mut(), 0)
+            airi_live2d_render(
+                g.0,
+                bogus,
+                0.0,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                0,
+            )
         },
         1
     );
     let mut c7 = 77usize;
     assert_eq!(
-        unsafe {
-            airi_live2d_pages(g.0, bogus, std::ptr::null_mut(), 0, &mut c7)
-        },
+        unsafe { airi_live2d_pages(g.0, bogus, std::ptr::null_mut(), 0, &mut c7) },
         1
     );
     assert_eq!(c7, 0, "live2d pages zeroes count on unknown handle");
@@ -1110,27 +1197,40 @@ fn invalid_handle_rejected_on_all_entry_points() {
     assert_eq!(unsafe { airi_render_set_lip_sync(g.0, bogus, 0.5) }, 2);
     assert_eq!(unsafe { airi_render_get_lip_sync(g.0, bogus, &mut w) }, 2);
     assert_eq!(
-        unsafe {
-            airi_render_set_emotion(
-                g.0, bogus, c("x").as_ptr(), c("y").as_ptr(), 0.5, 1, 1
-            )
-        },
+        unsafe { airi_render_set_emotion(g.0, bogus, c("x").as_ptr(), c("y").as_ptr(), 0.5, 1, 1) },
         2
     );
     assert_eq!(unsafe { airi_render_set_ambient_phase(g.0, bogus, 0.5) }, 2);
     assert_eq!(
         unsafe {
-            airi_render_render(g.0, bogus, 0.0, std::ptr::null_mut(), 0, std::ptr::null_mut(), 0, std::ptr::null_mut(), 0)
+            airi_render_render(
+                g.0,
+                bogus,
+                0.0,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                0,
+            )
         },
         2
     );
     let mut c7 = 77usize;
-    assert_eq!(unsafe { airi_render_pages(g.0, bogus, std::ptr::null_mut(), 0, &mut c7) }, 2);
+    assert_eq!(
+        unsafe { airi_render_pages(g.0, bogus, std::ptr::null_mut(), 0, &mut c7) },
+        2
+    );
     assert_eq!(c7, 77);
     // dispose of unknown handle is idempotent success (rc 0).
     assert_eq!(unsafe { airi_render_dispose(g.0, bogus) }, 0);
     assert_eq!(unsafe { airi_render_dispose(g.0, bogus) }, 0);
-    assert_eq!(released(state), 0, "bogus dispose must not release live textures");
+    assert_eq!(
+        released(state),
+        0,
+        "bogus dispose must not release live textures"
+    );
     assert_eq!(unsafe { airi_render_dispose(g.0, h) }, 0);
     assert_eq!(released(state), 1);
 
@@ -1147,7 +1247,11 @@ fn dispose_idempotent_blocks_subsequent_verbs() {
     let h = load_vrm(&g, PathBuf::from(&vrm_path).as_path());
 
     assert_eq!(unsafe { airi_vrm_dispose(g.0, h) }, 0);
-    assert_eq!(unsafe { airi_vrm_dispose(g.0, h) }, 0, "second dispose is idempotent");
+    assert_eq!(
+        unsafe { airi_vrm_dispose(g.0, h) },
+        0,
+        "second dispose is idempotent"
+    );
     assert_eq!(released(state), minted(state), "all textures released");
 
     // After dispose the handle is unknown everywhere.
@@ -1156,12 +1260,25 @@ fn dispose_idempotent_blocks_subsequent_verbs() {
     assert_eq!(unsafe { airi_vrm_get_lip_sync(g.0, h, &mut w) }, 1);
     assert_eq!(
         unsafe {
-            airi_vrm_render(g.0, h, 0.0, std::ptr::null_mut(), 0, std::ptr::null_mut(), 0, std::ptr::null_mut(), 0)
+            airi_vrm_render(
+                g.0,
+                h,
+                0.0,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                0,
+            )
         },
         1
     );
     let mut c7 = 77usize;
-    assert_eq!(unsafe { airi_vrm_pages(g.0, h, std::ptr::null_mut(), 0, &mut c7) }, 1);
+    assert_eq!(
+        unsafe { airi_vrm_pages(g.0, h, std::ptr::null_mut(), 0, &mut c7) },
+        1
+    );
     assert_eq!(c7, 77);
 
     drop(g);
@@ -1199,7 +1316,10 @@ fn destroy_releases_all_live_textures_exactly_once() {
         let _h3 = load_vrm(&g2, PathBuf::from(&vrm_path).as_path());
         let _h4 = load_vrm(&g2, PathBuf::from(&vrm_path).as_path());
         let minted_total = minted(state2);
-        assert!(minted_total >= 2, "each VRM model mints at least one texture");
+        assert!(
+            minted_total >= 2,
+            "each VRM model mints at least one texture"
+        );
         // Drop g2 -> destroy releases all textures, exactly once each.
         drop(g2);
         assert_eq!(released(state2), minted_total, "all VRM textures released");
@@ -1216,11 +1336,7 @@ fn sinks_roundtrip_clamp_on_all_kinds() {
     let vrm_path = vrm_path.path().to_str().unwrap().to_string();
     let mmd_path = write_pmx_model(_dir.path());
 
-    let cases: Vec<(i32, &str)> = vec![
-        (KIND_SPINE, "spine"),
-        (KIND_VRM, "vrm"),
-        (KIND_MMD, "mmd"),
-    ];
+    let cases: Vec<(i32, &str)> = vec![(KIND_SPINE, "spine"), (KIND_VRM, "vrm"), (KIND_MMD, "mmd")];
     for (kind, label) in cases {
         let (g, state) = make_backend(kind);
         let h = match kind {
@@ -1231,12 +1347,7 @@ fn sinks_roundtrip_clamp_on_all_kinds() {
         };
         let mut w = 0.0f32;
         // Lip sync: clamp at both ends; NaN collapses to 0.
-        for (set, want) in [
-            (-1.0f32, 0.0f32),
-            (2.0, 1.0),
-            (0.42, 0.42),
-            (f32::NAN, 0.0),
-        ] {
+        for (set, want) in [(-1.0f32, 0.0f32), (2.0, 1.0), (0.42, 0.42), (f32::NAN, 0.0)] {
             let rc = match kind {
                 KIND_VRM => unsafe { airi_vrm_set_lip_sync(g.0, h, set) },
                 KIND_MMD => unsafe { airi_mmd_set_lip_sync(g.0, h, set) },
@@ -1284,7 +1395,7 @@ fn sinks_roundtrip_clamp_on_all_kinds() {
             },
         };
         assert_eq!(get, 0, "{label} get_emotion");
-assert_eq!(txt(ot), "happy", "{label} emotion tag");
+        assert_eq!(txt(ot), "happy", "{label} emotion tag");
         assert_eq!(txt(ok), "kind");
         assert!((inten - 1.0).abs() < 1e-6, "{label} intensity clamps to 1");
         assert_eq!((seq, ts), (9, 900));
@@ -1309,7 +1420,10 @@ assert_eq!(txt(ot), "happy", "{label} emotion tag");
             0,
             "{label} get_ambient_phase"
         );
-        assert!((phase - 1.0).abs() < 1e-6, "{label} ambient clamps to 1, got {phase}");
+        assert!(
+            (phase - 1.0).abs() < 1e-6,
+            "{label} ambient clamps to 1, got {phase}"
+        );
 
         drop(g);
         reclaim(state);
@@ -1325,9 +1439,7 @@ fn motion_cue_play_stop_get_active_on_spine() {
 
     // play_motion("idle#loop", loop=-1) plays the built-in idle animation.
     assert_eq!(
-        unsafe {
-            airi_render_play_motion(g.0, h, c("idle#loop").as_ptr(), -1, 0.5, 1.0)
-        },
+        unsafe { airi_render_play_motion(g.0, h, c("idle#loop").as_ptr(), -1, 0.5, 1.0) },
         0,
         "spine play_motion: {}",
         err(&g)
@@ -1335,9 +1447,7 @@ fn motion_cue_play_stop_get_active_on_spine() {
     let (mut name, mut loop_) = (std::ptr::null(), 0i32);
     let (mut cf, mut ts) = (0.0f32, 0.0f32);
     assert_eq!(
-        unsafe {
-            airi_render_get_active_motion(g.0, h, &mut name, &mut loop_, &mut cf, &mut ts)
-        },
+        unsafe { airi_render_get_active_motion(g.0, h, &mut name, &mut loop_, &mut cf, &mut ts) },
         0,
         "spine get_active_motion: {}",
         err(&g)
@@ -1378,9 +1488,7 @@ fn motion_cue_play_stop_get_active_on_spine() {
 
     // Unknown motion name fails loudly.
     assert_eq!(
-        unsafe {
-            airi_render_play_motion(g.0, h, c("no-such-animation").as_ptr(), 0, 0.3, 1.0)
-        },
+        unsafe { airi_render_play_motion(g.0, h, c("no-such-animation").as_ptr(), 0, 0.3, 1.0) },
         1,
         "spine play_motion unknown name must fail"
     );
@@ -1393,9 +1501,7 @@ fn motion_cue_play_stop_get_active_on_spine() {
     // Invalid handle is rejected.
     let bogus = unknown();
     assert_eq!(
-        unsafe {
-            airi_render_play_motion(g.0, bogus, c("idle").as_ptr(), 0, 0.3, 1.0)
-        },
+        unsafe { airi_render_play_motion(g.0, bogus, c("idle").as_ptr(), 0, 0.3, 1.0) },
         1,
         "spine play_motion on bogus handle"
     );

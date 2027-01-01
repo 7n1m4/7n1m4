@@ -36,14 +36,28 @@ fn initial_state_is_deterministic_and_fully_armed() {
     assert_eq!(a.paused_by(), "");
     assert!(!a.lockdown_active());
     for s in Source::ALL {
-        assert!(a.effective_armed(s), "{} must be armed in fresh state", s.name());
-        assert_eq!(a.effective_armed(s), d.effective_armed(s), "{} fresh vs Default must agree", s.name());
+        assert!(
+            a.effective_armed(s),
+            "{} must be armed in fresh state",
+            s.name()
+        );
+        assert_eq!(
+            a.effective_armed(s),
+            d.effective_armed(s),
+            "{} fresh vs Default must agree",
+            s.name()
+        );
     }
     let v = a.sources_json();
     let obj = v.as_object().expect("sources_json must be an object");
     assert_eq!(obj.len(), 7);
     for s in Source::ALL {
-        assert_eq!(v[s.name()], serde_json::json!(true), "{} key must be true initially", s.name());
+        assert_eq!(
+            v[s.name()],
+            serde_json::json!(true),
+            "{} key must be true initially",
+            s.name()
+        );
     }
 }
 
@@ -58,7 +72,11 @@ fn pause_kill_switch_disarms_all_and_resume_restores_armed_sources() {
     assert!(a.user_paused());
     assert_eq!(a.paused_by(), "user");
     for s in Source::ALL {
-        assert!(!a.effective_armed(s), "{} must be disarmed while paused", s.name());
+        assert!(
+            !a.effective_armed(s),
+            "{} must be disarmed while paused",
+            s.name()
+        );
     }
     assert!(a.pause(false));
     assert!(!a.user_paused());
@@ -105,7 +123,11 @@ fn sleep_lock_lockdown_requires_both_reasons_cleared() {
         assert!(a.paused());
         assert_eq!(a.paused_by(), "lockdown");
         for s in Source::ALL {
-            assert!(!a.effective_armed(s), "{} disarmed while any lockdown reason active", s.name());
+            assert!(
+                !a.effective_armed(s),
+                "{} disarmed while any lockdown reason active",
+                s.name()
+            );
         }
         assert!(!a.lockdown_end(first_end));
         assert!(a.lockdown_active());
@@ -115,7 +137,11 @@ fn sleep_lock_lockdown_requires_both_reasons_cleared() {
         assert!(!a.paused());
         assert_eq!(a.paused_by(), "");
         for s in Source::ALL {
-            assert!(a.effective_armed(s), "{} re-armed after both reasons cleared", s.name());
+            assert!(
+                a.effective_armed(s),
+                "{} re-armed after both reasons cleared",
+                s.name()
+            );
         }
     }
 }
@@ -158,7 +184,10 @@ fn unlock_rearm_respects_explicit_user_pause_and_per_source_survives() {
     a.pause(true);
     a.lockdown_begin(LockdownReason::Locked);
     a.lockdown_end(LockdownReason::Locked);
-    assert!(!a.effective_armed(Source::Sleep), "user pause must win over unlock re-arm");
+    assert!(
+        !a.effective_armed(Source::Sleep),
+        "user pause must win over unlock re-arm"
+    );
     assert!(a.paused());
     assert_eq!(a.paused_by(), "user");
 
@@ -166,10 +195,16 @@ fn unlock_rearm_respects_explicit_user_pause_and_per_source_survives() {
     a.set_source(Source::Power, false);
     assert!(!a.effective_armed(Source::Power));
     a.pause(false);
-    assert!(!a.effective_armed(Source::Power), "per-source disarm survives resume");
+    assert!(
+        !a.effective_armed(Source::Power),
+        "per-source disarm survives resume"
+    );
     a.lockdown_begin(LockdownReason::Locked);
     a.lockdown_end(LockdownReason::Locked);
-    assert!(!a.effective_armed(Source::Power), "per-source disarm survives lockdown cycle");
+    assert!(
+        !a.effective_armed(Source::Power),
+        "per-source disarm survives lockdown cycle"
+    );
     assert!(a.effective_armed(Source::Media));
 }
 
@@ -179,7 +214,11 @@ fn unlock_rearm_respects_explicit_user_pause_and_per_source_survives() {
 fn every_source_toggles_independently_including_power() {
     let mut a = fresh();
     for target in Source::ALL {
-        assert!(a.set_source(target, false), "{} initial disarm reports change", target.name());
+        assert!(
+            a.set_source(target, false),
+            "{} initial disarm reports change",
+            target.name()
+        );
         for s in Source::ALL {
             let expected = a.sources_json()[s.name()] == serde_json::json!(true);
             assert_eq!(

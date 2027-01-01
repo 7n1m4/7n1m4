@@ -6,9 +6,7 @@
 //! Covers morph weight clamping ([0,1] neutral default), empty target meshes,
 //! zero weight no-op, and finite vertex offsets.
 
-use anima_render::vrm::doc::{
-    ExprPreset1, Expressions1, MorphBind1, Vrm1, VrmExtensions,
-};
+use anima_render::vrm::doc::{ExprPreset1, Expressions1, MorphBind1, Vrm1, VrmExtensions};
 use anima_render::vrm::morph::{collect_morph_targets, MorphTarget};
 use anima_render::vrm::VrmDocument;
 
@@ -67,7 +65,10 @@ fn collected_weights_start_neutral_in_unit_interval() {
         serde_json::json!([{"mesh": 0}]),
         &[0.0, 0.0, 0.0, 3.0, 0.0, 0.0],
         VrmExtensions {
-            vrm1: Some(Vrm1 { expressions, ..Default::default() }),
+            vrm1: Some(Vrm1 {
+                expressions,
+                ..Default::default()
+            }),
             ..Default::default()
         },
     );
@@ -90,7 +91,10 @@ fn empty_mesh_no_primitives_yields_no_targets() {
         serde_json::json!([{"mesh": 0}]),
         &[],
         VrmExtensions {
-            vrm1: Some(Vrm1 { expressions, ..Default::default() }),
+            vrm1: Some(Vrm1 {
+                expressions,
+                ..Default::default()
+            }),
             ..Default::default()
         },
     );
@@ -110,7 +114,10 @@ fn primitive_no_targets_yields_no_targets() {
         serde_json::json!([{"mesh": 0}]),
         &[0.0, 0.0, 0.0],
         VrmExtensions {
-            vrm1: Some(Vrm1 { expressions, ..Default::default() }),
+            vrm1: Some(Vrm1 {
+                expressions,
+                ..Default::default()
+            }),
             ..Default::default()
         },
     );
@@ -236,7 +243,10 @@ fn finite_vertex_offsets_preserved_exactly() {
             0.25, -0.5, 1.25, // vertex 0 delta
         ],
         VrmExtensions {
-            vrm1: Some(Vrm1 { expressions, ..Default::default() }),
+            vrm1: Some(Vrm1 {
+                expressions,
+                ..Default::default()
+            }),
             ..Default::default()
         },
     );
@@ -275,7 +285,10 @@ fn finite_normal_offsets_match_position_count() {
             0.0, 0.0, 1.0, // target NORMAL (1 vertex)
         ],
         VrmExtensions {
-            vrm1: Some(Vrm1 { expressions, ..Default::default() }),
+            vrm1: Some(Vrm1 {
+                expressions,
+                ..Default::default()
+            }),
             ..Default::default()
         },
     );

@@ -9,7 +9,7 @@
 //! Only the public API is exercised.
 
 use anima_channel::dispatch::{RpcContext, RpcError, RpcRegistry};
-use anima_channel::session::{CloseInfo, CLOSE_POLICY_VIOLATION, Session, SessionOutcome};
+use anima_channel::session::{CloseInfo, Session, SessionOutcome, CLOSE_POLICY_VIOLATION};
 use anima_channel::wire::{GatewayAuthReply, GatewayConfigReply};
 use serde_json::json;
 
@@ -99,14 +99,21 @@ fn unknown_method_returns_typed_rpc_unknown_method() {
     let err = RpcRegistry::dispatch(&ctx, "stage.move", &json!({}), &handlers).unwrap_err();
     assert_eq!(err.code(), "rpc_unknown_method");
     assert!(err.message().contains("stage.move"));
-    assert_eq!(RpcError::unknown_method("nope.such.method").code(), "rpc_unknown_method");
+    assert_eq!(
+        RpcError::unknown_method("nope.such.method").code(),
+        "rpc_unknown_method"
+    );
 }
 
 #[test]
 fn unregistered_renderer_method_returns_rpc_not_implemented() {
     let ctx = RpcContext::new("127.0.0.1", 6121);
     let handlers = std::sync::Arc::new(anima_channel::dispatch::RendererHandlers::new());
-    for action in ["renderer.getModels", "renderer.dispatch", "renderer.whatever"] {
+    for action in [
+        "renderer.getModels",
+        "renderer.dispatch",
+        "renderer.whatever",
+    ] {
         let err = RpcRegistry::dispatch(&ctx, action, &json!({}), &handlers).unwrap_err();
         assert_eq!(err.code(), "rpc_not_implemented", "action {action}");
         assert!(err.message().contains(action));
@@ -119,9 +126,8 @@ fn unregistered_renderer_method_returns_rpc_not_implemented() {
 #[test]
 fn rpc_id_echoed_verbatim_string_through_session_reply() {
     let mut s = authenticated_session();
-    let out = s.handle_text(
-        r#"{"type":"rpc","action":"runtime.ping","payload":{},"id":"client-msg-42"}"#,
-    );
+    let out = s
+        .handle_text(r#"{"type":"rpc","action":"runtime.ping","payload":{},"id":"client-msg-42"}"#);
     let replies = outcome_replies(&out);
     assert_eq!(replies[0]["ok"], json!(true));
     assert_eq!(replies[0]["id"], json!("client-msg-42"));
@@ -139,9 +145,8 @@ fn rpc_id_echoed_verbatim_number_through_session_reply() {
 #[test]
 fn rpc_id_echoed_verbatim_object_through_session_reply() {
     let mut s = authenticated_session();
-    let out = s.handle_text(
-        r#"{"type":"rpc","action":"gateway.auth","id":{"turn":3,"actor":"daemon"}}"#,
-    );
+    let out =
+        s.handle_text(r#"{"type":"rpc","action":"gateway.auth","id":{"turn":3,"actor":"daemon"}}"#);
     let replies = outcome_replies(&out);
     assert_eq!(replies[0]["ok"], json!(true));
     assert_eq!(replies[0]["id"], json!({"turn": 3, "actor": "daemon"}));
@@ -189,8 +194,7 @@ fn non_object_payload_returns_rpc_bad_payload_before_handler_runs() {
     let ctx = RpcContext::new("127.0.0.1", 6121);
     let handlers = std::sync::Arc::new(anima_channel::dispatch::RendererHandlers::new());
     for payload in [json!(5), json!("text"), json!(true), json!([1, 2])] {
-        let err = RpcRegistry::dispatch(&ctx, "runtime.ping", &payload, &handlers)
-            .unwrap_err();
+        let err = RpcRegistry::dispatch(&ctx, "runtime.ping", &payload, &handlers).unwrap_err();
         assert_eq!(err.code(), "rpc_bad_payload", "payload {payload}");
     }
     // Null and object payloads are accepted.
@@ -201,4 +205,3 @@ fn non_object_payload_returns_rpc_bad_payload_before_handler_runs() {
         );
     }
 }
-

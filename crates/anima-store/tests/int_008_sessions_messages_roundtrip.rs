@@ -13,7 +13,7 @@
 use std::path::Path;
 
 use anima_store::{
-    Database, MessageRepo, retag_universe, SessionRepo, StoredMessage, StoredSession,
+    retag_universe, Database, MessageRepo, SessionRepo, StoredMessage, StoredSession,
 };
 
 fn db_in_tmp(name: &str) -> (Database, std::path::PathBuf) {
@@ -105,7 +105,13 @@ fn session_create_list_get_and_update() {
     // Update title + metadata bumps updated_at.
     let before = repo.get("s1").unwrap().unwrap().updated_at;
     std::thread::sleep(std::time::Duration::from_millis(2));
-    let updated = repo.update("s1", Some("Alpha Two"), Some(&serde_json::json!({"k": "v"}))).unwrap();
+    let updated = repo
+        .update(
+            "s1",
+            Some("Alpha Two"),
+            Some(&serde_json::json!({"k": "v"})),
+        )
+        .unwrap();
     assert!(updated);
     let got = repo.get("s1").unwrap().unwrap();
     assert!(got.updated_at > before);
@@ -218,7 +224,14 @@ fn message_pagination_cursor_never_skips_or_repeats() {
     create_session(&db, "s1", "Alpha");
     // Tie timestamps on purpose to exercise the rowid tie-break.
     for i in 1..=7 {
-        insert_message(&db, "s1", &format!("m{i}"), "user", &format!("msg {i}"), 1000);
+        insert_message(
+            &db,
+            "s1",
+            &format!("m{i}"),
+            "user",
+            &format!("msg {i}"),
+            1000,
+        );
     }
 
     let mut all = Vec::new();
@@ -304,35 +317,87 @@ fn fork_session_copies_messages_in_order() {
     let messages = MessageRepo::new(db.clone());
 
     create_session(&db, "src", "Source");
-    insert_message(&db, "src", "a", "user", "one", 100);
+    insert_message_with_meta(
+        &db,
+        "src",
+        "a",
+        "user",
+        "one",
+        100,
+        &serde_json::json!({"k": 1}),
+    );
     insert_message(&db, "src", "b", "assistant", "two", 200);
     insert_message(&db, "src", "c", "user", "three", 300);
+    sessions
+        .update("src", None, Some(&serde_json::json!({"pinned": true})))
+        .unwrap();
 
-    // Fork: create a new session and replay the source's messages into it,
-    // preserving order and content.
-    create_session(&db, "fork", "Fork of Source");
+    // Fork-style copy through the public repo API: the store exposes no fork
+    // verb (`anima-runtime::sessions::fork_session` owns it), so this keeps
+    // the storage contract — ordered payloads, fresh message ids, untouched
+    // source — as regression coverage.
+    let source_session = sessions.get("src").unwrap().unwrap();
+    create_session(&db, "fork", &source_session.title);
+    sessions
+        .update("fork", None, Some(&source_session.metadata))
+        .unwrap();
     for m in messages.list("src").unwrap() {
-        MessageRepo::new(db.clone()).insert(&StoredMessage {
-            id: format!("fork-{}", m.id),
-            session_id: "fork".to_string(),
-            role: m.role.clone(),
-            content: m.content.clone(),
-            created_at: m.created_at,
-            metadata: m.metadata.clone(),
-        }).expect("fork insert");
+        insert_message_with_meta(
+            &db,
+            "fork",
+            &format!("fork-{}", m.id),
+            &m.role,
+            &m.content,
+            m.created_at,
+            &m.metadata,
+        );
     }
 
     let forked = messages.list("fork").unwrap();
     assert_eq!(
-        forked.iter().map(|m| m.content.as_str()).collect::<Vec<_>>(),
+        forked
+            .iter()
+            .map(|m| m.content.as_str())
+            .collect::<Vec<_>>(),
         vec!["one", "two", "three"]
     );
+    // Roles, ordering timestamps and metadata payloads are copied verbatim.
     assert_eq!(
-        sessions.get("fork").unwrap().unwrap().title,
-        "Fork of Source"
+        forked.iter().map(|m| m.role.as_str()).collect::<Vec<_>>(),
+        vec!["user", "assistant", "user"]
     );
-    // Source untouched.
-    assert_eq!(messages.list("src").unwrap().len(), 3);
+    assert_eq!(
+        forked.iter().map(|m| m.created_at).collect::<Vec<_>>(),
+        vec![100, 200, 300]
+    );
+    assert_eq!(forked[0].metadata, serde_json::json!({"k": 1}));
+    assert_eq!(forked[1].metadata, serde_json::json!({}));
+    // Forked messages carry fresh identities.
+    assert!(forked
+        .iter()
+        .all(|m| !["a", "b", "c"].contains(&m.id.as_str())));
+    assert_eq!(
+        forked
+            .iter()
+            .map(|m| m.session_id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["fork", "fork", "fork"]
+    );
+    // The fork inherits the source title and metadata byte-for-byte.
+    let fork = sessions.get("fork").unwrap().unwrap();
+    assert_eq!(fork.title, "Source");
+    assert_eq!(fork.metadata, serde_json::json!({"pinned": true}));
+    // Source untouched: same count, rows and metadata.
+    let source = messages.list("src").unwrap();
+    assert_eq!(source.len(), 3);
+    assert_eq!(
+        source.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
+        vec!["a", "b", "c"]
+    );
+    assert_eq!(
+        sessions.get("src").unwrap().unwrap().metadata,
+        serde_json::json!({"pinned": true})
+    );
 
     remove_db(&path);
 }
@@ -371,7 +436,9 @@ fn retag_universe_is_noop_on_session_scoped_rows() {
 
     // retag_universe operates on journal_entries/summaries/echo_chips
     // universe_id, not sessions. Sessions and messages are unaffected.
-    let artifacts = db.with_connection(|conn| retag_universe(conn, "old-uni", "new-uni")).unwrap();
+    let artifacts = db
+        .with_connection(|conn| retag_universe(conn, "old-uni", "new-uni"))
+        .unwrap();
     assert_eq!(artifacts, anima_store::RetaggedArtifacts::default());
 
     create_session(&db, "s1", "Alpha");

@@ -254,7 +254,10 @@ mod tdd_w079_tests {
         assert!(!first.id.is_empty());
         assert!(!second.id.is_empty());
         assert_ne!(first.id, second.id);
-        assert_eq!(ids(&svc.recent(10)), vec![second.id.clone(), first.id.clone()]);
+        assert_eq!(
+            ids(&svc.recent(10)),
+            vec![second.id.clone(), first.id.clone()]
+        );
     }
 
     #[test]
@@ -292,8 +295,16 @@ mod tdd_w079_tests {
         let svc = EventLogService::new();
         let stored = svc.append(event("ts-explicit", 1_700_000_000_000, "2023"));
         assert_eq!(stored.timestamp, 1_700_000_000_000);
-        assert!(stored.iso_time.contains("2023-11-14"), "iso={}", stored.iso_time);
-        assert!(stored.iso_time.contains("22:13:20"), "iso={}", stored.iso_time);
+        assert!(
+            stored.iso_time.contains("2023-11-14"),
+            "iso={}",
+            stored.iso_time
+        );
+        assert!(
+            stored.iso_time.contains("22:13:20"),
+            "iso={}",
+            stored.iso_time
+        );
     }
 
     #[test]
@@ -436,7 +447,11 @@ mod tdd_w079_tests {
     fn append_evicts_oldest_beyond_500_cap() {
         let svc = EventLogService::new();
         for i in 0..505 {
-            svc.append(event(&format!("ev-{i}"), 1_700_000_000_000 + i64::from(i), "bulk"));
+            svc.append(event(
+                &format!("ev-{i}"),
+                1_700_000_000_000 + i64::from(i),
+                "bulk",
+            ));
         }
         let all = svc.recent(usize::MAX);
         assert_eq!(all.len(), 500);
@@ -556,7 +571,10 @@ mod tdd_w079_tests {
     #[test]
     fn time_helpers_truncate_milliseconds_toward_epoch_second() {
         assert_eq!(iso_time(1_700_000_000_999), iso_time(1_700_000_000_000));
-        assert_eq!(format_time(1_700_000_000_999), format_time(1_700_000_000_000));
+        assert_eq!(
+            format_time(1_700_000_000_999),
+            format_time(1_700_000_000_000)
+        );
         assert_eq!(iso_time(-999), iso_time(0));
         assert_eq!(format_time(-999), format_time(0));
         assert_eq!(format_time(-1_500), format_time(-1_000));
@@ -565,8 +583,16 @@ mod tdd_w079_tests {
 
     #[test]
     fn time_helpers_cover_negative_timestamps_before_epoch() {
-        assert!(iso_time(-1_000).contains("1969-12-31"), "{}", iso_time(-1_000));
-        assert!(iso_time(-1_000).contains("23:59:59"), "{}", iso_time(-1_000));
+        assert!(
+            iso_time(-1_000).contains("1969-12-31"),
+            "{}",
+            iso_time(-1_000)
+        );
+        assert!(
+            iso_time(-1_000).contains("23:59:59"),
+            "{}",
+            iso_time(-1_000)
+        );
         assert!(format_time(-1_000).contains("23:59:59"));
         assert!(iso_time(-61_000).contains("1969-12-31"));
         assert!(format_time(-61_000).contains("23:58:59"));
@@ -644,7 +670,18 @@ mod tdd_w079_tests {
         let e = event("id-1", 42, "hello");
         let value = serde_json::to_value(&e).expect("event to value");
         let obj = value.as_object().expect("event object");
-        for key in ["id", "timestamp", "isoTime", "category", "type", "source", "textSummary", "autonomous", "payload", "inspectable"] {
+        for key in [
+            "id",
+            "timestamp",
+            "isoTime",
+            "category",
+            "type",
+            "source",
+            "textSummary",
+            "autonomous",
+            "payload",
+            "inspectable",
+        ] {
             assert!(obj.contains_key(key), "missing {key} in {obj:?}");
         }
         assert_eq!(obj.get("isoTime"), Some(&serde_json::json!("")));
@@ -674,7 +711,8 @@ mod tdd_w079_tests {
 
     #[test]
     fn serde_minimal_event_only_requires_category() {
-        let e: AiriSystemEvent = serde_json::from_str(r#"{"category":"chat"}"#).expect("minimal event");
+        let e: AiriSystemEvent =
+            serde_json::from_str(r#"{"category":"chat"}"#).expect("minimal event");
         assert_eq!(e.id, "");
         assert_eq!(e.timestamp, 0);
         assert_eq!(e.iso_time, "");
@@ -717,7 +755,10 @@ mod tdd_w079_tests {
     fn serde_rejects_unknown_or_missing_category_and_bad_timestamp_type() {
         assert!(serde_json::from_str::<AiriSystemEvent>(r#"{"category":"nope"}"#).is_err());
         assert!(serde_json::from_str::<AiriSystemEvent>(r#"{"id":"x"}"#).is_err());
-        assert!(serde_json::from_str::<AiriSystemEvent>(r#"{"category":"chat","timestamp":"soon"}"#).is_err());
+        assert!(serde_json::from_str::<AiriSystemEvent>(
+            r#"{"category":"chat","timestamp":"soon"}"#
+        )
+        .is_err());
         assert!(serde_json::from_str::<EventCategory>(r#""Chat""#).is_err());
     }
 

@@ -7,7 +7,7 @@
 
 use std::sync::Arc;
 
-use anima_channel::{RpcContext, RpcRegistry, RendererHandlers, Session, SessionOutcome};
+use anima_channel::{RendererHandlers, RpcContext, RpcRegistry, Session, SessionOutcome};
 use serde_json::{json, Value};
 
 fn ctx() -> RpcContext {
@@ -25,8 +25,8 @@ fn reply_of(out: &SessionOutcome) -> Value {
 
 #[test]
 fn unknown_action_returns_rpc_unknown_method() {
-    let err = RpcRegistry::dispatch(&ctx(), "stage.move", &json!({}), &empty_handlers())
-        .unwrap_err();
+    let err =
+        RpcRegistry::dispatch(&ctx(), "stage.move", &json!({}), &empty_handlers()).unwrap_err();
     assert_eq!(err.code(), "rpc_unknown_method");
     assert!(err.message().contains("stage.move"));
 }
@@ -35,9 +35,7 @@ fn unknown_action_returns_rpc_unknown_method() {
 fn unknown_action_echoes_id_verbatim() {
     let mut s = Session::new("test-token-123".to_string());
     s.handle_text(r#"{"type":"auth","authToken":"test-token-123"}"#);
-    let out = s.handle_text(
-        r#"{"type":"rpc","action":"stage.move","payload":{"x":1},"id":7}"#,
-    );
+    let out = s.handle_text(r#"{"type":"rpc","action":"stage.move","payload":{"x":1},"id":7}"#);
     let reply = reply_of(&out);
     assert_eq!(reply["ok"], json!(false));
     assert_eq!(reply["error"]["code"], json!("rpc_unknown_method"));
@@ -54,8 +52,7 @@ fn disabled_actions_gate_maps_to_actions_disabled() {
         }),
     );
     let handlers = Arc::new(handlers);
-    let err = RpcRegistry::dispatch(&ctx(), "renderer.notify", &json!({}), &handlers)
-        .unwrap_err();
+    let err = RpcRegistry::dispatch(&ctx(), "renderer.notify", &json!({}), &handlers).unwrap_err();
     assert_eq!(err.code(), "rpc_actions_disabled");
     assert_eq!(
         err.message(),
@@ -77,8 +74,8 @@ fn allowlist_enforcement_matches_methods_table() {
         ]
     );
     // A non-allowlisted, non-renderer action is rejected as unknown.
-    let err = RpcRegistry::dispatch(&ctx(), "core.status", &json!({}), &empty_handlers())
-        .unwrap_err();
+    let err =
+        RpcRegistry::dispatch(&ctx(), "core.status", &json!({}), &empty_handlers()).unwrap_err();
     assert_eq!(err.code(), "rpc_unknown_method");
     assert!(err.message().contains("core.status"));
 }
@@ -96,12 +93,7 @@ fn correlation_id_echoed_verbatim_on_success() {
 
 #[test]
 fn unregistered_renderer_method_is_not_implemented() {
-    let err = RpcRegistry::dispatch(
-        &ctx(),
-        "renderer.getModels",
-        &json!({}),
-        &empty_handlers(),
-    )
-    .unwrap_err();
+    let err = RpcRegistry::dispatch(&ctx(), "renderer.getModels", &json!({}), &empty_handlers())
+        .unwrap_err();
     assert_eq!(err.code(), "rpc_not_implemented");
 }

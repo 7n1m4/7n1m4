@@ -11,10 +11,8 @@ use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::time::Duration;
 
-use anima_channel::{
-    ChannelConfig, ChannelServer, DEFAULT_PORT, FrameDecoder, OP_CLOSE, OP_TEXT,
-};
 use anima_channel::ws::{accept_key, encode_frame};
+use anima_channel::{ChannelConfig, ChannelServer, FrameDecoder, DEFAULT_PORT, OP_CLOSE, OP_TEXT};
 
 const HELLO_TOKEN: &str = "nem-176-server-test-token";
 const WRONG_TOKEN: &str = "definitely-wrong-token";
@@ -33,8 +31,12 @@ fn free_config() -> ChannelConfig {
 /// Connect a raw TCP stream to `port` with bounded timeouts.
 fn tcp_connect(port: u16) -> TcpStream {
     let stream = TcpStream::connect(("127.0.0.1", port)).expect("connect to channel server");
-    stream.set_read_timeout(Some(SOCK_TIMEOUT)).expect("read timeout");
-    stream.set_write_timeout(Some(SOCK_TIMEOUT)).expect("write timeout");
+    stream
+        .set_read_timeout(Some(SOCK_TIMEOUT))
+        .expect("read timeout");
+    stream
+        .set_write_timeout(Some(SOCK_TIMEOUT))
+        .expect("write timeout");
     stream
 }
 
@@ -68,7 +70,11 @@ fn http_upgrade(stream: &mut TcpStream, port: u16) -> String {
 /// Send a masked client text frame (RFC 6455 requires masking client->server).
 fn send_masked_text(stream: &mut TcpStream, text: &str) {
     stream
-        .write_all(&encode_frame(OP_TEXT, text.as_bytes(), Some([0x11, 0x22, 0x33, 0x44])))
+        .write_all(&encode_frame(
+            OP_TEXT,
+            text.as_bytes(),
+            Some([0x11, 0x22, 0x33, 0x44]),
+        ))
         .expect("send masked text frame");
 }
 
@@ -88,7 +94,10 @@ fn read_frame(stream: &mut TcpStream, decoder: &mut FrameDecoder) -> anima_chann
 /// Read one text frame and parse its JSON payload.
 fn read_text_json(stream: &mut TcpStream, decoder: &mut FrameDecoder) -> serde_json::Value {
     let frame = read_frame(stream, decoder);
-    assert_ne!(frame.opcode, OP_CLOSE, "server closed connection unexpectedly");
+    assert_ne!(
+        frame.opcode, OP_CLOSE,
+        "server closed connection unexpectedly"
+    );
     serde_json::from_slice(&frame.payload).expect("json frame payload")
 }
 
@@ -137,7 +146,10 @@ fn second_bind_same_loopback_addr_fails() {
 #[test]
 fn invalid_hostname_bind_errors_instead_of_panicking() {
     let result = ChannelServer::bind("127.0.0.999", 0, &free_config());
-    assert!(result.is_err(), "unresolvable hostname must error, not panic");
+    assert!(
+        result.is_err(),
+        "unresolvable hostname must error, not panic"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -163,7 +175,10 @@ fn wrong_auth_token_is_rejected_with_close_1008() {
     assert_eq!(error["type"], "error");
     assert_eq!(error["error"]["code"], "invalid_token");
     let code = read_close_code(&mut stream, &mut decoder);
-    assert_eq!(code, 1008, "invalid token must close with policy-violation 1008");
+    assert_eq!(
+        code, 1008,
+        "invalid token must close with policy-violation 1008"
+    );
 
     handle.stop();
 }
@@ -184,7 +199,10 @@ fn auth_without_token_field_is_rejected_with_close_1008() {
     assert_eq!(error["type"], "error");
     assert_eq!(error["error"]["code"], "bad_auth_message");
     let code = read_close_code(&mut stream, &mut decoder);
-    assert_eq!(code, 1008, "missing token must close with policy-violation 1008");
+    assert_eq!(
+        code, 1008,
+        "missing token must close with policy-violation 1008"
+    );
 
     handle.stop();
 }

@@ -357,9 +357,7 @@ async fn int_ws_display_model_catalog_patch_replaces_and_clears() {
             }),
         )
         .await;
-    let seeded = client
-        .rpc_expect_ok("display-model.list", json!({}))
-        .await;
+    let seeded = client.rpc_expect_ok("display-model.list", json!({})).await;
     assert_eq!(seeded["models"].as_array().unwrap().len(), 2);
 
     // A PATCH with a single-entry catalog replaces the whole list (the
@@ -422,14 +420,8 @@ async fn int_ws_sticker_and_catalog_writes_honour_actions_gate() {
         .await;
 
     // Ungated reads keep working with actions off.
-    assert!(client
-        .rpc_expect_ok("stickers.list", json!({}))
-        .await["stickers"]
-        .is_array());
-    assert!(client
-        .rpc_expect_ok("display-model.list", json!({}))
-        .await["models"]
-        .is_array());
+    assert!(client.rpc_expect_ok("stickers.list", json!({})).await["stickers"].is_array());
+    assert!(client.rpc_expect_ok("display-model.list", json!({})).await["models"].is_array());
 
     client.close().await;
 }

@@ -233,7 +233,9 @@ fn mmd_zip_resolves_nested_model_within_each_profile_cache() {
             (256, 256)
         );
         assert!(pixels
-            .as_chunks::<4>().0.iter()
+            .as_chunks::<4>()
+            .0
+            .iter()
             .any(|pixel| pixel[3] != 0 && pixel[0] > pixel[1]));
         assert_eq!(backend.pages(handle).unwrap()[0].pixels, [180, 32, 0, 255]);
         let extraction = root.read_dir().unwrap().next().unwrap().unwrap().path();

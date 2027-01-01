@@ -2,11 +2,11 @@
 //! public exports: choice parsing/validation, weight bounds, malformed/empty
 //! JSON choices, and deterministic ordering.
 
+use anima_core::dating_sim_choices::ParseError;
 use anima_core::dating_sim_choices::{
     evaluate_parameters, extract_json_object, parse_choices, parse_narrative,
-    NARRATIVE_MAX_CHOICE_BYTES, NARRATIVE_MAX_CHOICES, NARRATIVE_MAX_SUBTITLE_BYTES,
+    NARRATIVE_MAX_CHOICES, NARRATIVE_MAX_CHOICE_BYTES, NARRATIVE_MAX_SUBTITLE_BYTES,
 };
-use anima_core::dating_sim_choices::ParseError;
 
 #[test]
 fn choice_ids_and_order_are_deterministic_t0_to_t3() {
@@ -60,17 +60,17 @@ fn evaluate_parameters_clamps_weight_changes_to_zero_and_one_hundred() {
     assert_eq!(low.intimacy, 0.0);
     assert_eq!(low.tension, 0.0);
 
-    let high = evaluate_parameters(
-        r#"{"intimacyChange":999,"tensionChange":999}"#,
+    let high =
+        evaluate_parameters(r#"{"intimacyChange":999,"tensionChange":999}"#, 30.0, 40.0).unwrap();
+    assert_eq!(high.intimacy, 100.0);
+    assert_eq!(high.tension, 100.0);
+
+    let none = evaluate_parameters(
+        r#"{"intimacyChange":"10","tensionChange":true}"#,
         30.0,
         40.0,
     )
     .unwrap();
-    assert_eq!(high.intimacy, 100.0);
-    assert_eq!(high.tension, 100.0);
-
-    let none = evaluate_parameters(r#"{"intimacyChange":"10","tensionChange":true}"#, 30.0, 40.0)
-        .unwrap();
     assert_eq!((none.intimacy, none.tension), (30.0, 40.0));
 }
 
@@ -87,7 +87,10 @@ fn malformed_and_empty_json_choices_return_explicit_errors() {
     ));
 
     // Missing topics array.
-    assert!(matches!(parse_choices("{}"), Err(ParseError::MissingTopics)));
+    assert!(matches!(
+        parse_choices("{}"),
+        Err(ParseError::MissingTopics)
+    ));
     assert!(matches!(
         parse_choices(r#"{"topics":"not-array"}"#),
         Err(ParseError::MissingTopics)
@@ -135,7 +138,16 @@ fn extract_json_object_deterministic_first_to_last_brace_span() {
         Err(ParseError::NoJsonObject)
     ));
     // Missing either brace => NoJsonObject.
-    assert!(matches!(extract_json_object("{"), Err(ParseError::NoJsonObject)));
-    assert!(matches!(extract_json_object("}"), Err(ParseError::NoJsonObject)));
-    assert!(matches!(extract_json_object("no braces"), Err(ParseError::NoJsonObject)));
+    assert!(matches!(
+        extract_json_object("{"),
+        Err(ParseError::NoJsonObject)
+    ));
+    assert!(matches!(
+        extract_json_object("}"),
+        Err(ParseError::NoJsonObject)
+    ));
+    assert!(matches!(
+        extract_json_object("no braces"),
+        Err(ParseError::NoJsonObject)
+    ));
 }

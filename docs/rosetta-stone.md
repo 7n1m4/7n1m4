@@ -1,4 +1,4 @@
-# AIRI Rosetta Stone
+# Anima Rosetta Stone
 
 Use the [migration contract](../ARCHITECTURE.md) for the single-process Rust architecture. The table below routes to the native preview. The numbered reference that follows preserves prior Flutter, daemon and web paths for recovering behavior, **not instructions to build those layers**.
 
@@ -9,30 +9,30 @@ Start at the [project skill catalog](./project-specialized-skills.md). All views
 | Behavior | Rune view or host | Typed runtime |
 | --- | --- | --- |
 | Startup, profile lock, shutdown and launch at login | `main.rs`, `lib.rs`, `shell.rs`, `settings.rs` | `lib.rs`, `profile.rs`, `events.rs`, `login.rs` |
-| [Legacy gateway and daemon RPC migration](../.agents/skills/airi-gateway-websocket-protocol/SKILL.md) | `shell.rs` and the owning Rune action | `lib.rs` (`RuntimeHandle`) and the owning service; no internal transport |
+| [Legacy gateway and daemon RPC migration](../.agents/skills/anima-gateway-websocket-protocol/SKILL.md) | `shell.rs` and the owning Rune action | `lib.rs` (`RuntimeHandle`) and the owning service; no internal transport |
 | Navigation, settings, adaptive UI, About | `adaptive.rs`, `settings.rs`, `settings/catalog.rs`, `settings/search.rs`, `settings/appearance.rs`, `settings/health.rs`, `theme.rs` | `settings.rs`, `profile.rs` |
 | Model browser, stage default and card preferences | `settings/discover.rs`, `settings/display.rs`, `settings/emotions.rs`, `settings/signals.rs` | `models.rs`, `cards/preferences.rs` |
 | Rendering options | `settings/render_options.rs`, `stage/mod.rs` | `settings/render_options.rs`, `display.rs` |
 | Local inference and managed downloads | `settings/local_inference.rs`, `onboarding/downloads.rs` | `settings/local_inference.rs`, `engines.rs`, `providers.rs`, `downloads.rs`, `downloads/` |
 | Vision preferences | `settings/vision.rs` | `settings.rs` (saved options, not image submission) |
-| [Temporary screen awareness](../.agents/skills/airi-proactivity-sensory-telemetry/SKILL.md) | `onboarding/awareness.rs`, `shell.rs` (visibility and shutdown) | `awareness.rs`, `awareness/policy.rs`, `awareness/wayland.rs` (local Wayland window metadata, not pixels or keyboard focus) |
+| [Temporary screen awareness](../.agents/skills/anima-vision-sensory/SKILL.md) | `onboarding/awareness.rs`, `shell.rs` (visibility and shutdown) | `awareness.rs`, `awareness/policy.rs`, `awareness/wayland.rs` (local Wayland window metadata, not pixels or keyboard focus) |
 | Chat shortcuts, send, drafts, streaming, provider recovery | `settings/chat_preferences.rs`, `chat/mod.rs`, `chat/surfaces.rs`, `chat/provider_hint.rs` | `settings/chat_preferences.rs`, `composer.rs`, `drafts.rs`, `chat.rs`, `display.rs` |
 | Conversation selection, fork and JSONL export | `library.rs`, `chat/mod.rs`, `data.rs` | `sessions.rs`, `transfer.rs`, `chat.rs` |
 | First run and starter choices | `onboarding.rs`, `onboarding/pages.rs`, `onboarding/guidance.rs`, `onboarding/vessel.rs`, `onboarding/tools.rs` | `settings.rs`, `onboarding.rs`, `onboarding/selection.rs`, `onboarding/starters.rs`, `provider_tools.rs` |
 | Setup listening check and speech sample | `onboarding/hearing.rs`, `onboarding/speech.rs` | `engines.rs`, `voice.rs` |
-| [Card documents](../.agents/skills/airi-card-schema/SKILL.md), [outfit defaults](../.agents/skills/airi-modular-outfits-system/SKILL.md) and story | `library.rs`, `story.rs` | `cards.rs` (`select_outfit_document`), `story.rs` |
-| [Character rendering and Live2D](../.agents/skills/airi-character-rendering/SKILL.md), backgrounds | `stage/mod.rs`, `stage/worker.rs` | `scenes.rs`; renderer in `crates/anima-render` |
+| [Card documents](../.agents/skills/anima-card-schema-editor/SKILL.md), [outfit defaults](../.agents/skills/anima-modular-outfits-system/SKILL.md) and story | `library.rs`, `story.rs` | `cards.rs` (`select_outfit_document`), `story.rs` |
+| [Character rendering and Live2D](../.agents/skills/anima-stage-rendering/SKILL.md), backgrounds | `stage/mod.rs`, `stage/worker.rs` | `scenes.rs`; renderer in `crates/anima-render` |
 | Captions and control strip | `stage/captions.rs`, `stage/caption_settings.rs`, `stage/strip.rs` | `chat.rs`, `voice.rs`, `settings.rs`, `settings/caption_preferences.rs` |
 | Model controls and stickers | `stage/customizer.rs`, `stage/stickers.rs` | `models.rs`, `stickers.rs` |
 | User profile | `settings/profile.rs` | `settings.rs`; profile text is consumed by `chat.rs` |
 | Providers and integrations | `providers.rs`, `integrations.rs` | `providers.rs`, `provider_tools.rs`, `integrations.rs` |
 | Voice profiles and spoken-text preview | `voice.rs`, `voice/profiles.rs` | `settings/voice_profiles.rs`, `voice.rs`, `engines.rs` |
-| [Dictation, transcription and playback](../.agents/skills/airi-audio-pipeline/SKILL.md) | `voice.rs` | `device.rs`, `engines.rs`, `voice.rs` |
+| [Dictation, transcription and playback](../.agents/skills/anima-voice-pipeline/SKILL.md) | `voice.rs` | `device.rs`, `engines.rs`, `voice.rs` |
 | Memory and local transfer | `memory.rs`, `data.rs` | `memory.rs`, `transfer.rs` |
 
-Use the [coordinator runbook](./agents/hillclimb-runbook.md) for Rune PNGs and scoped checks, and the [feature checklist](./feature-parity-checklist.md) for cutover status. Names and files do not prove feature parity.
+Use the [wave cycle skill](../.agents/skills/anima-wave-parity/SKILL.md) for Rune PNGs and scoped checks, and the [feature checklist](./feature-parity-checklist.md) for cutover status. Names and files do not prove feature parity.
 
-For a single-case slice from the [case ledger](./rune-test-parity.jsonl), follow the [single-case parity reconciliation workflow](../.agents/skills/anima-single-case-parity-reconciliation/SKILL.md) end to end.
+For a single-case slice from the [case ledger](./rune-test-parity.jsonl), follow the [single-case parity reconciliation workflow](../.agents/skills/anima-wave-parity/SKILL.md) end to end.
 
 ## 0. Reading Order & Index (legacy reference)
 
@@ -119,13 +119,13 @@ Architecture-only Markdown policy: this index and `docs/` keep architecture, dec
 | **VRM Character** | `apps/flutter/lib/ui/model_stage.dart` + `packages/flutter_anima_render` (native VRM backend); legacy `stage-ui-three` RETIRED (web-death C3) |
 | **Live2D Character** | RETIRED with JS toolchain (waves 55–58); DSL VM RETIRED w7387 (Rust VM deleted); rendering stays license-gated with no native channel; legacy `stage-ui-live2d` RETIRED (web-death C3) |
 | **Live2D DSL Playground** | RETIRED — `apps/stage-web/src/pages/playground/live2d.vue` (web-death C1). Former harness `crates/anima-core/src/live2d_dsl/tests_harness.rs` RETIRED w7387. |
-| **Spine Character** | `packages/flutter_anima_render` (native Spine channel, Linux) + [`docs/design-spine-model.md`](./design-spine-model.md); legacy `stage-ui-spine` RETIRED (web-death C3) |
+| **Spine Character** | `packages/flutter_anima_render` (native Spine channel, Linux), see [stage rendering](../.agents/skills/anima-stage-rendering/SKILL.md); legacy `stage-ui-spine` RETIRED (web-death C3) |
 | **MMD Character** | `packages/flutter_anima_render` (native MMD channel, Linux); legacy `stage-ui-mmd` RETIRED (web-death C3) |
 | **Gemini Panel** | RETIRED — `apps/stage-tamagotchi/src/renderer/pages/notice/gemini.vue` + `live-session.ts` (web-death C1/C3). No current session controller. |
 | **System Tray** | RETIRED — `apps/stage-tamagotchi/src/main/tray/index.ts`. No live equivalent (Flutter host tray TBD). |
 | **Caption Overlay** | `apps/anima/src/stage/captions.rs`; Flutter comparison: `apps/flutter/lib/legacy/captions/stage_caption_overlay.dart` and `apps/flutter/lib/features/stage/head_tethered_caption.dart` |
 | **Widgets Host** | RETIRED as host windows (web-death C1); live GenUI surfaces `apps/flutter/lib/features/chat/genui_surface_controller.dart` |
-| **Onboarding V3 (Flutter reference)** | `apps/flutter/lib/features/onboarding/` (18-step flow), `apps/flutter/lib/legacy/onboarding/onboarding_rules.dart` (starter, voice and pacing choices) \| Spec: [`docs/design-onboarding-v3.md`](./design-onboarding-v3.md). Legacy Vue surfaces RETIRED (web-death C1/C3). |
+| **Onboarding V3 (Flutter reference)** | `apps/flutter/lib/features/onboarding/` (18-step flow), `apps/flutter/lib/legacy/onboarding/onboarding_rules.dart` (starter, voice and pacing choices) \| See [onboarding skill](../.agents/skills/anima-onboarding-v3/SKILL.md). Legacy Vue surfaces RETIRED (web-death C1/C3). |
 
 ---
 
@@ -133,7 +133,7 @@ Architecture-only Markdown policy: this index and `docs/` keep architecture, dec
 
 | Concept | Path |
 | :--- | :--- |
-| **AIRI Card Editor** | `apps/flutter/lib/features/cards/cards_screen.dart` (daemon `cards.*`); legacy `packages/stage-pages/.../airi-card/index.vue` RETIRED (web-death C1) |
+| **Anima Card Editor** | `apps/flutter/lib/features/cards/cards_screen.dart` (daemon `cards.*`); legacy `packages/stage-pages/.../airi-card/index.vue` RETIRED (web-death C1) |
 | **Character Wizard (Guided)** | Flutter flow and draft store: `apps/flutter/lib/features/onboarding/`; retained starter catalog and commit: `apps/flutter/lib/legacy/onboarding/`. Legacy `guided.vue` RETIRED (web-death C1) |
 | — Identity Tab | RETIRED — `CardCreationTabIdentity.vue` (web-death C1); live: Flutter cards/onboarding screens |
 | — Behavior Tab | RETIRED — `CardCreationTabBehavior.vue` (web-death C1); live: Flutter cards screen |
@@ -210,7 +210,7 @@ The canonical reference for every storage key, type, and sync behavior is **[`do
 
 The former web architecture registered TTS, LLM, STT, vision and image generation backends as interchangeable “providers.”
 
-The [provider catalog](./provider-catalog.md) records the deleted web registry. For current OpenAI-compatible routes and local engines see the [native registry guide](../.agents/skills/airi-provider-core-registry/SKILL.md). A saved account is not evidence of a supported adapter.
+The deleted web registry is historical. For current OpenAI-compatible routes and local engines see the [native registry guide](../.agents/skills/anima-provider-system/SKILL.md). A saved account is not evidence of a supported adapter.
 
 > **Modular Provider Registry (RETIRED):** the TS `defineProvider()` registry under `packages/stage-ui/src/libs/providers/` was deleted web-death C2 (`f5d2d3a2`, Batch F) + C3 (`f40c2d277`). The daemon and Flutter references below describe the legacy build. Rune uses `apps/anima/src/providers.rs` and `crates/anima-runtime/src/provider_tools.rs`.
 | **Provider Registry & API** | RETIRED — `packages/stage-ui/src/libs/providers/providers/registry.ts` (web-death C2/C3). Live: daemon `providers.list`/`.save`/`.delete` + Flutter `providers_screen.dart` |
@@ -311,16 +311,16 @@ For the optional download, follow `apps/anima/src/onboarding/pages.rs` through `
 - **Provider store**: RETIRED — `packages/stage-ui/src/stores/providers/web-rwkv/index.ts` (web-death C3)
 - **Provider page**: RETIRED — `packages/stage-pages/src/pages/settings/providers/chat/web-rwkv.vue` (web-death C1)
 - [RWKV WebGPU engine (historical)](./project-specialized-skills.md#retired-topics)
-- **Quantization Architecture**: See [`docs/design-web-rwkv-quantization-architecture.md`](./design-web-rwkv-quantization-architecture.md). Always use `Session.from_prefab` for quantized models (Int8/NF4); `Session.from_reader` in-browser shader quantization corrupts weights.
+- **Quantization Architecture** (historical WebGPU): Always use `Session.from_prefab` for quantized models (Int8/NF4); `Session.from_reader` in-browser shader quantization corrupts weights.
 
 ---
 
 ## 7. Module System — RETIRED as TS stores (deleted web-death C3 `f40c2d277`); live module homes are daemon `crates/anima-core/src/` services + Flutter `apps/flutter/lib/features/{modules,speech,vision,providers}/` screens
 
-AIRI's "modules" were feature domains stored in the deleted `packages/stage-ui/src/stores/modules/`. They came in two flavors:
+Anima's "modules" were feature domains stored in the deleted `packages/stage-ui/src/stores/modules/`. They came in two flavors:
 
 ### Card-Embedded Modules
-These are serialized inside the AIRI card (`extensions.airi`) and travel with the character profile.
+These are serialized inside the Anima card (`extensions.airi`) and travel with the character profile.
 
 | Module | Store File | Config Location |
 | :--- | :--- | :--- |
@@ -332,11 +332,11 @@ These are serialized inside the AIRI card (`extensions.airi`) and travel with th
 | **Generation** | (card editor only) RETIRED — Flutter cards screen | `extensions.airi.generation` (maxTokens, temperature, topP, contextWidth, compaction) |
 | **Acting** | (card editor only) RETIRED — Flutter cards screen | `extensions.airi.acting` (modelExpressionPrompt, speechExpressionPrompt, idleAnimations) |
 | **Heartbeats / Proactivity** | RETIRED — `packages/stage-ui/src/stores/proactivity.ts` (web-death C3); live: daemon heartbeat handling + `crates/anima-core/src/cards.rs` heartbeat config | `extensions.airi.heartbeats` (interval, prompt, schedule) |
-| **Screen Watching** | RETIRED — `packages/stage-ui/src/stores/modules/screen-watcher.ts` (web-death C3); no persistent watcher in Rune; the separate Screen setup preview requires fresh consent | `extensions.airi.screenWatching` (sourceId, interval, gatingMode, sentinel, interestTags; see `docs/design-attention-ecology-screen-watching.md`) |
+| **Screen Watching** | RETIRED — `packages/stage-ui/src/stores/modules/screen-watcher.ts` (web-death C3); no persistent watcher in Rune; the separate Screen setup preview requires fresh consent | `extensions.airi.screenWatching` (sourceId, interval, gatingMode, sentinel, interestTags) |
 | **Short-Term Memory** | RETIRED — `packages/stage-ui/src/stores/memory-short-term.ts` (web-death C3); live: daemon `stmm.*` + `crates/anima-core/src/memory/short_term.rs` | `extensions.airi.shortTermMemory` (windowSize, tokenBudgetPerDay) |
 
 ### Standalone Modules
-These use `localStorage` for settings and are **not** serialized inside the AIRI card.
+These use `localStorage` for settings and are **not** serialized inside the Anima card.
 
 | Module | Store File | Settings Page | Settings Key |
 | :--- | :--- | :--- | :--- |
@@ -347,7 +347,7 @@ These use `localStorage` for settings and are **not** serialized inside the AIRI
 | **Live Session (Gemini)** | RETIRED — `packages/stage-ui/src/stores/modules/live-session.ts` (web-death C3); the later relay and direct session are also retired | `notice/gemini` RETIRED (web-death C1) | `settings/gemini/*` RETIRED |
 | **Artistry Autonomous** | RETIRED — `packages/stage-ui/src/stores/modules/artistry-autonomous.ts` (web-death C3); image generation disabled | — | in-memory (director notes in IndexedDB) RETIRED |
 | **Gaming: Factorio** | RETIRED — `packages/stage-ui/src/stores/modules/gaming-factorio.ts` (web-death C3); no live home | — | `settings/factorio/*` RETIRED |
-| **System 1 (Jev / Laya)** | RETIRED — `packages/stage-ui/src/stores/modules/system-one.ts` (web-death C3; Laya Batch B `9322ccba6`); no live home | `modules/system-one` RETIRED (web-death C1) | `settings/system-one/*` RETIRED (fast non-autoregressive discrete decisions; see `docs/design-jev-integrations.md`) |
+| **System 1 (Jev / Laya)** | RETIRED — `packages/stage-ui/src/stores/modules/system-one.ts` (web-death C3; Laya Batch B `9322ccba6`); no live home | `modules/system-one` RETIRED (web-death C1) | `settings/system-one/*` RETIRED (fast non-autoregressive discrete decisions) |
 
 ### Module Wiring Pattern — RETIRED (historical)
 Each module historically followed:
@@ -365,7 +365,7 @@ Each module historically followed:
 LLM output text → VoiceProfile (effects + UST transforms) → SpeechProvider.speech().fetch() → Worker inference → PCM → WAV → Playback
 ```
 
-Implementation guides: [speech runtime](../.agents/skills/airi-speech-runtime/SKILL.md) owns intents, host lifetime, cancellation and playback ordering; [conversational pacing](../.agents/skills/airi-conversational-pacing/SKILL.md) owns filler policy, preparation and answer handoff.
+Implementation guides: [speech runtime](../.agents/skills/anima-voice-pipeline/SKILL.md) owns intents, host lifetime, cancellation and playback ordering; [conversational pacing](../.agents/skills/anima-conversational-pacing/SKILL.md) owns filler policy, preparation and answer handoff.
 
 ### Thinking filler recovery — historical web pipeline (retired in `f40c2d277`)
 
@@ -375,7 +375,7 @@ Rune Chat offers one reviewed card phrase for the next Send. Follow `apps/anima/
 
 ### STT Flow (Input) — RETIRED as web pipeline (deleted web-death C3 `f40c2d277`)
 
-For Rune dictation see the [audio pipeline](../.agents/skills/airi-audio-pipeline/SKILL.md). The flow below is historical:
+For Rune dictation see the [audio pipeline](../.agents/skills/anima-voice-pipeline/SKILL.md). The flow below is historical:
 ```text
 Microphone → VadDetector → AudioBuffer → STTProvider inference → text → chatOrchestrator.ingest
 ```
@@ -390,16 +390,16 @@ Microphone → VadDetector → AudioBuffer → STTProvider inference → text �
 | **Audio input devices** | RETIRED — `packages/stage-ui/src/stores/settings/audio-device.ts` (web-death C3); live: Flutter `features/settings/` (`audio-device` section) |
 | **Voice profiles** | The web localStorage key is retired. Rune Voice edits `voiceProfiles` inside the profile's `settings/speech` section, not a new store. |
 | **UST processing** | Compare the native speech path above with the retained Flutter `lib/speech/ust_transform.dart`; do not introduce a second playback queue. |
-| **Audio Studio** | [`feat-audio-studio.md`](./feat-audio-studio.md) — full spec for the voice profile management UI (historical) |
+| **Audio Studio** | Voice profile management UI (historical) |
 | **Kokoro worker** | RETIRED — `packages/stage-ui/src/workers/kokoro/worker.ts` (web-death C3); live: `crates/anima-speech/src/client_kokoro.rs` |
 | **Kokoro adapter** | RETIRED — `packages/stage-ui/src/libs/inference/adapters/kokoro.ts` (web-death C3); live: `crates/anima-speech` client |
 | **Whisper worker** | RETIRED — `packages/stage-ui/src/libs/workers/worker.ts` (web-death C3); live: `crates/anima-stt/src/stt/whisper_local.rs` |
 | **Whisper adapter** | RETIRED — `packages/stage-ui/src/libs/inference/adapters/whisper.ts` (web-death C3); live: `crates/anima-stt` |
-| **Audio Studio UST proposal** | [`proposal-higgs-audio-v3-tts-integration.md`](./proposal-higgs-audio-v3-tts-integration.md) (historical) |
-| **MOSS-TTS-Nano proposal** | [`proposal-moss-tts-nano-provider-unified-webgpu.md`](./proposal-moss-tts-nano-provider-unified-webgpu.md) (historical) |
-| **Conversational Pacing & Thinking Fillers proposal** | [`proposal-conversational-pacing-thinking-fillers.md`](./proposal-conversational-pacing-thinking-fillers.md) — historical proposal for dynamic fillers and reasoning cues. For Rune's one-send choice see [conversational pacing](../.agents/skills/airi-conversational-pacing/SKILL.md). |
-| **GPT-SoVITS ONNX analysis** | [`analysis-gpt-sovits-onnx-webgpu-viability.md`](./analysis-gpt-sovits-onnx-webgpu-viability.md) — technical evaluation & ONNX WebGPU vetting checklist (historical) |
-| **Text-to-Motion design** | [`design-text-to-motion.md`](./design-text-to-motion.md) (supercedes `proposal-text-to-vrma-system.md`) |
+| **Audio Studio UST proposal** | Higgs audio integration (historical) |
+| **MOSS-TTS-Nano proposal** | Local MOSS TTS Nano provider (historical) |
+| **Conversational Pacing & Thinking Fillers proposal** | Historical proposal for dynamic fillers and reasoning cues; for Rune's one-send choice see [conversational pacing](../.agents/skills/anima-conversational-pacing/SKILL.md). |
+| **GPT-SoVITS ONNX analysis** | Technical evaluation & ONNX WebGPU vetting checklist (historical) |
+| **Text-to-Motion design** | Historical motion design (supersedes the earlier VRMA proposal) |
 | **Audio pipelines (transcribe)** | RETIRED with the JS toolchain (waves 55–58); live transcription is `crates/anima-stt` + Flutter `speech/` |
 | **Audio pipelines (general)** | RETIRED with the JS toolchain (waves 55–58); live audio is `crates/anima-speech` / `crates/anima-stt` + Flutter `speech/` |
 | **Model drivers** | RETIRED with the JS toolchain (waves 55–58); live lip-sync is Flutter `speech/` + `crates/anima-render` |
@@ -542,8 +542,8 @@ A game layer on top of the Actor Stage with deep Live2D integration. Implements 
 | **Settings page** | RETIRED — `packages/stage-pages/src/pages/settings/modules/messaging-discord.vue` (web-death C1); live: Flutter `features/modules/modules_screen.dart` (Discord editor) |
 | **Vision plumbing** | RETIRED — intercepted Discord attachments → `chatOrchestrator.ingest` as base64 (web-death C3); live: daemon chat ingest |
 | **Tool call availability** | RETIRED — Discord messages flowed through the same `performSend` pipeline as desktop inputs; tools fell through to `toolsResolver.value` (`chat.ts:297`, `index.vue:728`) (web-death C3/T3-5a); live: daemon tool bridge |
-| **Full spec** | [`feat-discord-revamp.md`](./archive/feat-discord-revamp.md) (historical) |
-| **Architecture doc** | [`design-discord-bot-integration.md`](./archive/design-discord-bot-integration.md) (historical) |
+| **Full spec** | Discord revamp (historical) |
+| **Architecture doc** | Discord bot integration (historical) |
 
 ---
 
@@ -575,7 +575,7 @@ Cross-window communication historically relied on named `BroadcastChannel` insta
 | `airi-chat-stream` (`CHAT_STREAM_CHANNEL_NAME`) | `stores/chat/session-store.ts` (constant) | Streaming LLM deltas + journal refresh events across windows | RETIRED (web-death C3) |
 | `airi-chat-present` | `scenes/ControlStripHost.vue` | Chat presence/active-state relay | RETIRED (web-death C3) |
 | `airi-caption-overlay` | caption window | Caption text relay to the overlay window | RETIRED (web-death C3) |
-| `airi:cards-sync` | `modules/airi-card.ts` | AIRI card modifications across windows | RETIRED (web-death C3) |
+| `airi:cards-sync` | `modules/airi-card.ts` | Anima card modifications across windows | RETIRED (web-death C3) |
 | `airi:background-sync` | `stores/background.ts` | Background image changes | RETIRED (web-death C3) |
 | `airi:display-models-sync` | `stores/display-models.ts` | Display model import/deletion | RETIRED (web-death C3) |
 | `airi:director-notes-sync` | director-notes system | Director note creation/archival (see §16) | RETIRED (web-death C3) |
@@ -641,23 +641,19 @@ Cross-window communication historically relied on named `BroadcastChannel` insta
 | `packages/font-*` | RETIRED with the JS toolchain (waves 55–58) — was: allseto, departure-mono, xiaolai font packages |
 | `packages/flutter_anima_render` | Live — native render plugin (VRM/Spine/MMD channels, Linux) linking `crates/anima-render` |
 | `apps/flutter` | Flutter — primary and sole active renderer on desktop and mobile (`lib/daemon_client/`, `lib/speech/`, `lib/features/`, `lib/ui/`); full stage surface including native character/model rendering. Holds view state and client-local audio only. |
-| `godot/` | ❌ Retired 2026-11-25 — Godot purged from the active architecture by user decision; not a maintained surface or parity target. Historical research: `docs/research-godot-renderer-spike.md`. |
+| `godot/` | ❌ Retired 2026-11-25 — Godot purged from the active architecture by user decision; not a maintained surface or parity target. The Godot renderer research is historical and retired. |
 | `apps/stage-tamagotchi` | RETIRED — Electrobun app (main + renderer) deleted T3-5a `7c945b5d4` (web-death). Was: behaviour reference for the Flutter port. |
 | `apps/stage-web` | RETIRED — Vue web UI deleted web-death C1 `c2abbdff3`. Was: behaviour reference for Flutter parity. Its former opt-in TS remote-sync backend (`apps/server`) has 0 tracked files at HEAD and is not a renderer dependency. |
 | `apps/stage-pocket` | ❌ Purged 2026-11. Capacitor mobile app replaced by Flutter (`apps/flutter`), which ships to Android/iOS as a thin daemon client. |
 | `apps/server` | RETIRED as web-stage backend — dedicated backend service for the deleted Web Stage topology (WebSocket channel server, API proxy, storage) (web-death C1). 0 tracked files at HEAD (`git ls-files apps/server` is empty); not required for Flutter/daemon topology. |
 | `.github/workflows/deploy-frontends.yml` | RETIRED (deleted web-death C4 `ba26e1d8b`) — was: frontends CI deploy workflow |
-| `docs/design-web-stage-pages-deployment.md` | Web Stage GitHub Pages deployment architecture & surface reference (historical) |
 | `apps/stage-tamagotchi/src/main/services/airi/` | RETIRED (T3-5a) — was: main process services (discord, widgets, MCP) |
 | `scripts/` | RETIRED — was: utility scripts (`yaml-manager.js`, `pr_summary.sh`); 0 tracked files under `scripts/` at HEAD (`git ls-files scripts/` is empty), deleted with the JS toolchain (waves 55–58) |
 | `crates/` | Rust runtime core: `anima-daemon` (owns state; hosts the WS/wss gateway via `anima-channel`), `anima-core`, and domain crates (stt / llm / speech / render / store / sync / ...). The Slint native shell was removed; the Godot renderer is retired and Flutter is the sole active renderer. |
 | `docs/` | Proposal docs, reference sheets, how-to guides |
 | `docs/content/en/docs/` | User-guide source content for the external docs site (no in-app Flutter viewer; About links out) |
 | `scripts/motion-export/` | RETIRED (historical lineage) — was: ONNX texture-export scripts (`compile_onnx.py`, `inspect_sampler.py`, `test_onnx_parity.py`); 0 tracked files under `scripts/` at HEAD |
-| `docs/proposal-echo-chips-rwkv-synthesis.md` | Echo chips synthesis proposal (historical) |
 | `docs/memory_lab/` | Memory-lab experimental docs (rich journal, activation, STMM/LTMM specs) (historical) |
-| `docs/design-text-to-motion.md` | Supersedes `proposal-text-to-vrma-system.md` as canonical motion design |
-| `docs/project-testing-parity.md` | RETIRED (wave57, 2026-12-14) — historical catalog of the deleted JS/Vitest suite (assertion boundaries, runner matrix, regression protection blueprint); kept as a historical record, not a live canonical test catalog |
 
 ---
 
@@ -669,7 +665,7 @@ Cross-window communication historically relied on named `BroadcastChannel` insta
 | **"control strip" / "the strip"** | RETIRED — was `ControlStrip.vue` / `ControlStripHost.vue` (web-death C3); live: Flutter `features/stage/stage_control_strip.dart` |
 | **"the island" / "original island" / "og island"** | ❌ Deprecated — was `controls-island/index.vue` (removed `e10223f2e`); its successor retired web-death C1–C3. Live analogue: Control Strip (§17). |
 | **"the floating widget" / "the standalone window" / "the tamagotchi"** | RETIRED — was Actor Stage Window (`apps/stage-tamagotchi/src/main/windows/stage/`, `packages/stage-ui/src/components/scenes/RendererStage.vue`; formerly `scenes/Stage.vue`, §17) (T3-5a/web-death C3); live: Flutter stage screen |
-| **"the rich journal"** | `design-prospective-rich-journal.md` (historical design doc) |
+| **"the rich journal"** | The image journal design (historical) |
 | **"dreaming"** | Memory consolidation via proactive idle tasks (historical; live heartbeat config in daemon `crates/anima-core/src/cards.rs`) |
 | **"vibe indicator"** | RETIRED — was emotional dashboard in the chatbox (web-death C3); live: Flutter stage presence chip |
 | **"pencil artistry"** | RETIRED — was `CardCreationTabArtistry.vue` (web-death C1); image generation disabled — no live equivalent |
@@ -725,7 +721,7 @@ Cross-window communication historically relied on named `BroadcastChannel` insta
 
 - **HMR State & Multi-Window Pitfalls**: Without `acceptHMRUpdate`, saving `.ts` store files triggers full page reloads across open Electron windows. Wiring soft HMR (`acceptHMRUpdate`) patches store state in-place, but requires 0A–0D taxonomy gates: (0A) Prerequisite module splits for multi-store files (`hearing.ts`, `character/index.ts`); (0B) Pure state stores; (0C) Vertical completion gate landing single `dispose` ledgers, `effectScope()` disposers, async epoch guards, and `acceptHMRUpdate` atomically in one change; (0D) Hard invalidation (`import.meta.hot.invalidate()`) for WebGPU allocators, workers, and AudioContext.
 - **Key Mitigation Rules**: (1) Exactly ONE `import.meta.hot.dispose()` callback per module to prevent Vite `disposeMap` overwrites; (2) `hmrEpoch` checks post-await in streaming loops; (3) Controlled accept callbacks for ABI invalidation before store patching; (4) Repository-relative links and `cargo test --workspace --locked` execution.
-- **Canonical Reference**: Full technical architecture, remedies, and mitigation strategies are documented in [`docs/project-hmr-resilience-architecture.md`](./project-hmr-resilience-architecture.md).
+- **Canonical Reference**: The former HMR resilience architecture is historical; Vite HMR no longer exists in the tree.
 
 ### Multi-Window Single-Leader Cognition (Nan0 & Stage Architecture)
 
@@ -745,7 +741,7 @@ Cross-window communication historically relied on named `BroadcastChannel` insta
 
 - **The "Broken Kernel" Fallacy**: When testing quantized RWKV models in-browser, `Int8` and `NF4` via `Session.from_reader()` emit corrupted token salad. Do NOT conclude the WGSL quantization matrix-vector kernels are broken. The kernels run identically and cleanly in native Rust and in the browser.
 - **Root Cause**: The compute shader quantization pass (`quantize_mat_int8.wgsl` / `quantize_mat_nf4.wgsl`) executed on-the-fly during `Session.from_reader()` suffers from buffer synchronization / workgroup race issues inside browser WebGPU, corrupting weights during quantization.
-- **Canonical Remedy**: Deliver quantized models as pre-baked `.prefab` CBOR binaries loaded via `Session.from_prefab(bytes, SessionType.Chat)`. This bypasses in-browser quantization entirely, loads in ~5.8s, saves 38%–58% in download size and VRAM, and yields 100% coherent English with native `<think>` reasoning. Details in [`docs/design-web-rwkv-quantization-architecture.md`](./design-web-rwkv-quantization-architecture.md).
+- **Canonical Remedy**: Deliver quantized models as pre-baked `.prefab` CBOR binaries loaded via `Session.from_prefab(bytes, SessionType.Chat)`. This bypasses in-browser quantization entirely, loads in ~5.8s, saves 38%–58% in download size and VRAM, and yields 100% coherent English with native `<think>` reasoning.
 
 ---
 

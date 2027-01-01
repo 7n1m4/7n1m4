@@ -41,8 +41,12 @@ fn error_unknown_provider_id_is_invalid_config_with_non_empty_message() {
     let display = err.to_string();
     let debug = format!("{err:?}");
     assert!(
-        display.contains("unknown"),
-        "unknown id must surface as InvalidConfig, got: {display}"
+        display.contains("unknown speech provider id: no-such-provider"),
+        "unknown id must surface as InvalidConfig naming the id, got: {display}"
+    );
+    assert!(
+        display.contains("no-such-provider"),
+        "message must repeat the offending id, got: {display}"
     );
     assert!(
         debug.starts_with("InvalidConfig("),
@@ -114,8 +118,8 @@ fn error_missing_base_url_where_catalog_has_no_default_is_invalid_config() {
     let display = err.to_string();
     let debug = format!("{err:?}");
     assert!(
-        display.contains("base_url"),
-        "expected 'base_url', got: {display}"
+        display.contains("base_url required for openai-compatible-audio-speech"),
+        "expected 'base_url required for openai-compatible-audio-speech', got: {display}"
     );
     assert!(!display.is_empty());
     assert!(debug.starts_with("InvalidConfig("), "{debug}");
@@ -123,11 +127,25 @@ fn error_missing_base_url_where_catalog_has_no_default_is_invalid_config() {
         std::error::Error::source(&err).is_none(),
         "string variant must have no source: {display}"
     );
+
+    // Supplying an explicit base_url builds the same provider.
+    let client = build_tts_client(TtsProviderConfig {
+        id: "openai-compatible-audio-speech".to_string(),
+        base_url: Some("http://127.0.0.1:9/v1/".to_string()),
+        ..Default::default()
+    })
+    .expect("builds once base_url supplied");
+    assert_eq!(client.id(), "openai-compatible-audio-speech");
 }
 
 #[test]
 fn error_unsupported_catalog_rows_carry_id_and_note_non_empty() {
-    for id in ["moss-nano-local", "ming3-local", "virtual-audio-studio"] {
+    for id in [
+        "moss-nano-local",
+        "pocket-tts-local",
+        "ming3-local",
+        "virtual-audio-studio",
+    ] {
         let row = find_tts_provider(id).expect("catalog row exists");
         assert_eq!(row.kind, TtsProviderKind::Unsupported, "{id} kind");
         let err = match build_tts_client(unsupported_cfg(id)) {

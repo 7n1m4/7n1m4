@@ -3,9 +3,9 @@
 //! exports: `clean_phrase`, `extract_text_topics`, `score_recent_topics`,
 //! `ExtractedTopic`, `RecentTopicsInput`, and `RecentTopicItem`.
 
-use anima_core::recent_topics::{clean_phrase, extract_text_topics, score_recent_topics};
-use anima_core::recent_topics::RecentTopicsInput;
 use anima_core::grounding::RecentTopicItem;
+use anima_core::recent_topics::RecentTopicsInput;
+use anima_core::recent_topics::{clean_phrase, extract_text_topics, score_recent_topics};
 
 fn close(actual: f64, expected: f64) {
     assert!(
@@ -51,7 +51,10 @@ fn extraction_filters_short_tokens_stopwords_and_punctuation() {
     // so neighbours join across the gap.
     let extracted = extract_text_topics("a ab abc abcd");
     assert_eq!(
-        extracted.iter().map(|t| t.topic.as_str()).collect::<Vec<_>>(),
+        extracted
+            .iter()
+            .map(|t| t.topic.as_str())
+            .collect::<Vec<_>>(),
         ["abc", "abcd", "abc abcd"]
     );
     assert_eq!(
@@ -149,7 +152,9 @@ fn top_ten_cap_drops_lowest_topics() {
     assert_eq!(scored[0].topic, "topic00 topic01");
     assert_eq!(scored[9].topic, "topic09 topic10");
     assert!(scored.iter().all(|item| item.topic.contains(' ')));
-    assert!(scored.windows(2).all(|pair| pair[0].weight >= pair[1].weight));
+    assert!(scored
+        .windows(2)
+        .all(|pair| pair[0].weight >= pair[1].weight));
 }
 
 #[test]
@@ -160,7 +165,10 @@ fn echo_chip_index_decay_floor_and_skip_advance_index() {
         echo_chips: vec!["gardening".into(), "farming".into()],
         ..Default::default()
     });
-    close(weight(&scored, "gardening").expect("gardening missing"), 4.5);
+    close(
+        weight(&scored, "gardening").expect("gardening missing"),
+        4.5,
+    );
     close(weight(&scored, "farming").expect("farming missing"), 4.275);
     assert_eq!(scored[0].topic, "gardening");
     assert_eq!(scored[1].topic, "farming");
@@ -207,7 +215,10 @@ fn duplicate_topics_merge_across_sources_with_summed_decay() {
     );
     // Unigrams merge across turn and summary buckets (0.5 + 0.5 * 0.8 = 0.9);
     // echo chips do not produce unigrams.
-    close(weight(&scored, "garden").expect("garden missing"), 0.5 + 0.4);
+    close(
+        weight(&scored, "garden").expect("garden missing"),
+        0.5 + 0.4,
+    );
     assert_eq!(
         scored.iter().filter(|item| item.topic == "garden").count(),
         1

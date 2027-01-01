@@ -377,7 +377,9 @@ fn nem_111_close_session_clears_allow_list() {
     assert_eq!(first.final_text, "allow-1");
 
     // Close the session: this removes the session allowlist grant.
-    client.close_session(&session).expect("close_session failed");
+    client
+        .close_session(&session)
+        .expect("close_session failed");
 
     // Second turn: nobody answers. The allowlist is cleared, so the request
     // must be re-enqueued for a human decision.

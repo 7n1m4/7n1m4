@@ -791,7 +791,10 @@ mod tdd_w083_tests {
         // Repeated tokens: second occurrence stays literal.
         let mut input = input.clone();
         input.has_entry = Some(true);
-        input.template = Some("{journalEntryText}/{journalEntryText}@{timeSinceJournal}/{timeSinceJournal}".to_string());
+        input.template = Some(
+            "{journalEntryText}/{journalEntryText}@{timeSinceJournal}/{timeSinceJournal}"
+                .to_string(),
+        );
         assert_eq!(
             format_journal_prompt(&input),
             "present but suppressed/{journalEntryText}@2/{timeSinceJournal}"

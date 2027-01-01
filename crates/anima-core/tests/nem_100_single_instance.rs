@@ -3,9 +3,7 @@
 //! `anima_core::single_instance`. Uses only exported items and unique temp
 //! dirs under the system temp dir (`/tmp` on Linux) for isolation.
 
-use anima_core::single_instance::{
-    acquire, default_lock_dir, LOCK_FILE_NAME, SingleInstanceError,
-};
+use anima_core::single_instance::{acquire, default_lock_dir, SingleInstanceError, LOCK_FILE_NAME};
 use std::fs;
 use std::path::Path;
 
@@ -58,7 +56,10 @@ fn drop_releases_lock_then_reacquire_succeeds() {
         let _guard = acquire(dir.path()).expect("acquire");
         assert!(lock_path.exists());
     }
-    assert!(!lock_path.exists(), "dropping the guard must remove the lock file");
+    assert!(
+        !lock_path.exists(),
+        "dropping the guard must remove the lock file"
+    );
 
     let guard = acquire(dir.path()).expect("reacquire after release");
     assert!(guard.path().exists());
@@ -82,7 +83,23 @@ fn stale_lock_with_dead_pid_is_recovered() {
     assert_eq!(contents.trim(), std::process::id().to_string());
 
     drop(guard);
-    assert!(!lock_path.exists(), "dropping the replacement lock removes it");
+    assert!(
+        !lock_path.exists(),
+        "dropping the replacement lock removes it"
+    );
+
+    // Recovery happens only for a provably dead pid: an ambiguous lock stays
+    // put and reports AlreadyRunning with pid 0 instead of being reclaimed.
+    fs::write(&lock_path, "not-a-pid").expect("write ambiguous lock");
+    match acquire(dir.path()) {
+        Err(SingleInstanceError::AlreadyRunning { pid, lock_path: lp }) => {
+            assert_eq!(pid, 0);
+            assert_eq!(lp, lock_path);
+        }
+        other => panic!("expected AlreadyRunning(pid 0), got {other:?}"),
+    }
+    assert_eq!(fs::read_to_string(&lock_path).unwrap(), "not-a-pid");
+    fs::remove_file(&lock_path).expect("cleanup");
 }
 
 #[test]
@@ -129,4 +146,21 @@ fn default_lock_dir_is_airi_slint_under_temp_dir() {
         .unwrap_or_else(std::env::temp_dir)
         .join("airi-slint");
     assert_eq!(dir, expected);
+
+    // Acquisition really uses that leaf name, and a second application launch
+    // against the same resolved directory is refused rather than ignored.
+    let root = new_dir("nem100-default");
+    let shared = root.path().join("airi-slint");
+    let guard = acquire(&shared).expect("acquire under the resolved default dir");
+    assert_eq!(guard.path(), shared.join(LOCK_FILE_NAME));
+    let expected_lock = guard.path().to_path_buf();
+    match acquire(&shared) {
+        Err(SingleInstanceError::AlreadyRunning { pid, lock_path }) => {
+            assert_eq!(pid, std::process::id());
+            assert_eq!(lock_path, expected_lock);
+        }
+        other => panic!("expected AlreadyRunning, got {other:?}"),
+    }
+    drop(guard);
+    assert!(!shared.join(LOCK_FILE_NAME).exists());
 }

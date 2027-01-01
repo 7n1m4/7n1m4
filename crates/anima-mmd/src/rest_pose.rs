@@ -504,7 +504,9 @@ fn map_materials(model: &MmdModel) -> (Vec<RestPoseMaterial>, usize) {
 #[cfg(test)]
 mod tdd_w129_tests {
     use super::*;
-    use crate::model::{BoneTail, Deform, MmdBone, MmdMaterial, MmdModel, MmdToon, MmdVertex, PmxEncoding};
+    use crate::model::{
+        BoneTail, Deform, MmdBone, MmdMaterial, MmdModel, MmdToon, MmdVertex, PmxEncoding,
+    };
     use std::path::Path;
 
     fn read_u32_le(bytes: &[u8], offset: usize) -> u32 {
@@ -583,7 +585,12 @@ mod tdd_w129_tests {
             version: 2.0,
             encoding: PmxEncoding::Utf8,
             vertices: vec![
-                vertex([1.0, 2.0, 3.0], [0.0, 1.0, 0.0], [0.25, 0.75], Deform::Bdef1([0])),
+                vertex(
+                    [1.0, 2.0, 3.0],
+                    [0.0, 1.0, 0.0],
+                    [0.25, 0.75],
+                    Deform::Bdef1([0]),
+                ),
                 vertex(
                     [4.0, 5.0, 6.0],
                     [0.0, 0.0, 1.0],
@@ -677,7 +684,9 @@ mod tdd_w129_tests {
         // A non-zero ambient is used verbatim and is not a fallback.
         let mut model = minimal_model();
         model.materials[0].ambient = [0.1, 0.2, 0.3];
-        model.materials.push(material([0.0, 1.0, 0.5, 1.0], [0.0, 0.0, 0.0], -1, 0));
+        model
+            .materials
+            .push(material([0.0, 1.0, 0.5, 1.0], [0.0, 0.0, 0.0], -1, 0));
         let (mapped, fallbacks) = map_materials(&model);
         assert_eq!(fallbacks, 1);
         assert_color_close(mapped[0].shade_color, [0.1, 0.2, 0.3, 0.8]);
@@ -724,7 +733,12 @@ mod tdd_w129_tests {
         let mut model = minimal_model();
         model.vertices = vec![
             vertex([0.0; 3], [0.0; 3], [0.0; 2], Deform::Bdef1([-1])),
-            vertex([0.0; 3], [0.0; 3], [0.0; 2], Deform::Bdef2([0, 2], [0.5, 0.5])),
+            vertex(
+                [0.0; 3],
+                [0.0; 3],
+                [0.0; 2],
+                Deform::Bdef2([0, 2], [0.5, 0.5]),
+            ),
             vertex(
                 [0.0; 3],
                 [0.0; 3],
@@ -872,7 +886,10 @@ mod tdd_w129_tests {
         assert_eq!(primitives[1].vertex_count, 3);
         assert_eq!(
             primitives[1].index_data,
-            [2u32, 1, 0].iter().flat_map(|i| i.to_le_bytes()).collect::<Vec<u8>>()
+            [2u32, 1, 0]
+                .iter()
+                .flat_map(|i| i.to_le_bytes())
+                .collect::<Vec<u8>>()
         );
 
         let engine = RestPoseEngine::build(&model);

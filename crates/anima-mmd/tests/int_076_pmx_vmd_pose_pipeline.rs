@@ -268,7 +268,15 @@ fn rest_pose_bdef1_vertex_layout() {
     w_str(&mut textures, enc, "textures/body.png");
 
     let mut materials = Vec::new();
-    w_material(&mut materials, enc, "body", [0.8, 0.4, 0.2, 1.0], [0.3, 0.3, 0.3], 0, 3);
+    w_material(
+        &mut materials,
+        enc,
+        "body",
+        [0.8, 0.4, 0.2, 1.0],
+        [0.3, 0.3, 0.3],
+        0,
+        3,
+    );
 
     let mut bones = Vec::new();
     w_bone(&mut bones, enc, "root", -1, [0.0, 10.0, 0.0]);
@@ -303,7 +311,12 @@ fn rest_pose_bdef1_vertex_layout() {
     let v0 = &engine.vertex_bytes()[0..12];
     assert_eq!(
         v0,
-        &[0.0_f32.to_le_bytes(), 1.0_f32.to_le_bytes(), 0.0_f32.to_le_bytes()].concat()
+        &[
+            0.0_f32.to_le_bytes(),
+            1.0_f32.to_le_bytes(),
+            0.0_f32.to_le_bytes()
+        ]
+        .concat()
     );
 
     // BDEF1 → joint 0, weight 1.
@@ -337,15 +350,34 @@ fn rest_pose_bdef2_bdef4_deform_expansion() {
     // v0: BDEF2 bones [0,1], w=[0.25, 0.75].
     w_vertex_bdef2(&mut vertices, [0.0, 0.0, 0.0], 0, 1, 0.25);
     // v1: BDEF4 bones [0,1,2,3], w=[0.1,0.2,0.3,0.4].
-    w_vertex_bdef4(&mut vertices, [1.0, 0.0, 0.0], [0, 1, 2, 3], [0.1, 0.2, 0.3, 0.4]);
+    w_vertex_bdef4(
+        &mut vertices,
+        [1.0, 0.0, 0.0],
+        [0, 1, 2, 3],
+        [0.1, 0.2, 0.3, 0.4],
+    );
 
     let faces: Vec<u8> = Vec::new();
     let textures = Vec::new();
     let mut materials = Vec::new();
-    w_material(&mut materials, enc, "m", [1.0, 1.0, 1.0, 1.0], [0.5, 0.5, 0.5], -1, 6);
+    w_material(
+        &mut materials,
+        enc,
+        "m",
+        [1.0, 1.0, 1.0, 1.0],
+        [0.5, 0.5, 0.5],
+        -1,
+        6,
+    );
     let mut bones = Vec::new();
     for i in 0..4 {
-        w_bone(&mut bones, enc, &format!("b{i}"), if i == 0 { -1 } else { i - 1 }, [0.0; 3]);
+        w_bone(
+            &mut bones,
+            enc,
+            &format!("b{i}"),
+            if i == 0 { -1 } else { i - 1 },
+            [0.0; 3],
+        );
     }
 
     let bytes = PmxModelBuilder {
@@ -414,10 +446,24 @@ fn rest_pose_sdef_approximation_counted() {
     let faces: Vec<u8> = Vec::new();
     let textures = Vec::new();
     let mut materials = Vec::new();
-    w_material(&mut materials, enc, "m", [1.0, 1.0, 1.0, 1.0], [0.5, 0.5, 0.5], -1, 6);
+    w_material(
+        &mut materials,
+        enc,
+        "m",
+        [1.0, 1.0, 1.0, 1.0],
+        [0.5, 0.5, 0.5],
+        -1,
+        6,
+    );
     let mut bones = Vec::new();
     for i in 0..4 {
-        w_bone(&mut bones, enc, &format!("b{i}"), if i == 0 { -1 } else { i - 1 }, [0.0; 3]);
+        w_bone(
+            &mut bones,
+            enc,
+            &format!("b{i}"),
+            if i == 0 { -1 } else { i - 1 },
+            [0.0; 3],
+        );
     }
 
     let bytes = PmxModelBuilder {
@@ -481,9 +527,25 @@ fn rest_pose_primitive_split_and_ambient_fallback() {
     let textures = Vec::new();
     let mut materials = Vec::new();
     // mat0: 1 face (3 indices), nonzero ambient → shade = ambient.
-    w_material(&mut materials, enc, "mat0", [1.0, 0.0, 0.0, 1.0], [0.2, 0.2, 0.2], 0, 3);
+    w_material(
+        &mut materials,
+        enc,
+        "mat0",
+        [1.0, 0.0, 0.0, 1.0],
+        [0.2, 0.2, 0.2],
+        0,
+        3,
+    );
     // mat1: 1 face (3 indices), zero ambient → shade = diffuse * 0.6 (fallback counted).
-    w_material(&mut materials, enc, "mat1", [0.0, 1.0, 0.0, 1.0], [0.0, 0.0, 0.0], -1, 3);
+    w_material(
+        &mut materials,
+        enc,
+        "mat1",
+        [0.0, 1.0, 0.0, 1.0],
+        [0.0, 0.0, 0.0],
+        -1,
+        3,
+    );
 
     let mut bones = Vec::new();
     w_bone(&mut bones, enc, "root", -1, [0.0; 3]);
@@ -532,7 +594,15 @@ fn rest_pose_invalid_joints_clamped() {
     let faces: Vec<u8> = Vec::new();
     let textures = Vec::new();
     let mut materials = Vec::new();
-    w_material(&mut materials, enc, "m", [1.0, 1.0, 1.0, 1.0], [0.5, 0.5, 0.5], -1, 3);
+    w_material(
+        &mut materials,
+        enc,
+        "m",
+        [1.0, 1.0, 1.0, 1.0],
+        [0.5, 0.5, 0.5],
+        -1,
+        3,
+    );
     let mut bones = Vec::new();
     w_bone(&mut bones, enc, "root", -1, [0.0; 3]);
 
@@ -616,10 +686,7 @@ fn vmd_bone_keys_round_trip_and_interpolation() {
 
 #[test]
 fn vmd_morph_keys_and_frame_bounds() {
-    let bytes = build_vmd_motion(
-        &[],
-        &[("blink", 5, 0.8), ("smile", 20, 1.0)],
-    );
+    let bytes = build_vmd_motion(&[], &[("blink", 5, 0.8), ("smile", 20, 1.0)]);
     let motion = VmdMotion::parse(&bytes).expect("fixture must parse");
 
     assert_eq!(motion.bones.len(), 0);
@@ -641,12 +708,13 @@ fn vmd_morph_keys_and_frame_bounds() {
 fn vmd_interpolation_pattern_is_raw_bytes() {
     // Every bone key writes the same 0x00..0x3f pattern; assert it survives
     // parse byte-for-byte, proving interpolation is not transformed.
-    let bytes = build_vmd_motion(
-        &[("a", 0, [0.0; 3], [0.0, 0.0, 0.0, 1.0])],
-        &[],
-    );
+    let bytes = build_vmd_motion(&[("a", 0, [0.0; 3], [0.0, 0.0, 0.0, 1.0])], &[]);
     let motion = VmdMotion::parse(&bytes).expect("fixture must parse");
-    let expected: [u8; 64] = (0..64).map(|i| i as u8).collect::<Vec<_>>().try_into().unwrap();
+    let expected: [u8; 64] = (0..64)
+        .map(|i| i as u8)
+        .collect::<Vec<_>>()
+        .try_into()
+        .unwrap();
     assert_eq!(motion.bones[0].interpolation, expected);
 }
 
@@ -669,7 +737,15 @@ fn pmx_vmd_pose_pipeline_end_to_end() {
     }
     let textures = Vec::new();
     let mut materials = Vec::new();
-    w_material(&mut materials, enc, "body", [1.0, 1.0, 1.0, 1.0], [0.5, 0.5, 0.5], -1, 3);
+    w_material(
+        &mut materials,
+        enc,
+        "body",
+        [1.0, 1.0, 1.0, 1.0],
+        [0.5, 0.5, 0.5],
+        -1,
+        3,
+    );
     let mut bones = Vec::new();
     w_bone(&mut bones, enc, "center", -1, [0.0, 10.0, 0.0]);
     w_bone(&mut bones, enc, "leg", 0, [0.0, 5.0, 0.0]);

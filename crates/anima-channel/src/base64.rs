@@ -99,12 +99,17 @@ mod tdd_w089_tests {
             let enc = base64_encode(&data);
             assert_eq!(enc.len(), len.div_ceil(3) * 4, "len {len}");
             assert!(
-                enc.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/' || b == b'='),
+                enc.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/' || b == b'='),
                 "charset for len {len}: {enc}"
             );
             // Padding only at end, count matches remainder.
             let pad = enc.bytes().filter(|&b| b == b'=').count();
-            let expected_pad = match len % 3 { 0 => 0, 1 => 2, _ => 1 };
+            let expected_pad = match len % 3 {
+                0 => 0,
+                1 => 2,
+                _ => 1,
+            };
             assert_eq!(pad, expected_pad, "pad len {len}");
             if pad > 0 {
                 assert!(enc.ends_with(&"=".repeat(pad)));

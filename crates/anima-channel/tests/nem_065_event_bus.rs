@@ -82,14 +82,24 @@ fn bus_stamps_monotonic_seq_and_non_decreasing_ts() {
     bus.publish(presence("p"));
 
     let drained = lane.drain();
-    assert_eq!(seqs(&drained), vec![0, 1, 2], "seq must be monotonic per publication");
+    assert_eq!(
+        seqs(&drained),
+        vec![0, 1, 2],
+        "seq must be monotonic per publication"
+    );
 
-    let ts: Vec<u64> = drained.iter().map(|e| match &e.data {
-        EventPayload::LipSyncRms(d) => d.ts_ms,
-        EventPayload::PresenceChanged(d) => d.ts_ms,
-        _ => unreachable!(),
-    }).collect();
-    assert!(ts.iter().all(|t| *t > 0), "ts_ms must be a real unix millisecond stamp");
+    let ts: Vec<u64> = drained
+        .iter()
+        .map(|e| match &e.data {
+            EventPayload::LipSyncRms(d) => d.ts_ms,
+            EventPayload::PresenceChanged(d) => d.ts_ms,
+            _ => unreachable!(),
+        })
+        .collect();
+    assert!(
+        ts.iter().all(|t| *t > 0),
+        "ts_ms must be a real unix millisecond stamp"
+    );
     let mut prev = 0u64;
     for t in &ts {
         assert!(*t >= prev, "ts_ms must be non-decreasing");
@@ -154,7 +164,11 @@ fn lane_registered_after_publish_gets_current_seq_no_replay() {
     bus.publish(rms("a", 0.3));
     let drained = lane.drain();
     assert_eq!(drained.len(), 1, "no replay of pre-registration events");
-    assert_eq!(seqs(&drained), vec![2], "new lane starts at current seq counter");
+    assert_eq!(
+        seqs(&drained),
+        vec![2],
+        "new lane starts at current seq counter"
+    );
     assert_eq!(bus.next_seq(), 3);
 }
 

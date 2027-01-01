@@ -7,8 +7,8 @@
 //! No mockito, no external network.
 
 use anima_llm::{
-    build_client, ChatMessage, ChatRequest, LlmError, ModelInfo, ProviderConfig,
-    ProviderRegistry, Role,
+    build_client, ChatMessage, ChatRequest, LlmError, ModelInfo, ProviderConfig, ProviderRegistry,
+    Role,
 };
 use futures_util::StreamExt as _;
 use std::collections::HashMap;
@@ -163,16 +163,18 @@ fn test_config(base_url: &str) -> ProviderConfig {
 }
 
 fn simple_request() -> ChatRequest {
-    ChatRequest::new(
-        "test-model",
-        vec![ChatMessage::text(Role::User, "Say hi")],
-    )
+    ChatRequest::new("test-model", vec![ChatMessage::text(Role::User, "Say hi")])
 }
 
 /// Collect all streamed chunks into deltas, reasoning, finish reasons, and tool calls.
 async fn collect_stream(
     stream: &mut anima_llm::ChatStream,
-) -> (Vec<String>, Vec<String>, Vec<String>, Vec<anima_llm::ToolCall>) {
+) -> (
+    Vec<String>,
+    Vec<String>,
+    Vec<String>,
+    Vec<anima_llm::ToolCall>,
+) {
     let mut deltas = Vec::new();
     let mut reasoning = Vec::new();
     let mut finishes = Vec::new();
@@ -208,13 +210,12 @@ async fn streaming_text_deltas_and_done() {
         serde_json::to_string(&chunk3).unwrap()
     );
 
-    let server = TestServer::spawn(move |_req| {
-        Response {
-            status: 200,
-            headers: vec![("content-type".to_string(), "text/event-stream".to_string())],
-            body: body.as_bytes().to_vec(),
-        }
-    }).await;
+    let server = TestServer::spawn(move |_req| Response {
+        status: 200,
+        headers: vec![("content-type".to_string(), "text/event-stream".to_string())],
+        body: body.as_bytes().to_vec(),
+    })
+    .await;
 
     let reg = ProviderRegistry::new();
     let def = reg.get("openai-compatible").unwrap();
@@ -262,13 +263,12 @@ async fn tool_call_delta_streaming() {
         serde_json::to_string(&chunk2).unwrap()
     );
 
-    let server = TestServer::spawn(move |_req| {
-        Response {
-            status: 200,
-            headers: vec![("content-type".to_string(), "text/event-stream".to_string())],
-            body: body.as_bytes().to_vec(),
-        }
-    }).await;
+    let server = TestServer::spawn(move |_req| Response {
+        status: 200,
+        headers: vec![("content-type".to_string(), "text/event-stream".to_string())],
+        body: body.as_bytes().to_vec(),
+    })
+    .await;
 
     let reg = ProviderRegistry::new();
     let def = reg.get("openai-compatible").unwrap();
@@ -344,7 +344,8 @@ async fn http_401_maps_to_provider_error() {
             headers: vec![("content-type".to_string(), "application/json".to_string())],
             body: body.as_bytes().to_vec(),
         }
-    }).await;
+    })
+    .await;
 
     let reg = ProviderRegistry::new();
     let def = reg.get("openai-compatible").unwrap();
@@ -354,7 +355,10 @@ async fn http_401_maps_to_provider_error() {
         Err(e) => e,
         Ok(_) => panic!("expected an error"),
     };
-    assert!(matches!(&err, LlmError::Provider(msg) if msg.contains("401")), "got {err:?}");
+    assert!(
+        matches!(&err, LlmError::Provider(msg) if msg.contains("401")),
+        "got {err:?}"
+    );
 }
 
 #[tokio::test]
@@ -366,7 +370,8 @@ async fn http_429_maps_to_provider_error() {
             headers: vec![("content-type".to_string(), "application/json".to_string())],
             body: body.as_bytes().to_vec(),
         }
-    }).await;
+    })
+    .await;
 
     let reg = ProviderRegistry::new();
     let def = reg.get("openai-compatible").unwrap();
@@ -376,7 +381,10 @@ async fn http_429_maps_to_provider_error() {
         Err(e) => e,
         Ok(_) => panic!("expected an error"),
     };
-    assert!(matches!(&err, LlmError::Provider(msg) if msg.contains("429")), "got {err:?}");
+    assert!(
+        matches!(&err, LlmError::Provider(msg) if msg.contains("429")),
+        "got {err:?}"
+    );
 }
 
 #[tokio::test]
@@ -388,7 +396,8 @@ async fn http_500_maps_to_provider_error() {
             headers: vec![("content-type".to_string(), "application/json".to_string())],
             body: body.as_bytes().to_vec(),
         }
-    }).await;
+    })
+    .await;
 
     let reg = ProviderRegistry::new();
     let def = reg.get("openai-compatible").unwrap();
@@ -398,7 +407,10 @@ async fn http_500_maps_to_provider_error() {
         Err(e) => e,
         Ok(_) => panic!("expected an error"),
     };
-    assert!(matches!(&err, LlmError::Provider(msg) if msg.contains("500")), "got {err:?}");
+    assert!(
+        matches!(&err, LlmError::Provider(msg) if msg.contains("500")),
+        "got {err:?}"
+    );
 }
 
 #[tokio::test]
@@ -411,7 +423,8 @@ async fn truncated_or_malformed_sse_is_decode_error() {
             headers: vec![("content-type".to_string(), "text/event-stream".to_string())],
             body: body.as_bytes().to_vec(),
         }
-    }).await;
+    })
+    .await;
 
     let reg = ProviderRegistry::new();
     let def = reg.get("openai-compatible").unwrap();
@@ -433,7 +446,8 @@ async fn models_endpoint_parses_data_array() {
             headers: vec![("content-type".to_string(), "application/json".to_string())],
             body: body.as_bytes().to_vec(),
         }
-    }).await;
+    })
+    .await;
 
     let reg = ProviderRegistry::new();
     let def = reg.get("openai-compatible").unwrap();
@@ -473,13 +487,12 @@ async fn reasoning_content_surfaced() {
         serde_json::to_string(&chunk2).unwrap()
     );
 
-    let server = TestServer::spawn(move |_req| {
-        Response {
-            status: 200,
-            headers: vec![("content-type".to_string(), "text/event-stream".to_string())],
-            body: body.as_bytes().to_vec(),
-        }
-    }).await;
+    let server = TestServer::spawn(move |_req| Response {
+        status: 200,
+        headers: vec![("content-type".to_string(), "text/event-stream".to_string())],
+        body: body.as_bytes().to_vec(),
+    })
+    .await;
 
     let reg = ProviderRegistry::new();
     let def = reg.get("openai-compatible").unwrap();

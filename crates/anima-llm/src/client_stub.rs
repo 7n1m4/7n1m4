@@ -69,10 +69,25 @@ mod tdd_w030_tests {
         def
     }
 
-    #[test]
-    fn id_returns_def_id() {
+    #[tokio::test]
+    async fn id_returns_def_id() {
         let client = UnsupportedChatClient::new(&def_with_note(Some("on-device engine")));
         assert_eq!(client.id(), "laya-local");
+        // Both operations fail explicitly, naming the row and its declared gap.
+        for outcome in [
+            client.models().await.err(),
+            client
+                .stream(ChatRequest::new("model-x", vec![]))
+                .await
+                .err(),
+        ] {
+            match outcome {
+                Some(LlmError::UnsupportedProvider(msg)) => {
+                    assert_eq!(msg, "laya-local: on-device engine")
+                }
+                other => panic!("expected UnsupportedProvider, got {other:?}"),
+            }
+        }
     }
 
     #[tokio::test]

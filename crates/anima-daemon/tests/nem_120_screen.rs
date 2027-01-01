@@ -22,8 +22,11 @@ mod state;
 #[path = "../src/screen.rs"]
 mod screen;
 
-use screen::{digest_json, record_focus_event, Exclusions, FocusMeta, parse_exclusions_json, set_excluded_apps_json};
 use anima_a11y::{FocusCache, FocusUpdate};
+use screen::{
+    digest_json, parse_exclusions_json, record_focus_event, set_excluded_apps_json, Exclusions,
+    FocusMeta,
+};
 
 fn fresh() -> Exclusions {
     Exclusions::in_memory()
@@ -34,7 +37,13 @@ fn fresh() -> Exclusions {
 #[test]
 fn builtin_denylist_always_on_case_insensitive() {
     let ex = fresh();
-    for app in ["KeePassXC", "KEEPASS", "1Password 8", "Bitwarden", "secret-service-tui"] {
+    for app in [
+        "KeePassXC",
+        "KEEPASS",
+        "1Password 8",
+        "Bitwarden",
+        "secret-service-tui",
+    ] {
         assert!(ex.is_excluded(app), "{app} must be excluded by built-ins");
     }
     assert!(!ex.is_excluded("Firefox"));
@@ -62,10 +71,7 @@ fn user_exclusion_substring_case_insensitive() {
 //    empty entry rejected, valid 128-char multibyte accepted.
 #[test]
 fn parse_exclusions_json_length_and_empty_errors() {
-    assert_eq!(
-        parse_exclusions_json("[]").unwrap(),
-        Vec::<String>::new()
-    );
+    assert_eq!(parse_exclusions_json("[]").unwrap(), Vec::<String>::new());
     assert!(parse_exclusions_json(&format!("[\"{}\"]", "x".repeat(128))).is_ok());
     assert!(parse_exclusions_json(&format!("[\"{}\"]", "x".repeat(129))).is_err());
     // Unicode counted by char, not byte.

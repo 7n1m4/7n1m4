@@ -38,9 +38,17 @@ fn mount_notification_mock(
 ) {
     let mut mock = server
         .mock("POST", "/mcp")
-        .match_body(mockito::Matcher::Regex("\"method\":\"notifications/initialized\"".into()))
-        .match_header(SECRET_HEADER_NAME, mockito::Matcher::Exact(SECRET_HEADER_VALUE.into()))
-        .match_header(CLIENT_HEADER_NAME, mockito::Matcher::Exact(CLIENT_HEADER_VALUE.into()))
+        .match_body(mockito::Matcher::Regex(
+            "\"method\":\"notifications/initialized\"".into(),
+        ))
+        .match_header(
+            SECRET_HEADER_NAME,
+            mockito::Matcher::Exact(SECRET_HEADER_VALUE.into()),
+        )
+        .match_header(
+            CLIENT_HEADER_NAME,
+            mockito::Matcher::Exact(CLIENT_HEADER_VALUE.into()),
+        )
         .with_status(202)
         .with_body("")
         .expect(1);
@@ -63,8 +71,14 @@ fn mount_json_initialize(
             "content-type",
             mockito::Matcher::Exact("application/json".into()),
         )
-        .match_header(SECRET_HEADER_NAME, mockito::Matcher::Exact(SECRET_HEADER_VALUE.into()))
-        .match_header(CLIENT_HEADER_NAME, mockito::Matcher::Exact(CLIENT_HEADER_VALUE.into()))
+        .match_header(
+            SECRET_HEADER_NAME,
+            mockito::Matcher::Exact(SECRET_HEADER_VALUE.into()),
+        )
+        .match_header(
+            CLIENT_HEADER_NAME,
+            mockito::Matcher::Exact(CLIENT_HEADER_VALUE.into()),
+        )
         .with_status(status)
         .with_header("content-type", "application/json")
         .with_header("mcp-session-id", session_id)
@@ -77,8 +91,14 @@ fn mount_json_tools_list(server: &mut mockito::ServerGuard, session_id: &str) {
     server
         .mock("POST", "/mcp")
         .match_header("mcp-session-id", mockito::Matcher::Exact(session_id.into()))
-        .match_header(SECRET_HEADER_NAME, mockito::Matcher::Exact(SECRET_HEADER_VALUE.into()))
-        .match_header(CLIENT_HEADER_NAME, mockito::Matcher::Exact(CLIENT_HEADER_VALUE.into()))
+        .match_header(
+            SECRET_HEADER_NAME,
+            mockito::Matcher::Exact(SECRET_HEADER_VALUE.into()),
+        )
+        .match_header(
+            CLIENT_HEADER_NAME,
+            mockito::Matcher::Exact(CLIENT_HEADER_VALUE.into()),
+        )
         .match_body(mockito::Matcher::Regex("\"method\":\"tools/list\"".into()))
         .with_status(200)
         .with_header("content-type", "application/json")
@@ -92,8 +112,14 @@ fn connect_with_headers(url: &str) -> McpHttpClient {
         url,
         None,
         Some(&[
-            (SECRET_HEADER_NAME.to_string(), SECRET_HEADER_VALUE.to_string()),
-            (CLIENT_HEADER_NAME.to_string(), CLIENT_HEADER_VALUE.to_string()),
+            (
+                SECRET_HEADER_NAME.to_string(),
+                SECRET_HEADER_VALUE.to_string(),
+            ),
+            (
+                CLIENT_HEADER_NAME.to_string(),
+                CLIENT_HEADER_VALUE.to_string(),
+            ),
         ]),
     )
     .expect("connect builds client")
@@ -225,16 +251,23 @@ fn http_recover_after_500_on_fresh_endpoint() {
         200,
         &json_response(1, INITIALIZE_RESULT),
     );
-    mount_notification_mock(&mut healthy, Some(mockito::Matcher::Exact("recover-session".into())));
+    mount_notification_mock(
+        &mut healthy,
+        Some(mockito::Matcher::Exact("recover-session".into())),
+    );
     mount_json_tools_list(&mut healthy, "recover-session");
     let healthy_url = format!("{}/mcp", healthy.url());
 
     let mut recovered = connect_with_headers(&healthy_url);
-    let init = recovered.initialize().expect("recovered initialize succeeds");
+    let init = recovered
+        .initialize()
+        .expect("recovered initialize succeeds");
     assert_eq!(init.protocol_version, "2024-11-05");
     assert_eq!(recovered.session_id().as_deref(), Some("recover-session"));
 
-    let tools = recovered.tools_list().expect("recovered tools/list succeeds");
+    let tools = recovered
+        .tools_list()
+        .expect("recovered tools/list succeeds");
     assert_eq!(tools.len(), 1);
     assert_eq!(tools[0].name, "echo");
 
@@ -268,8 +301,12 @@ fn http_recover_after_connection_refused() {
     let healthy_url = format!("{}/mcp", healthy.url());
 
     let mut recovered = connect_with_headers(&healthy_url);
-    recovered.initialize().expect("recovered initialize succeeds");
-    let tools = recovered.tools_list().expect("recovered tools/list succeeds");
+    recovered
+        .initialize()
+        .expect("recovered initialize succeeds");
+    let tools = recovered
+        .tools_list()
+        .expect("recovered tools/list succeeds");
     assert_eq!(tools.len(), 1);
     recovered.close();
 }
@@ -286,7 +323,10 @@ fn sse_recover_after_stream_without_response() {
     failing
         .mock("POST", "/mcp")
         .match_body(mockito::Matcher::Regex("\"method\":\"initialize\"".into()))
-        .match_header(SECRET_HEADER_NAME, mockito::Matcher::Exact(SECRET_HEADER_VALUE.into()))
+        .match_header(
+            SECRET_HEADER_NAME,
+            mockito::Matcher::Exact(SECRET_HEADER_VALUE.into()),
+        )
         .with_status(200)
         .with_header("content-type", "text/event-stream")
         .with_header("mcp-session-id", "sse-fail-session")
@@ -305,7 +345,10 @@ fn sse_recover_after_stream_without_response() {
     healthy
         .mock("POST", "/mcp")
         .match_body(mockito::Matcher::Regex("\"method\":\"initialize\"".into()))
-        .match_header(SECRET_HEADER_NAME, mockito::Matcher::Exact(SECRET_HEADER_VALUE.into()))
+        .match_header(
+            SECRET_HEADER_NAME,
+            mockito::Matcher::Exact(SECRET_HEADER_VALUE.into()),
+        )
         .with_status(200)
         .with_header("content-type", "text/event-stream")
         .with_header("mcp-session-id", "sse-recover-session")
@@ -322,8 +365,14 @@ fn sse_recover_after_stream_without_response() {
     let list_frame = format!(r#"{{"jsonrpc":"2.0","id":2,"result":{TOOLS_LIST_RESULT}}}"#);
     healthy
         .mock("POST", "/mcp")
-        .match_header("mcp-session-id", mockito::Matcher::Exact("sse-recover-session".into()))
-        .match_header(SECRET_HEADER_NAME, mockito::Matcher::Exact(SECRET_HEADER_VALUE.into()))
+        .match_header(
+            "mcp-session-id",
+            mockito::Matcher::Exact("sse-recover-session".into()),
+        )
+        .match_header(
+            SECRET_HEADER_NAME,
+            mockito::Matcher::Exact(SECRET_HEADER_VALUE.into()),
+        )
         .match_body(mockito::Matcher::Regex("\"method\":\"tools/list\"".into()))
         .with_status(200)
         .with_header("content-type", "text/event-stream")
@@ -333,11 +382,18 @@ fn sse_recover_after_stream_without_response() {
     let healthy_url = format!("{}/mcp", healthy.url());
 
     let mut recovered = connect_with_headers(&healthy_url);
-    let init = recovered.initialize().expect("recovered SSE initialize succeeds");
+    let init = recovered
+        .initialize()
+        .expect("recovered SSE initialize succeeds");
     assert_eq!(init.protocol_version, "2024-11-05");
-    assert_eq!(recovered.session_id().as_deref(), Some("sse-recover-session"));
+    assert_eq!(
+        recovered.session_id().as_deref(),
+        Some("sse-recover-session")
+    );
 
-    let tools = recovered.tools_list().expect("recovered SSE tools/list succeeds");
+    let tools = recovered
+        .tools_list()
+        .expect("recovered SSE tools/list succeeds");
     assert_eq!(tools.len(), 1);
     assert_eq!(tools[0].name, "echo");
 
@@ -352,7 +408,10 @@ fn sse_full_round_trip_after_reconnect() {
     failing
         .mock("POST", "/mcp")
         .match_body(mockito::Matcher::Regex("\"method\":\"initialize\"".into()))
-        .match_header(SECRET_HEADER_NAME, mockito::Matcher::Exact(SECRET_HEADER_VALUE.into()))
+        .match_header(
+            SECRET_HEADER_NAME,
+            mockito::Matcher::Exact(SECRET_HEADER_VALUE.into()),
+        )
         .with_status(200)
         .with_header("content-type", "text/event-stream")
         .with_header("mcp-session-id", "sse-roundtrip-fail")
@@ -371,7 +430,10 @@ fn sse_full_round_trip_after_reconnect() {
     healthy
         .mock("POST", "/mcp")
         .match_body(mockito::Matcher::Regex("\"method\":\"initialize\"".into()))
-        .match_header(SECRET_HEADER_NAME, mockito::Matcher::Exact(SECRET_HEADER_VALUE.into()))
+        .match_header(
+            SECRET_HEADER_NAME,
+            mockito::Matcher::Exact(SECRET_HEADER_VALUE.into()),
+        )
         .with_status(200)
         .with_header("content-type", "text/event-stream")
         .with_header("mcp-session-id", "sse-roundtrip-ok")
@@ -384,8 +446,14 @@ fn sse_full_round_trip_after_reconnect() {
     let list_frame = format!(r#"{{"jsonrpc":"2.0","id":2,"result":{TOOLS_LIST_RESULT}}}"#);
     healthy
         .mock("POST", "/mcp")
-        .match_header("mcp-session-id", mockito::Matcher::Exact("sse-roundtrip-ok".into()))
-        .match_header(SECRET_HEADER_NAME, mockito::Matcher::Exact(SECRET_HEADER_VALUE.into()))
+        .match_header(
+            "mcp-session-id",
+            mockito::Matcher::Exact("sse-roundtrip-ok".into()),
+        )
+        .match_header(
+            SECRET_HEADER_NAME,
+            mockito::Matcher::Exact(SECRET_HEADER_VALUE.into()),
+        )
         .match_body(mockito::Matcher::Regex("\"method\":\"tools/list\"".into()))
         .with_status(200)
         .with_header("content-type", "text/event-stream")
@@ -399,8 +467,14 @@ fn sse_full_round_trip_after_reconnect() {
     let call_frame = format!(r#"{{"jsonrpc":"2.0","id":3,"result":{TOOLS_CALL_RESULT}}}"#);
     healthy
         .mock("POST", "/mcp")
-        .match_header("mcp-session-id", mockito::Matcher::Exact("sse-roundtrip-ok".into()))
-        .match_header(SECRET_HEADER_NAME, mockito::Matcher::Exact(SECRET_HEADER_VALUE.into()))
+        .match_header(
+            "mcp-session-id",
+            mockito::Matcher::Exact("sse-roundtrip-ok".into()),
+        )
+        .match_header(
+            SECRET_HEADER_NAME,
+            mockito::Matcher::Exact(SECRET_HEADER_VALUE.into()),
+        )
         .match_body(mockito::Matcher::Regex("\"method\":\"tools/call\"".into()))
         .with_status(200)
         .with_header("content-type", "text/event-stream")
@@ -413,8 +487,12 @@ fn sse_full_round_trip_after_reconnect() {
     let healthy_url = format!("{}/mcp", healthy.url());
 
     let mut recovered = connect_with_headers(&healthy_url);
-    recovered.initialize().expect("recovered SSE initialize succeeds");
-    let _tools = recovered.tools_list().expect("recovered SSE tools/list succeeds");
+    recovered
+        .initialize()
+        .expect("recovered SSE initialize succeeds");
+    let _tools = recovered
+        .tools_list()
+        .expect("recovered SSE tools/list succeeds");
     let result = recovered
         .tools_call("echo", serde_json::json!({"text": "hi"}))
         .expect("recovered SSE tools/call succeeds");

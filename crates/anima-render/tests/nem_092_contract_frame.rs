@@ -142,13 +142,16 @@ fn stride_byte_length_invariant_holds_for_various_dimensions() {
             p.pixels.len(),
             expected,
             "dimensions {}x{} should allocate {} bytes",
-            w, h, expected
+            w,
+            h,
+            expected
         );
         assert_eq!(
             p.pixels.len(),
             (p.width * p.height * 4) as usize,
             "byte-length invariant broken for {}x{}",
-            w, h
+            w,
+            h
         );
     }
 }

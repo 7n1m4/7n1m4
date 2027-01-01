@@ -5,12 +5,14 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
+use anima_core::memory::embedding::{Embedder, EmbeddingError};
 use anima_core::memory::retrieval::{
     hybrid_score, lexical_overlap, MemoryRetrieval, SEMANTIC_WEIGHT,
 };
-use anima_core::memory::embedding::{Embedder, EmbeddingError};
-use anima_store::{Database, JournalRepo, JournalScope, MemoryEmbeddingRepo, MemoryEmbeddingRecord,
-    SummaryRepo, SummaryScope, StoredSummary};
+use anima_store::{
+    Database, JournalRepo, JournalScope, MemoryEmbeddingRecord, MemoryEmbeddingRepo, StoredSummary,
+    SummaryRepo, SummaryScope,
+};
 use async_trait::async_trait;
 
 /// Panics if embed is called — asserts lexical-only paths never embed.
@@ -133,7 +135,10 @@ async fn hybrid_ranking_uses_cosine_not_insertion_order() {
     seed_journal_embedding(&db, "alpha beta gamma", vec![1.0, 0.0], 1);
     seed_journal_embedding(&db, "garden herbs", vec![0.0, 1.0], 999);
     let retrieval = MemoryRetrieval::new(db, Arc::new(FixedEmbedder(vec![1.0, 0.0])));
-    let hits = retrieval.search("alpha beta gamma", None, 10).await.unwrap();
+    let hits = retrieval
+        .search("alpha beta gamma", None, 10)
+        .await
+        .unwrap();
     assert_eq!(hits[0].kind, "journal");
     // Cosine 1.0 + lexical 1.0 → 0.75 + 0.25 = 1.0.
     assert!((hits[0].score - 1.0).abs() < 1e-6);
@@ -147,7 +152,11 @@ async fn zero_top_k_and_blank_query_short_circuit_without_embedding() {
         .append("note", "garden herbs", None)
         .unwrap();
     let retrieval = MemoryRetrieval::new(db, Arc::new(PanicEmbedder));
-    assert!(retrieval.search("garden", None, 0).await.unwrap().is_empty());
+    assert!(retrieval
+        .search("garden", None, 0)
+        .await
+        .unwrap()
+        .is_empty());
     assert!(retrieval.search("", None, 5).await.unwrap().is_empty());
     assert!(retrieval
         .search("   \t\n ", None, 5)
@@ -198,11 +207,17 @@ async fn kind_filter_separates_journal_and_summary() {
     );
     let retrieval = MemoryRetrieval::new(db, Arc::new(PanicEmbedder));
 
-    let journals = retrieval.search("garden", Some("journal"), 10).await.unwrap();
+    let journals = retrieval
+        .search("garden", Some("journal"), 10)
+        .await
+        .unwrap();
     assert_eq!(hit_ids(&journals), BTreeSet::from([journal_id.clone()]));
     assert!(journals.iter().all(|h| h.kind == "journal"));
 
-    let summaries = retrieval.search("garden", Some("summary"), 10).await.unwrap();
+    let summaries = retrieval
+        .search("garden", Some("summary"), 10)
+        .await
+        .unwrap();
     assert_eq!(
         hit_ids(&summaries),
         BTreeSet::from(["summary:s1".to_string()])
@@ -212,7 +227,10 @@ async fn kind_filter_separates_journal_and_summary() {
     let both = retrieval.search("garden", None, 10).await.unwrap();
     assert_eq!(both.len(), 2, "{both:?}");
 
-    let unknown = retrieval.search("garden", Some("bogus-kind"), 10).await.unwrap();
+    let unknown = retrieval
+        .search("garden", Some("bogus-kind"), 10)
+        .await
+        .unwrap();
     assert!(unknown.is_empty());
 }
 
@@ -222,16 +240,26 @@ async fn journal_scope_isolation_excludes_unmatched_scope_rows() {
     let repo = JournalRepo::new(db.clone());
     let global = repo.append("note", "garden global", None).unwrap();
     let c1u1 = repo
-        .append_scoped("note", "garden c1u1", None, &JournalScope {
-            character_id: Some("c1".to_string()),
-            universe_id: Some("u1".to_string()),
-        })
+        .append_scoped(
+            "note",
+            "garden c1u1",
+            None,
+            &JournalScope {
+                character_id: Some("c1".to_string()),
+                universe_id: Some("u1".to_string()),
+            },
+        )
         .unwrap();
     let c1null = repo
-        .append_scoped("note", "garden c1null", None, &JournalScope {
-            character_id: Some("c1".to_string()),
-            universe_id: None,
-        })
+        .append_scoped(
+            "note",
+            "garden c1null",
+            None,
+            &JournalScope {
+                character_id: Some("c1".to_string()),
+                universe_id: None,
+            },
+        )
         .unwrap();
     repo.append_scoped(
         "note",
@@ -285,15 +313,23 @@ async fn journal_scope_isolation_excludes_unmatched_scope_rows() {
     let retrieval = MemoryRetrieval::new(db, Arc::new(PanicEmbedder));
 
     // Default scope (None/None) admits only fully-global rows.
-    let default_hits = retrieval.search("garden", Some("journal"), 10).await.unwrap();
+    let default_hits = retrieval
+        .search("garden", Some("journal"), 10)
+        .await
+        .unwrap();
     assert_eq!(hit_ids(&default_hits), BTreeSet::from([global.clone()]));
 
     // c1/u1 admits global, c1/u1, and c1 with NULL universe.
     let c1u1_hits = retrieval
-        .search_scoped("garden", Some("journal"), 10, &SummaryScope {
-            character_id: Some("c1".to_string()),
-            universe_id: Some("u1".to_string()),
-        })
+        .search_scoped(
+            "garden",
+            Some("journal"),
+            10,
+            &SummaryScope {
+                character_id: Some("c1".to_string()),
+                universe_id: Some("u1".to_string()),
+            },
+        )
         .await
         .unwrap();
     assert_eq!(
@@ -303,10 +339,15 @@ async fn journal_scope_isolation_excludes_unmatched_scope_rows() {
 
     // c2/u1 sees global only — c1 rows excluded.
     let c2u1_hits = retrieval
-        .search_scoped("garden", Some("journal"), 10, &SummaryScope {
-            character_id: Some("c2".to_string()),
-            universe_id: Some("u1".to_string()),
-        })
+        .search_scoped(
+            "garden",
+            Some("journal"),
+            10,
+            &SummaryScope {
+                character_id: Some("c2".to_string()),
+                universe_id: Some("u1".to_string()),
+            },
+        )
         .await
         .unwrap();
     assert!(hit_ids(&c2u1_hits).contains(&global));
@@ -360,17 +401,25 @@ async fn summary_scope_excludes_stale_and_orphan_embeddings() {
         .unwrap();
 
     let retrieval = MemoryRetrieval::new(db, Arc::new(PanicEmbedder));
-    let default_hits = retrieval.search("garden", Some("summary"), 10).await.unwrap();
+    let default_hits = retrieval
+        .search("garden", Some("summary"), 10)
+        .await
+        .unwrap();
     assert_eq!(
         hit_ids(&default_hits),
         BTreeSet::from(["summary:glob".to_string()])
     );
 
     let scoped_hits = retrieval
-        .search_scoped("garden", Some("summary"), 10, &SummaryScope {
-            character_id: Some("c1".to_string()),
-            universe_id: Some("u1".to_string()),
-        })
+        .search_scoped(
+            "garden",
+            Some("summary"),
+            10,
+            &SummaryScope {
+                character_id: Some("c1".to_string()),
+                universe_id: Some("u1".to_string()),
+            },
+        )
         .await
         .unwrap();
     assert_eq!(
@@ -462,14 +511,20 @@ fn lexical_overlap_jaccard_properties() {
         lexical_overlap(&["cat".to_string()], &["dog".to_string()]),
         0.0
     );
-    assert!((lexical_overlap(
-        &["cat".to_string(), "cat".to_string()],
-        &["cat".to_string(), "dog".to_string()],
-    ) - 0.5)
-        .abs() < 1e-6);
-    assert!((lexical_overlap(
-        &["cat".to_string(), "dog".to_string()],
-        &["cat".to_string(), "dog".to_string()],
-    ) - 1.0)
-        .abs() < 1e-6);
+    assert!(
+        (lexical_overlap(
+            &["cat".to_string(), "cat".to_string()],
+            &["cat".to_string(), "dog".to_string()],
+        ) - 0.5)
+            .abs()
+            < 1e-6
+    );
+    assert!(
+        (lexical_overlap(
+            &["cat".to_string(), "dog".to_string()],
+            &["cat".to_string(), "dog".to_string()],
+        ) - 1.0)
+            .abs()
+            < 1e-6
+    );
 }

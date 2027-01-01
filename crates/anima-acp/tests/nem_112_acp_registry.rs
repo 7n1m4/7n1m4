@@ -91,7 +91,9 @@ fn mock_agent(mode: &str) {
             "session/set_config_option" if sessions => json!({"configOptions": []}),
             _ => {
                 if !id.is_null() {
-                    send(json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32601, "message": "mock: unsupported"}}));
+                    send(
+                        json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32601, "message": "mock: unsupported"}}),
+                    );
                 }
                 continue;
             }
@@ -136,9 +138,7 @@ fn expect_unknown(err: &RegistryErrorOrAcp, session_id: &str) {
 }
 
 fn expect_registry_err<T>(result: Result<T, RegistryErrorOrAcp>, session_id: &str) {
-    let err = result
-        .err()
-        .expect("expected a registry error");
+    let err = result.err().expect("expected a registry error");
     expect_unknown(&err, session_id);
 }
 
@@ -171,7 +171,10 @@ fn create_session_registers_and_routes_prompt_through_registry() {
 
     // Handle is now stale: lookup and prompt fail.
     expect_unknown(
-        &registry.client_for(&session).err().expect("client_for must fail after close"),
+        &registry
+            .client_for(&session)
+            .err()
+            .expect("client_for must fail after close"),
         &session,
     );
     expect_registry_err(registry.prompt(&session, "hi"), &session);
@@ -242,14 +245,23 @@ fn unknown_session_rejected_by_every_registry_verb() {
     expect_registry_err(registry.client_for("no-such-session"), "no-such-session");
     expect_registry_err(registry.prompt("no-such-session", "hi"), "no-such-session");
     expect_registry_err(registry.cancel("no-such-session"), "no-such-session");
-    expect_registry_err(registry.load_session("no-such-session", None), "no-such-session");
+    expect_registry_err(
+        registry.load_session("no-such-session", None),
+        "no-such-session",
+    );
     expect_registry_err(
         registry.resume_session("no-such-session", None),
         "no-such-session",
     );
     expect_registry_err(registry.close_session("no-such-session"), "no-such-session");
-    expect_registry_err(registry.delete_session("no-such-session"), "no-such-session");
-    expect_registry_err(registry.set_mode("no-such-session", "plan"), "no-such-session");
+    expect_registry_err(
+        registry.delete_session("no-such-session"),
+        "no-such-session",
+    );
+    expect_registry_err(
+        registry.set_mode("no-such-session", "plan"),
+        "no-such-session",
+    );
     expect_registry_err(
         registry.set_config_option(
             "no-such-session",

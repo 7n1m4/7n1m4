@@ -141,7 +141,11 @@ mod tdd_w008_tests {
         assert_eq!(synth.degraded_reason(), None);
         let bytes = drain(synth.as_ref(), "hello", "", &SynthesizeOptions::default()).await;
         assert_eq!(bytes.len(), 44);
-        assert_eq!(synth.degraded_reason(), None, "successful noop stays healthy");
+        assert_eq!(
+            synth.degraded_reason(),
+            None,
+            "successful noop stays healthy"
+        );
 
         let synth = NoopSynthesizer::new("speech-noop".to_string());
         assert_eq!(synth.degraded_reason(), None);
@@ -268,7 +272,8 @@ mod tdd_w008_tests {
 
     #[tokio::test]
     async fn synthesizes_through_trait_object() {
-        let synth: Box<dyn SpeechSynthesizer> = Box::new(NoopSynthesizer::new("speech-noop".to_string()));
+        let synth: Box<dyn SpeechSynthesizer> =
+            Box::new(NoopSynthesizer::new("speech-noop".to_string()));
         assert_eq!(synth.id(), "speech-noop");
         assert_eq!(synth.degraded_reason(), None);
         let stream = synth

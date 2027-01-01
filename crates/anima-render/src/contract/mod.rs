@@ -78,7 +78,10 @@ mod tdd_w148_tests {
         for (name, args_fragment) in [
             ("load", "\"args\":[\"path\",\"source\"]"),
             ("setLipSync", "\"args\":[\"handle\",\"weight\"]"),
-            ("setEmotion", "\"args\":[\"handle\",\"tag\",\"kind\",\"intensity\",\"seq\",\"tsMs\"]"),
+            (
+                "setEmotion",
+                "\"args\":[\"handle\",\"tag\",\"kind\",\"intensity\",\"seq\",\"tsMs\"]",
+            ),
             ("setAmbientPhase", "\"args\":[\"handle\",\"phase\"]"),
             ("dispose", "\"args\":[\"handle\"]"),
         ] {

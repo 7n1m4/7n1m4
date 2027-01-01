@@ -5,7 +5,7 @@
 //! [`mockito`] server. The official registry is never contacted; the
 //! `base_url` parameter always points at the mock.
 
-use anima_mcp::{McpError, list_registry_servers};
+use anima_mcp::{list_registry_servers, McpError};
 
 const CANNED_REGISTRY: &str = r#"{
     "servers": [

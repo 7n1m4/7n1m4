@@ -13,10 +13,7 @@ fn hex(digest: &[u8]) -> String {
 
 #[test]
 fn sha1_empty_matches_rfc3174() {
-    assert_eq!(
-        hex(&sha1(b"")),
-        "da39a3ee5e6b4b0d3255bfef95601890afd80709"
-    );
+    assert_eq!(hex(&sha1(b"")), "da39a3ee5e6b4b0d3255bfef95601890afd80709");
 }
 
 #[test]
@@ -31,7 +28,9 @@ fn sha1_abc_matches_rfc3174() {
 fn sha1_rfc3174_long_message_spanning_blocks() {
     // RFC 3174 §7.3 "long message" spanning multiple 64-byte blocks.
     assert_eq!(
-        hex(&sha1(b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq")),
+        hex(&sha1(
+            b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"
+        )),
         "84983e441c3bd26ebaae4aa1f95129e5e54670f1"
     );
 }

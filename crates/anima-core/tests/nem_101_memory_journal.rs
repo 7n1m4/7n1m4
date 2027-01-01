@@ -112,8 +112,12 @@ fn empty_and_whitespace_content_rejected_on_all_entry_points() {
     assert!(service.append(JournalKind::Note, "").is_err());
     assert!(service.append(JournalKind::Note, "   ").is_err());
     assert!(service.append(JournalKind::Note, "\t\n").is_err());
-    assert!(service.append_scoped(JournalKind::Dream, "", &scoped).is_err());
-    assert!(service.append_scoped(JournalKind::Milestone, "  ", &scoped).is_err());
+    assert!(service
+        .append_scoped(JournalKind::Dream, "", &scoped)
+        .is_err());
+    assert!(service
+        .append_scoped(JournalKind::Milestone, "  ", &scoped)
+        .is_err());
     assert!(service
         .append_with_embedding_scoped(JournalKind::Summary, "", vec![1.0], &JournalScope::all())
         .is_err());
@@ -198,13 +202,20 @@ fn count_tracks_successful_appends_only() {
         .append_scoped(JournalKind::Dream, "two", &scoped)
         .unwrap();
     service
-        .append_with_embedding_scoped(JournalKind::Summary, "three", vec![1.0], &JournalScope::all())
+        .append_with_embedding_scoped(
+            JournalKind::Summary,
+            "three",
+            vec![1.0],
+            &JournalScope::all(),
+        )
         .unwrap();
     assert_eq!(service.count().unwrap(), 3);
 
     // Rejected appends must not move the count.
     assert!(service.append(JournalKind::Note, "   ").is_err());
-    assert!(service.append_scoped(JournalKind::Note, "", &scoped).is_err());
+    assert!(service
+        .append_scoped(JournalKind::Note, "", &scoped)
+        .is_err());
     assert!(service
         .append_with_embedding_scoped(JournalKind::Note, "\t\n", vec![], &JournalScope::all())
         .is_err());

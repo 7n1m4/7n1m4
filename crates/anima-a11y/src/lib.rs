@@ -48,12 +48,18 @@ mod tdd_w115_tests {
 
     #[test]
     fn reexports_and_modules_agree_on_secretish_and_walk_defaults() {
-        assert_eq!(crate::is_secretish("API_KEY=1"), crate::digest::is_secretish("API_KEY=1"));
+        assert_eq!(
+            crate::is_secretish("API_KEY=1"),
+            crate::digest::is_secretish("API_KEY=1")
+        );
         assert!(is_secretish("PaSsPhRaSe hint"));
         assert!(!is_secretish(""));
         assert!(!is_secretish("window control"));
         let o = WalkOptions::default();
-        assert_eq!((o.max_nodes, o.max_depth, o.max_line_len, o.max_total_chars), (200, 8, 500, 4000));
+        assert_eq!(
+            (o.max_nodes, o.max_depth, o.max_line_len, o.max_total_chars),
+            (200, 8, 500, 4000)
+        );
         assert_eq!(crate::TreeNode::default(), TreeNode::default());
     }
 
@@ -102,9 +108,15 @@ mod tdd_w115_tests {
         let mut root = node("group", "root");
         root.children = vec![node("button", "one"), node("button", "two")];
         // "group: root"=11, "button: one"=11 -> cap 22 keeps root+one, drops two.
-        let opts = WalkOptions { max_total_chars: 22, ..WalkOptions::default() };
+        let opts = WalkOptions {
+            max_total_chars: 22,
+            ..WalkOptions::default()
+        };
         let d = digest_from_tree("A", "T", Some(&root), &opts);
-        assert_eq!(d.lines, vec!["group: root".to_string(), "button: one".to_string()]);
+        assert_eq!(
+            d.lines,
+            vec!["group: root".to_string(), "button: one".to_string()]
+        );
         assert_eq!(d.text_length, 22);
     }
 
@@ -151,7 +163,11 @@ mod tdd_w115_tests {
             path: Some("/a".to_string()),
             sender: Some(":1.1".to_string()),
         };
-        let u = FocusUpdate { path: "/a".to_string(), sender: ":1.2".to_string(), title: None };
+        let u = FocusUpdate {
+            path: "/a".to_string(),
+            sender: ":1.2".to_string(),
+            title: None,
+        };
         apply_focus_update(&mut c, &u);
         assert_eq!(c.title, None);
         assert_eq!(c.app, None);

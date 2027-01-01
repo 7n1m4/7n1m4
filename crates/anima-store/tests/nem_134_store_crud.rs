@@ -9,10 +9,9 @@
 use std::path::Path;
 
 use anima_store::{
-    CardMetadata, CardMetadataRepo, CardRepo, Database, EchoChipRepo,
-    JournalRepo, JournalScope, MessageRepo, params, ProviderRepo,
-    RetaggedArtifacts, retag_universe, SessionRepo, SettingsRepo,
-    StoredCard, StoredEchoChip, StoredMessage, StoredSummary, SummaryRepo,
+    params, retag_universe, CardMetadata, CardMetadataRepo, CardRepo, Database, EchoChipRepo,
+    JournalRepo, JournalScope, MessageRepo, ProviderRepo, RetaggedArtifacts, SessionRepo,
+    SettingsRepo, StoredCard, StoredEchoChip, StoredMessage, StoredSummary, SummaryRepo,
     SummaryScope,
 };
 
@@ -171,7 +170,37 @@ fn card_crud_and_metadata_cascade() {
     // Re-insert after delete is allowed (no orphan left behind).
     let card2 = cards.insert("c1", doc, "Lain").unwrap();
     assert_eq!(card2.document, doc);
+    assert!(card2.updated_at > card.updated_at);
     cards.delete("c1").unwrap();
+}
+
+/// 5–6 / §journal kind whitelist: the store rejects a kind outside
+/// `note | dream | milestone | summary`, so the wire strings cannot drift
+/// into a silently stored typo.
+#[test]
+fn journal_append_rejects_kinds_outside_the_whitelist() {
+    let db = db_in_tmp("journal_kind");
+    let journal = JournalRepo::new(db);
+
+    for kind in ["note", "dream", "milestone", "summary"] {
+        journal
+            .append(kind, "whitelisted kind", None)
+            .unwrap_or_else(|err| panic!("kind {kind:?} must be accepted: {err:#}"));
+    }
+    assert_eq!(journal.count().unwrap(), 4);
+
+    let err = journal
+        .append("notes", "typoed kind", None)
+        .expect_err("unknown kind must be rejected");
+    assert!(
+        format!("{err:#}").contains("invalid journal entry kind"),
+        "unexpected: {err:#}"
+    );
+    assert_eq!(
+        journal.count().unwrap(),
+        4,
+        "rejected append writes nothing"
+    );
 }
 
 /// 5–6 / §journal/STMM/echo scoping: scoped rows round-trip their scope,
@@ -294,18 +323,13 @@ fn journal_stmm_echo_scoping_and_retag() {
     echoes.insert_chip(&chip_u1).unwrap();
     echoes.insert_chip(&chip_u2).unwrap();
 
-    let u1_visible = echoes
-        .list_by_character_scoped("hero", Some("u1"))
-        .unwrap();
+    let u1_visible = echoes.list_by_character_scoped("hero", Some("u1")).unwrap();
     let u1_ids: Vec<&str> = u1_visible.iter().map(|c| c.id.as_str()).collect();
     assert_eq!(u1_ids, vec!["chip-u1", "chip-plain"]);
 
     let all_hero = echoes.list_by_character("hero").unwrap();
     let all_hero_ids: Vec<&str> = all_hero.iter().map(|c| c.id.as_str()).collect();
-    assert_eq!(
-        all_hero_ids,
-        vec!["chip-u2", "chip-u1", "chip-plain"]
-    );
+    assert_eq!(all_hero_ids, vec!["chip-u2", "chip-u1", "chip-plain"]);
 
     // retag_universe moves only matching rows across all three tables.
     journal
@@ -362,7 +386,10 @@ fn journal_stmm_echo_scoping_and_retag() {
         )
         .unwrap();
     assert_eq!(
-        retagged.iter().map(|e| e.content.as_str()).collect::<Vec<_>>(),
+        retagged
+            .iter()
+            .map(|e| e.content.as_str())
+            .collect::<Vec<_>>(),
         vec!["to retag"]
     );
     assert_eq!(
@@ -371,10 +398,13 @@ fn journal_stmm_echo_scoping_and_retag() {
     );
 
     let sum = summaries
-        .list_recent_scoped(10, &SummaryScope {
-            character_id: Some("hero".into()),
-            universe_id: Some("u-new".into()),
-        })
+        .list_recent_scoped(
+            10,
+            &SummaryScope {
+                character_id: Some("hero".into()),
+                universe_id: Some("u-new".into()),
+            },
+        )
         .unwrap();
     assert_eq!(
         sum.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
@@ -441,7 +471,9 @@ fn nonexistent_id_delete_and_get_behavior() {
         .unwrap()
         .is_none());
     assert!(!providers.delete("no-provider").unwrap());
-    assert!(!providers.delete_instance("no-provider", "no-instance").unwrap());
+    assert!(!providers
+        .delete_instance("no-provider", "no-instance")
+        .unwrap());
 }
 
 /// 5–6 / §atomic transaction: `create_card_and_set_setting` commits both rows

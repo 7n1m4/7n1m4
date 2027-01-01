@@ -8,18 +8,18 @@
 //! through the public `anima_mcp` re-exports. No `#[allow(...)]` is used.
 
 mod types {
+    pub use anima_mcp::MCP_PROTOCOL_VERSION;
     pub use anima_mcp::{
         McpInitializeResult, McpServerInfo, McpToolContent, McpToolDescriptor, McpToolResult,
     };
-    pub use anima_mcp::MCP_PROTOCOL_VERSION;
 }
 
 #[path = "../src/jsonrpc.rs"]
 mod jsonrpc;
 
 use jsonrpc::{initialize_params, parse_initialize_result, parse_tool_result, parse_tools_list};
-use types::MCP_PROTOCOL_VERSION;
 use serde_json::json;
+use types::MCP_PROTOCOL_VERSION;
 
 #[test]
 fn parse_tools_list_input_schema_null_defaults_empty_map() {

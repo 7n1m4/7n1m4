@@ -2,8 +2,8 @@
 //! Deterministic integration tests for public exports of `crates/anima-core/src/util.rs`
 //! and the pub id utility re-exported from `lib.rs`.
 
-use anima_core::util::truncate_chars;
 use anima_core::new_card_id;
+use anima_core::util::truncate_chars;
 
 #[test]
 fn cjk_boundary_safety_counts_scalars_once_each() {
@@ -73,18 +73,19 @@ fn platform_data_dir_respects_xdg_then_home() {
     use std::env;
     use std::path::PathBuf;
 
-    if let Ok(xdg) = env::var("XDG_DATA_HOME") {
-        if !xdg.is_empty() {
-            assert_eq!(
-                anima_core::util::platform_data_dir(),
-                Some(PathBuf::from(&xdg))
-            );
+    let dir = anima_core::util::platform_data_dir();
+
+    match env::var("XDG_DATA_HOME") {
+        // A nonempty XDG_DATA_HOME is used verbatim, whatever HOME says.
+        Ok(xdg) if !xdg.is_empty() => {
+            assert_eq!(dir, Some(PathBuf::from(&xdg)));
             return;
         }
+        // Unset or empty XDG_DATA_HOME is not a directory; HOME takes over.
+        Ok(_) | Err(_) => {}
     }
 
-    // XDG unset/empty: HOME-based fallback or None.
-    match (env::var("HOME"), anima_core::util::platform_data_dir()) {
+    match (env::var("HOME"), dir) {
         (Ok(home), Some(dir)) => {
             assert_eq!(dir, PathBuf::from(home).join(".local/share"));
         }

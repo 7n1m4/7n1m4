@@ -497,7 +497,10 @@ mod tdd_w061_tests {
     fn append_disabled_log_writes_nothing_w061() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("nope.jsonl");
-        let log = AuditLog { path: path.clone(), enabled: false };
+        let log = AuditLog {
+            path: path.clone(),
+            enabled: false,
+        };
         log.append("s", "e", "d");
         assert!(!path.exists());
     }
@@ -508,7 +511,10 @@ mod tdd_w061_tests {
         let blocker = dir.path().join("blocker");
         fs::write(&blocker, "x").unwrap();
         // enabled=true but open_private will fail (parent is a file)
-        let log = AuditLog { path: blocker.join("audit.jsonl"), enabled: true };
+        let log = AuditLog {
+            path: blocker.join("audit.jsonl"),
+            enabled: true,
+        };
         log.append("s", "e", "d");
         assert!(!blocker.join("audit.jsonl").exists());
     }

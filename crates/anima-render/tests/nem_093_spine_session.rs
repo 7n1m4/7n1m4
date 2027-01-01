@@ -22,7 +22,10 @@ use anima_render::spine::session::{airi_spine_session, anima_spine_load_zip};
 /// NUL-terminated slice view of a raw error buffer, for assertions.
 fn error_text(buf: &[c_char]) -> String {
     let end = buf.iter().position(|b| *b == 0).unwrap_or(buf.len());
-    buf[..end].iter().map(|b| *b as u8 as char).collect::<String>()
+    buf[..end]
+        .iter()
+        .map(|b| *b as u8 as char)
+        .collect::<String>()
 }
 
 /// Build a ZIP archive in memory from `(name, bytes)` entries.
@@ -68,7 +71,8 @@ const VALID_SKEL_JSON: &str = r#"{
   "animations":{"idle":{"bones":{"root":{"rotate":[{"time":0,"value":0},{"time":1,"value":10}]}}}}
 }"#;
 
-const VALID_ATLAS: &str = "synthetic.png\nsize:32,32\nformat:RGBA8888\nfilter:Nearest,Nearest\nbody\nbounds:0,0,32,32\n";
+const VALID_ATLAS: &str =
+    "synthetic.png\nsize:32,32\nformat:RGBA8888\nfilter:Nearest,Nearest\nbody\nbounds:0,0,32,32\n";
 
 fn valid_zip() -> Vec<u8> {
     build_zip(&[
@@ -86,16 +90,8 @@ fn load(
     error_cap: usize,
 ) -> (c_int, String) {
     let mut error = vec![0 as c_char; error_cap];
-    let rc = unsafe {
-        anima_spine_load_zip(
-            session,
-            path,
-            zip,
-            zip_len,
-            error.as_mut_ptr(),
-            error_cap,
-        )
-    };
+    let rc =
+        unsafe { anima_spine_load_zip(session, path, zip, zip_len, error.as_mut_ptr(), error_cap) };
     (rc, error_text(&error))
 }
 
@@ -111,10 +107,34 @@ fn load_zip_null_arguments_fail_cleanly_with_diagnostic() {
     let session = Session::fresh();
 
     let null_cases = [
-        ("null session", std::ptr::null_mut(), path.as_ptr(), bytes.as_ptr(), bytes.len()),
-        ("null path", session, std::ptr::null(), bytes.as_ptr(), bytes.len()),
-        ("null bytes", session, path.as_ptr(), std::ptr::null(), bytes.len()),
-        ("zero-length bytes", session, path.as_ptr(), bytes.as_ptr(), 0),
+        (
+            "null session",
+            std::ptr::null_mut(),
+            path.as_ptr(),
+            bytes.as_ptr(),
+            bytes.len(),
+        ),
+        (
+            "null path",
+            session,
+            std::ptr::null(),
+            bytes.as_ptr(),
+            bytes.len(),
+        ),
+        (
+            "null bytes",
+            session,
+            path.as_ptr(),
+            std::ptr::null(),
+            bytes.len(),
+        ),
+        (
+            "zero-length bytes",
+            session,
+            path.as_ptr(),
+            bytes.as_ptr(),
+            0,
+        ),
     ];
     for (label, s, p, b, len) in null_cases {
         let (rc, text) = load(s, p, b, len, 256);
@@ -160,7 +180,13 @@ fn load_zip_truncated_archive_needs_a_diagnostic() {
     // Just the local-file-header signature, incomplete: a zip reader must
     // reject it rather than dereference past the buffer.
     let truncated = b"PK\x03\x04";
-    let (rc, text) = load(session, path.as_ptr(), truncated.as_ptr(), truncated.len(), 512);
+    let (rc, text) = load(
+        session,
+        path.as_ptr(),
+        truncated.as_ptr(),
+        truncated.len(),
+        512,
+    );
     assert_eq!(rc, 0);
     assert!(!text.is_empty(), "truncated zip needs a diagnostic");
 }
@@ -180,7 +206,13 @@ fn load_zip_zip_without_skeleton_or_atlas_fails() {
 
     // Atlas only, no skeleton.
     let atlas_only = build_zip(&[("model.atlas", b"page.png\nsize:1,1\n")]);
-    let (rc, text) = load(session, path.as_ptr(), atlas_only.as_ptr(), atlas_only.len(), 512);
+    let (rc, text) = load(
+        session,
+        path.as_ptr(),
+        atlas_only.as_ptr(),
+        atlas_only.len(),
+        512,
+    );
     assert_eq!(rc, 0);
     assert!(
         text.contains("missing Spine skeleton or atlas"),
@@ -189,7 +221,13 @@ fn load_zip_zip_without_skeleton_or_atlas_fails() {
 
     // Skeleton only, no atlas.
     let skeleton_only = build_zip(&[("model.json", VALID_SKEL_JSON.as_bytes())]);
-    let (rc, text) = load(session, path.as_ptr(), skeleton_only.as_ptr(), skeleton_only.len(), 512);
+    let (rc, text) = load(
+        session,
+        path.as_ptr(),
+        skeleton_only.as_ptr(),
+        skeleton_only.len(),
+        512,
+    );
     assert_eq!(rc, 0);
     assert!(
         text.contains("missing Spine skeleton or atlas"),
@@ -257,7 +295,10 @@ fn load_zip_null_error_buffer_with_corrupt_zip_fails_cleanly() {
             512,
         )
     };
-    assert_eq!(rc, 0, "null error buffer must be a clean no-op, not a crash");
+    assert_eq!(
+        rc, 0,
+        "null error buffer must be a clean no-op, not a crash"
+    );
 }
 
 #[test]
@@ -266,12 +307,15 @@ fn load_zip_null_session_rejected_before_valid_zip_is_parsed() {
     // on the null-session guard before any bundle parsing or FFI load.
     let zip = valid_zip();
     let path = CString::new("model.zip").unwrap();
-    let (rc, text) = load(std::ptr::null_mut(), path.as_ptr(), zip.as_ptr(), zip.len(), 256);
-    assert_eq!(rc, 0);
-    assert!(
-        text.contains("null argument"),
-        "got: {text:?}"
+    let (rc, text) = load(
+        std::ptr::null_mut(),
+        path.as_ptr(),
+        zip.as_ptr(),
+        zip.len(),
+        256,
     );
+    assert_eq!(rc, 0);
+    assert!(text.contains("null argument"), "got: {text:?}");
 }
 
 // ---------------------------------------------------------------------------

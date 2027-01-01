@@ -32,12 +32,12 @@ async fn ws_cards_import_creates_and_lists_card() {
     let mut client = daemon.connect().await;
 
     let imported = client
-        .rpc_expect_ok(
-            "cards.import",
-            json!({ "card": test_card_document() }),
-        )
+        .rpc_expect_ok("cards.import", json!({ "card": test_card_document() }))
         .await;
-    let card_id = imported["id"].as_str().expect("imported card id").to_string();
+    let card_id = imported["id"]
+        .as_str()
+        .expect("imported card id")
+        .to_string();
     assert_eq!(imported["name"], "Hiyori");
     assert_eq!(imported["renamed"], false);
 
@@ -57,12 +57,12 @@ async fn ws_cards_get_returns_full_document() {
     let mut client = daemon.connect().await;
 
     let imported = client
-        .rpc_expect_ok(
-            "cards.import",
-            json!({ "card": test_card_document() }),
-        )
+        .rpc_expect_ok("cards.import", json!({ "card": test_card_document() }))
         .await;
-    let card_id = imported["id"].as_str().expect("imported card id").to_string();
+    let card_id = imported["id"]
+        .as_str()
+        .expect("imported card id")
+        .to_string();
 
     let fetched = client
         .rpc_expect_ok("cards.get", json!({ "id": card_id }))
@@ -81,12 +81,12 @@ async fn ws_cards_outfits_set_persists() {
     let mut client = daemon.connect().await;
 
     let imported = client
-        .rpc_expect_ok(
-            "cards.import",
-            json!({ "card": test_card_document() }),
-        )
+        .rpc_expect_ok("cards.import", json!({ "card": test_card_document() }))
         .await;
-    let card_id = imported["id"].as_str().expect("imported card id").to_string();
+    let card_id = imported["id"]
+        .as_str()
+        .expect("imported card id")
+        .to_string();
 
     let outfits = json!([
         {
@@ -110,7 +110,10 @@ async fn ws_cards_outfits_set_persists() {
         .rpc_expect_ok("cards.get", json!({ "id": card_id }))
         .await;
     let card = fetched["card"].as_object().expect("card present");
-    assert_eq!(card["data"]["extensions"]["airi"]["outfits"][0]["id"], "winter-coat");
+    assert_eq!(
+        card["data"]["extensions"]["airi"]["outfits"][0]["id"],
+        "winter-coat"
+    );
     assert_eq!(
         card["data"]["extensions"]["airi"]["outfits"][0]["name"],
         "Winter Coat"
@@ -129,23 +132,29 @@ async fn ws_cards_export_import_roundtrip() {
     let mut client = daemon.connect().await;
 
     let imported = client
-        .rpc_expect_ok(
-            "cards.import",
-            json!({ "card": test_card_document() }),
-        )
+        .rpc_expect_ok("cards.import", json!({ "card": test_card_document() }))
         .await;
-    let card_id = imported["id"].as_str().expect("imported card id").to_string();
+    let card_id = imported["id"]
+        .as_str()
+        .expect("imported card id")
+        .to_string();
 
     let exported = client
         .rpc_expect_ok("cards.export", json!({ "id": card_id }))
         .await;
-    assert!(exported["json"].as_str().unwrap().contains("Companion test card"));
+    assert!(exported["json"]
+        .as_str()
+        .unwrap()
+        .contains("Companion test card"));
     assert!(exported["pngBase64"].is_null());
 
     let reimported = client
         .rpc_expect_ok("cards.import", json!({ "card": exported["card"] }))
         .await;
-    let reimported_id = reimported["id"].as_str().expect("reimported id").to_string();
+    let reimported_id = reimported["id"]
+        .as_str()
+        .expect("reimported id")
+        .to_string();
     assert_ne!(reimported_id, card_id);
     assert_eq!(reimported["renamed"], true);
     assert!(reimported["name"].as_str().unwrap().contains("(2)"));
@@ -171,10 +180,7 @@ async fn ws_cards_list_paging() {
     let mut client = daemon.connect().await;
 
     let first = client
-        .rpc_expect_ok(
-            "cards.import",
-            json!({ "card": test_card_document() }),
-        )
+        .rpc_expect_ok("cards.import", json!({ "card": test_card_document() }))
         .await;
     let second_doc = json!({
         "spec": "chara_card_v2",
@@ -231,12 +237,12 @@ async fn ws_cards_delete_removes_card() {
     let mut client = daemon.connect().await;
 
     let imported = client
-        .rpc_expect_ok(
-            "cards.import",
-            json!({ "card": test_card_document() }),
-        )
+        .rpc_expect_ok("cards.import", json!({ "card": test_card_document() }))
         .await;
-    let card_id = imported["id"].as_str().expect("imported card id").to_string();
+    let card_id = imported["id"]
+        .as_str()
+        .expect("imported card id")
+        .to_string();
 
     let list_before = client.rpc_expect_ok("cards.list", json!({})).await;
     assert!(list_before["cards"]
@@ -271,19 +277,13 @@ async fn ws_cards_import_collision_rename() {
     let mut client = daemon.connect().await;
 
     let first = client
-        .rpc_expect_ok(
-            "cards.import",
-            json!({ "card": test_card_document() }),
-        )
+        .rpc_expect_ok("cards.import", json!({ "card": test_card_document() }))
         .await;
     assert_eq!(first["renamed"], false);
     assert_eq!(first["name"], "Hiyori");
 
     let second = client
-        .rpc_expect_ok(
-            "cards.import",
-            json!({ "card": test_card_document() }),
-        )
+        .rpc_expect_ok("cards.import", json!({ "card": test_card_document() }))
         .await;
     assert_eq!(second["renamed"], true);
     assert_eq!(second["name"], "Hiyori (2)");

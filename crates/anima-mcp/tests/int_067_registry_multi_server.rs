@@ -72,9 +72,7 @@ fn dispatch(role: &str, msg: &Value, gamma_calls: &mut u32) -> (Value, bool) {
     let id = msg.get("id").cloned().unwrap_or(Value::Null);
     let method = msg["method"].as_str().unwrap_or("");
     let result = |v: Value| json!({"jsonrpc": "2.0", "id": id, "result": v});
-    let error = |code: i64, message: &str| {
-        json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
-    };
+    let error = |code: i64, message: &str| json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}});
     match method {
         "initialize" => (
             result(json!({
@@ -103,12 +101,17 @@ fn dispatch(role: &str, msg: &Value, gamma_calls: &mut u32) -> (Value, bool) {
             }
             let content = match role {
                 "alpha" => match name {
-                    "read" => text_block(format!("alpha:read:{}", args["text"].as_str().unwrap_or(""))),
+                    "read" => text_block(format!(
+                        "alpha:read:{}",
+                        args["text"].as_str().unwrap_or("")
+                    )),
                     "write" => text_block("alpha:write:ok".to_string()),
                     _ => return (error(-32601, "Tool not found"), false),
                 },
                 "beta" => match name {
-                    "read" => text_block(format!("beta:read:{}", args["text"].as_str().unwrap_or(""))),
+                    "read" => {
+                        text_block(format!("beta:read:{}", args["text"].as_str().unwrap_or("")))
+                    }
                     "sum" => {
                         let a = args["a"].as_i64().unwrap_or(0);
                         let b = args["b"].as_i64().unwrap_or(0);
@@ -117,12 +120,16 @@ fn dispatch(role: &str, msg: &Value, gamma_calls: &mut u32) -> (Value, bool) {
                     _ => return (error(-32601, "Tool not found"), false),
                 },
                 "v1" => match name {
-                    "read" => text_block(format!("v1:read:{}", args["text"].as_str().unwrap_or(""))),
+                    "read" => {
+                        text_block(format!("v1:read:{}", args["text"].as_str().unwrap_or("")))
+                    }
                     "write" => text_block("v1:write:ok".to_string()),
                     _ => return (error(-32601, "Tool not found"), false),
                 },
                 "v2" => match name {
-                    "read" => text_block(format!("v2:read:{}", args["text"].as_str().unwrap_or(""))),
+                    "read" => {
+                        text_block(format!("v2:read:{}", args["text"].as_str().unwrap_or("")))
+                    }
                     "write" => text_block("v2:write:ok".to_string()),
                     "delete" => text_block("v2:delete:ok".to_string()),
                     _ => return (error(-32601, "Tool not found"), false),
@@ -133,7 +140,10 @@ fn dispatch(role: &str, msg: &Value, gamma_calls: &mut u32) -> (Value, bool) {
                 },
                 _ => return (error(-32601, "Tool not found"), false),
             };
-            (result(json!({"content": [content], "isError": false})), false)
+            (
+                result(json!({"content": [content], "isError": false})),
+                false,
+            )
         }
         _ => (error(-32601, "Method not found"), false),
     }

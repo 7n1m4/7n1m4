@@ -164,10 +164,7 @@ fn little_endian_scalars_round_trip_through_from_bytes() {
 fn utf16le_strings_decode_japanese() {
     // encoding = 0 (UTF-16LE). "テスト" in UTF-16LE: C6 30 B9 30 C8 30.
     let name = "テスト";
-    let name_raw: Vec<u8> = name
-        .encode_utf16()
-        .flat_map(|c| c.to_le_bytes())
-        .collect();
+    let name_raw: Vec<u8> = name.encode_utf16().flat_map(|c| c.to_le_bytes()).collect();
     let mut buf = pmx_header(0, 4);
     buf.extend_from_slice(&pmx_string(name_raw.len() as i32, &name_raw));
     for _ in 0..3 {
@@ -217,7 +214,7 @@ fn vmd_trailing_bytes_and_section_counts() {
     v.extend_from_slice(&vmd_count(0)); // bones
     v.extend_from_slice(&vmd_count(0)); // morphs
     v.extend_from_slice(&vmd_count(0)); // cameras
-    // 2 light records, 20 bytes each (count first, then records).
+                                        // 2 light records, 20 bytes each (count first, then records).
     v.extend_from_slice(&vmd_count(2));
     for _ in 0..2 {
         v.extend_from_slice(&[0u8; 20]);
@@ -242,12 +239,16 @@ fn vmd_truncated_sections_report_section_names() {
     // Empty input truncates at the signature.
     assert!(matches!(
         VmdMotion::parse(&[]).unwrap_err(),
-        MmdError::Truncated { at: "vmd-signature" }
+        MmdError::Truncated {
+            at: "vmd-signature"
+        }
     ));
     // 29 of the 30 signature bytes: still truncated at the signature.
     assert!(matches!(
         VmdMotion::parse(&vmd_header(b"0002", b"Miku")[..29]).unwrap_err(),
-        MmdError::Truncated { at: "vmd-signature" }
+        MmdError::Truncated {
+            at: "vmd-signature"
+        }
     ));
 
     // Signature present but the 20-byte model name is missing entirely.
@@ -255,7 +256,9 @@ fn vmd_truncated_sections_report_section_names() {
     v.truncate(30);
     assert!(matches!(
         VmdMotion::parse(&v).unwrap_err(),
-        MmdError::Truncated { at: "vmd-model-name" }
+        MmdError::Truncated {
+            at: "vmd-model-name"
+        }
     ));
 
     // Bone count declared (1) but the 15-byte bone name body is cut off to
@@ -265,6 +268,8 @@ fn vmd_truncated_sections_report_section_names() {
     v.extend_from_slice(b"cen"); // partial 15-byte name
     assert!(matches!(
         VmdMotion::parse(&v).unwrap_err(),
-        MmdError::Truncated { at: "vmd-bone-keys" }
+        MmdError::Truncated {
+            at: "vmd-bone-keys"
+        }
     ));
 }

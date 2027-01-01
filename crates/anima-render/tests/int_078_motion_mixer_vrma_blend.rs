@@ -3,10 +3,8 @@
 //! Integration tests for `anima_render`'s motion mixer combined with VRMA clip
 //! blending: crossfade transitions, loop/clamp boundaries, and reset behavior.
 
-
 use anima_render::motion_mixer::{
-    MotionPlayOptions, MotionRegistry, NamedMotionMixer,
-    STOP_CROSSFADE_SECS,
+    MotionPlayOptions, MotionRegistry, NamedMotionMixer, STOP_CROSSFADE_SECS,
 };
 use anima_render::vrm::vrma::{build_test_vrma_glb, VrmaAnimation, VrmaClip};
 
@@ -14,16 +12,16 @@ const REST_DUR: f32 = 2.0;
 const SWEEP_DUR: f32 = 2.0;
 
 fn near(actual: f32, expected: f32) {
-    assert!(
-        (actual - expected).abs() < 1e-4,
-        "{actual} != {expected}"
-    );
+    assert!((actual - expected).abs() < 1e-4, "{actual} != {expected}");
 }
 
 fn unit_quat(q: [f32; 4]) {
     let len: f32 = q.iter().map(|v| v * v).sum::<f32>().sqrt();
     near(len, 1.0);
-    assert!(q.iter().all(|v| v.is_finite()), "nonfinite quaternion {q:?}");
+    assert!(
+        q.iter().all(|v| v.is_finite()),
+        "nonfinite quaternion {q:?}"
+    );
 }
 
 /// Build a VRMA clip whose `spine` bone rotates through the given Euler keyframes.
@@ -90,10 +88,7 @@ fn mixer_with_turn() -> NamedMotionMixer {
 #[test]
 fn vrma_crossfade_blends_outgoing_to_incoming() {
     let mut mixer = mixer_with_rest_idle();
-    mixer
-        .registry_mut()
-        .register("turn", turn_clip())
-        .unwrap();
+    mixer.registry_mut().register("turn", turn_clip()).unwrap();
 
     mixer
         .play_motion(
@@ -132,10 +127,7 @@ fn vrma_crossfade_blends_outgoing_to_incoming() {
 #[test]
 fn crossfade_zero_seconds_snaps_immediately() {
     let mut mixer = mixer_with_rest_idle();
-    mixer
-        .registry_mut()
-        .register("turn", turn_clip())
-        .unwrap();
+    mixer.registry_mut().register("turn", turn_clip()).unwrap();
 
     mixer
         .play_motion(
@@ -245,10 +237,7 @@ fn stop_then_update_clears_playback() {
 #[test]
 fn zero_fade_play_replaces_mid_blend() {
     let mut mixer = mixer_with_rest_idle();
-    mixer
-        .registry_mut()
-        .register("turn", turn_clip())
-        .unwrap();
+    mixer.registry_mut().register("turn", turn_clip()).unwrap();
 
     // Begin a slow crossfade into turn, then interrupt it mid-blend.
     mixer

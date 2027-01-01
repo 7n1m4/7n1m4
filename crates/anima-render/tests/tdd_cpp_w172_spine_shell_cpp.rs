@@ -14,18 +14,40 @@ use anima_render as _;
 use std::ffi::{c_char, c_int, CStr, CString};
 
 #[repr(C)]
-struct Session { _p: [u8; 0] }
+struct Session {
+    _p: [u8; 0],
+}
 #[repr(C)]
 #[derive(Debug, Default, Clone, Copy)]
-struct Vertex { x: f32, y: f32, u: f32, v: f32 }
+struct Vertex {
+    x: f32,
+    y: f32,
+    u: f32,
+    v: f32,
+}
 #[repr(C)]
 #[derive(Debug, Default)]
-struct Draw { page_index: i32, blend_mode: i32, alpha: f32, vertex_offset: u32, vertex_count: u32, index_offset: u32, index_count: u32 }
+struct Draw {
+    page_index: i32,
+    blend_mode: i32,
+    alpha: f32,
+    vertex_offset: u32,
+    vertex_count: u32,
+    index_offset: u32,
+    index_count: u32,
+}
 
 unsafe extern "C" {
     fn airi_spine_create() -> *mut Session;
     fn airi_spine_destroy(s: *mut Session);
-    fn airi_spine_load(s: *mut Session, skel: *const u8, len: usize, bin: c_int, atlas: *const c_char, alen: usize) -> i32;
+    fn airi_spine_load(
+        s: *mut Session,
+        skel: *const u8,
+        len: usize,
+        bin: c_int,
+        atlas: *const c_char,
+        alen: usize,
+    ) -> i32;
     fn airi_spine_last_error(s: *mut Session) -> *const c_char;
     fn airi_spine_version(s: *mut Session) -> *const c_char;
     fn airi_spine_bounds(s: *mut Session, x: *mut f32, y: *mut f32, w: *mut f32, h: *mut f32);
@@ -51,16 +73,40 @@ unsafe extern "C" {
     fn airi_spine_page_pma(s: *mut Session, i: usize) -> i32;
     fn airi_spine_page_size(s: *mut Session, i: usize, w: *mut u32, h: *mut u32);
     fn airi_spine_draw_counts(s: *mut Session, v: *mut usize, i: *mut usize, d: *mut usize);
-    fn airi_spine_collect_draws(s: *mut Session, v: *mut Vertex, vc: usize, idx: *mut u16, ic: usize, d: *mut Draw, dc: usize) -> i32;
+    fn airi_spine_collect_draws(
+        s: *mut Session,
+        v: *mut Vertex,
+        vc: usize,
+        idx: *mut u16,
+        ic: usize,
+        d: *mut Draw,
+        dc: usize,
+    ) -> i32;
 }
 
 struct Guard(*mut Session);
-impl Guard { fn new() -> Self { let p = unsafe { airi_spine_create() }; assert!(!p.is_null()); Self(p) } }
-impl Drop for Guard { fn drop(&mut self) { unsafe { airi_spine_destroy(self.0) } } }
-fn txt(p: *const c_char) -> String { assert!(!p.is_null()); unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned() }
-fn c(s: &str) -> CString { CString::new(s).unwrap() }
+impl Guard {
+    fn new() -> Self {
+        let p = unsafe { airi_spine_create() };
+        assert!(!p.is_null());
+        Self(p)
+    }
+}
+impl Drop for Guard {
+    fn drop(&mut self) {
+        unsafe { airi_spine_destroy(self.0) }
+    }
+}
+fn txt(p: *const c_char) -> String {
+    assert!(!p.is_null());
+    unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned()
+}
+fn c(s: &str) -> CString {
+    CString::new(s).unwrap()
+}
 
-const ATLAS: &str = "synthetic.png\nsize:32,32\nformat:RGBA8888\nfilter:Nearest,Nearest\nbody\nbounds:0,0,32,32\n";
+const ATLAS: &str =
+    "synthetic.png\nsize:32,32\nformat:RGBA8888\nfilter:Nearest,Nearest\nbody\nbounds:0,0,32,32\n";
 const SKEL: &str = r#"{
  "skeleton":{"hash":"synthetic","spine":"4.2.18","x":-16,"y":-16,"width":32,"height":32,"fps":30,"images":"./"},
  "bones":[{ "name":"root"}],
@@ -72,8 +118,22 @@ const SKEL: &str = r#"{
 
 fn loaded() -> Guard {
     let g = Guard::new();
-    let rc = unsafe { airi_spine_load(g.0, SKEL.as_ptr(), SKEL.len(), 0, ATLAS.as_ptr().cast(), ATLAS.len()) };
-    assert_eq!(rc, 1, "load failed: {}", txt(unsafe { airi_spine_last_error(g.0) }));
+    let rc = unsafe {
+        airi_spine_load(
+            g.0,
+            SKEL.as_ptr(),
+            SKEL.len(),
+            0,
+            ATLAS.as_ptr().cast(),
+            ATLAS.len(),
+        )
+    };
+    assert_eq!(
+        rc,
+        1,
+        "load failed: {}",
+        txt(unsafe { airi_spine_last_error(g.0) })
+    );
     g
 }
 
@@ -92,10 +152,29 @@ fn null_session_getters_return_documented_defaults() {
         assert_eq!(txt(airi_spine_animation_name(std::ptr::null(), 0)), "");
         assert_eq!(txt(airi_spine_page_image(std::ptr::null_mut(), 0)), "");
         assert_eq!(airi_spine_page_pma(std::ptr::null_mut(), 0), 0);
-        assert_eq!(airi_spine_has_animation(std::ptr::null(), c("idle").as_ptr()), 0);
-        assert_eq!(airi_spine_set_skin(std::ptr::null_mut(), c("default").as_ptr()), 0);
-        assert_eq!(airi_spine_set_animation(std::ptr::null_mut(), 0, c("idle").as_ptr(), 1), 0);
-        assert_eq!(airi_spine_load(std::ptr::null_mut(), SKEL.as_ptr(), SKEL.len(), 0, ATLAS.as_ptr().cast(), ATLAS.len()), 0);
+        assert_eq!(
+            airi_spine_has_animation(std::ptr::null(), c("idle").as_ptr()),
+            0
+        );
+        assert_eq!(
+            airi_spine_set_skin(std::ptr::null_mut(), c("default").as_ptr()),
+            0
+        );
+        assert_eq!(
+            airi_spine_set_animation(std::ptr::null_mut(), 0, c("idle").as_ptr(), 1),
+            0
+        );
+        assert_eq!(
+            airi_spine_load(
+                std::ptr::null_mut(),
+                SKEL.as_ptr(),
+                SKEL.len(),
+                0,
+                ATLAS.as_ptr().cast(),
+                ATLAS.len()
+            ),
+            0
+        );
     }
 }
 
@@ -113,7 +192,13 @@ fn null_session_setters_and_destroy_are_safe_noops() {
         airi_spine_set_empty_animation(std::ptr::null_mut(), 0, 0.2);
         airi_spine_set_default_mix(std::ptr::null_mut(), 0.2);
         airi_spine_update(std::ptr::null_mut(), 0.016);
-        airi_spine_bounds(std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut());
+        airi_spine_bounds(
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        );
         let (mut v, mut i, mut d) = (9usize, 9usize, 9usize);
         airi_spine_draw_counts(std::ptr::null_mut(), &mut v, &mut i, &mut d);
         assert_eq!((v, i, d), (0, 0, 0));
@@ -146,7 +231,18 @@ fn fresh_session_defaults_counts_and_bounds() {
         airi_spine_page_size(std::ptr::null_mut(), 3, &mut pw, &mut ph);
         assert_eq!((pw, ph), (0, 0));
         // Empty draws collect successfully (0 <= caps) on a fresh session.
-        assert_eq!(airi_spine_collect_draws(g.0, std::ptr::null_mut(), 0, std::ptr::null_mut(), 0, std::ptr::null_mut(), 0), 1);
+        assert_eq!(
+            airi_spine_collect_draws(
+                g.0,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                0
+            ),
+            1
+        );
     }
 }
 
@@ -157,14 +253,46 @@ fn load_null_arguments_fail_with_exact_error() {
         let cases: [*mut Session; 1] = [g.0];
         let _ = cases;
         // null skel
-        assert_eq!(airi_spine_load(g.0, std::ptr::null(), 10, 0, ATLAS.as_ptr().cast(), ATLAS.len()), 0);
-        assert_eq!(txt(airi_spine_last_error(g.0)), "airi_spine_load: null argument");
+        assert_eq!(
+            airi_spine_load(
+                g.0,
+                std::ptr::null(),
+                10,
+                0,
+                ATLAS.as_ptr().cast(),
+                ATLAS.len()
+            ),
+            0
+        );
+        assert_eq!(
+            txt(airi_spine_last_error(g.0)),
+            "airi_spine_load: null argument"
+        );
         // zero skel_len
-        assert_eq!(airi_spine_load(g.0, SKEL.as_ptr(), 0, 0, ATLAS.as_ptr().cast(), ATLAS.len()), 0);
-        assert_eq!(txt(airi_spine_last_error(g.0)), "airi_spine_load: null argument");
+        assert_eq!(
+            airi_spine_load(g.0, SKEL.as_ptr(), 0, 0, ATLAS.as_ptr().cast(), ATLAS.len()),
+            0
+        );
+        assert_eq!(
+            txt(airi_spine_last_error(g.0)),
+            "airi_spine_load: null argument"
+        );
         // null atlas
-        assert_eq!(airi_spine_load(g.0, SKEL.as_ptr(), SKEL.len(), 0, std::ptr::null(), ATLAS.len()), 0);
-        assert_eq!(txt(airi_spine_last_error(g.0)), "airi_spine_load: null argument");
+        assert_eq!(
+            airi_spine_load(
+                g.0,
+                SKEL.as_ptr(),
+                SKEL.len(),
+                0,
+                std::ptr::null(),
+                ATLAS.len()
+            ),
+            0
+        );
+        assert_eq!(
+            txt(airi_spine_last_error(g.0)),
+            "airi_spine_load: null argument"
+        );
         assert_eq!(airi_spine_skin_count(g.0), 0);
     }
 }
@@ -173,8 +301,14 @@ fn load_null_arguments_fail_with_exact_error() {
 fn load_empty_atlas_fails_no_regions() {
     let g = Guard::new();
     unsafe {
-        assert_eq!(airi_spine_load(g.0, SKEL.as_ptr(), SKEL.len(), 0, ATLAS.as_ptr().cast(), 0), 0);
-        assert_eq!(txt(airi_spine_last_error(g.0)), "atlas parsed but contains no regions");
+        assert_eq!(
+            airi_spine_load(g.0, SKEL.as_ptr(), SKEL.len(), 0, ATLAS.as_ptr().cast(), 0),
+            0
+        );
+        assert_eq!(
+            txt(airi_spine_last_error(g.0)),
+            "atlas parsed but contains no regions"
+        );
         assert_eq!(airi_spine_page_count(g.0), 0);
     }
 }
@@ -183,20 +317,32 @@ fn load_empty_atlas_fails_no_regions() {
 fn speed_scale_lip_roundtrips_and_clamps() {
     let g = Guard::new();
     unsafe {
-        airi_spine_set_animation_speed(g.0, 2.5); assert_eq!(airi_spine_get_animation_speed(g.0), 2.5);
-        airi_spine_set_animation_speed(g.0, -1.0); assert_eq!(airi_spine_get_animation_speed(g.0), 0.0);
-        airi_spine_set_animation_speed(g.0, 100.0); assert_eq!(airi_spine_get_animation_speed(g.0), 16.0);
-        airi_spine_set_animation_speed(g.0, f32::NAN); assert_eq!(airi_spine_get_animation_speed(g.0), 16.0);
-        airi_spine_set_animation_speed(g.0, f32::INFINITY); assert_eq!(airi_spine_get_animation_speed(g.0), 16.0);
+        airi_spine_set_animation_speed(g.0, 2.5);
+        assert_eq!(airi_spine_get_animation_speed(g.0), 2.5);
+        airi_spine_set_animation_speed(g.0, -1.0);
+        assert_eq!(airi_spine_get_animation_speed(g.0), 0.0);
+        airi_spine_set_animation_speed(g.0, 100.0);
+        assert_eq!(airi_spine_get_animation_speed(g.0), 16.0);
+        airi_spine_set_animation_speed(g.0, f32::NAN);
+        assert_eq!(airi_spine_get_animation_speed(g.0), 16.0);
+        airi_spine_set_animation_speed(g.0, f32::INFINITY);
+        assert_eq!(airi_spine_get_animation_speed(g.0), 16.0);
 
-        airi_spine_set_render_scale(g.0, 0.5); assert_eq!(airi_spine_get_render_scale(g.0), 0.5);
-        airi_spine_set_render_scale(g.0, 0.0); assert_eq!(airi_spine_get_render_scale(g.0), 0.1);
-        airi_spine_set_render_scale(g.0, 99.0); assert_eq!(airi_spine_get_render_scale(g.0), 4.0);
-        airi_spine_set_render_scale(g.0, f32::NAN); assert_eq!(airi_spine_get_render_scale(g.0), 4.0);
+        airi_spine_set_render_scale(g.0, 0.5);
+        assert_eq!(airi_spine_get_render_scale(g.0), 0.5);
+        airi_spine_set_render_scale(g.0, 0.0);
+        assert_eq!(airi_spine_get_render_scale(g.0), 0.1);
+        airi_spine_set_render_scale(g.0, 99.0);
+        assert_eq!(airi_spine_get_render_scale(g.0), 4.0);
+        airi_spine_set_render_scale(g.0, f32::NAN);
+        assert_eq!(airi_spine_get_render_scale(g.0), 4.0);
 
-        airi_spine_set_lip_sync(g.0, 0.75); assert_eq!(airi_spine_get_lip_sync(g.0), 0.75);
-        airi_spine_set_lip_sync(g.0, -0.5); assert_eq!(airi_spine_get_lip_sync(g.0), 0.0);
-        airi_spine_set_lip_sync(g.0, 2.0); assert_eq!(airi_spine_get_lip_sync(g.0), 1.0);
+        airi_spine_set_lip_sync(g.0, 0.75);
+        assert_eq!(airi_spine_get_lip_sync(g.0), 0.75);
+        airi_spine_set_lip_sync(g.0, -0.5);
+        assert_eq!(airi_spine_get_lip_sync(g.0), 0.0);
+        airi_spine_set_lip_sync(g.0, 2.0);
+        assert_eq!(airi_spine_get_lip_sync(g.0), 1.0);
     }
 }
 
@@ -214,8 +360,13 @@ fn loaded_session_metadata_bounds_skins_animations() {
         assert_eq!(txt(airi_spine_skin_name(g.0, 1)), "");
         assert_eq!(txt(airi_spine_skin_name(g.0, usize::MAX)), "");
         assert_eq!(airi_spine_animation_count(g.0), 2);
-        let names: Vec<String> = (0..2).map(|i| txt(airi_spine_animation_name(g.0, i))).collect();
-        assert!(names.contains(&"idle".to_string()) && names.contains(&"happy".to_string()), "{names:?}");
+        let names: Vec<String> = (0..2)
+            .map(|i| txt(airi_spine_animation_name(g.0, i)))
+            .collect();
+        assert!(
+            names.contains(&"idle".to_string()) && names.contains(&"happy".to_string()),
+            "{names:?}"
+        );
         assert_eq!(txt(airi_spine_animation_name(g.0, 2)), "");
     }
 }
@@ -242,7 +393,10 @@ fn set_skin_and_set_animation_success_unknown_and_null() {
         assert_eq!(airi_spine_set_skin(g.0, std::ptr::null()), 0);
         assert_eq!(airi_spine_set_animation(g.0, 0, c("idle").as_ptr(), 1), 1);
         assert_eq!(airi_spine_set_animation(g.0, 1, c("happy").as_ptr(), 0), 1);
-        assert_eq!(airi_spine_set_animation(g.0, 0, c("missing").as_ptr(), 1), 0);
+        assert_eq!(
+            airi_spine_set_animation(g.0, 0, c("missing").as_ptr(), 1),
+            0
+        );
         // set_animation is exact-name only (unlike has_animation's fallback).
         assert_eq!(airi_spine_set_animation(g.0, 0, c("IDLE").as_ptr(), 1), 0);
         assert_eq!(airi_spine_set_animation(g.0, 0, std::ptr::null(), 1), 0);
@@ -282,19 +436,50 @@ fn loaded_draw_counts_and_collect_caps() {
         let (mut v, mut i, mut d) = (0usize, 0usize, 0usize);
         airi_spine_draw_counts(g.0, &mut v, &mut i, &mut d);
         assert_eq!((v, i, d), (4, 6, 1));
-        airi_spine_draw_counts(g.0, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut());
+        airi_spine_draw_counts(
+            g.0,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        );
         let mut verts = [Vertex::default(); 4];
         let mut idx = [0u16; 6];
         let mut draws = [Draw::default(); 1];
         // Undersized caps fail (0) without reporting success.
-        assert_eq!(airi_spine_collect_draws(g.0, verts.as_mut_ptr(), 3, idx.as_mut_ptr(), 6, draws.as_mut_ptr(), 1), 0);
-        assert_eq!(airi_spine_collect_draws(g.0, verts.as_mut_ptr(), 4, idx.as_mut_ptr(), 6, draws.as_mut_ptr(), 1), 1);
+        assert_eq!(
+            airi_spine_collect_draws(
+                g.0,
+                verts.as_mut_ptr(),
+                3,
+                idx.as_mut_ptr(),
+                6,
+                draws.as_mut_ptr(),
+                1
+            ),
+            0
+        );
+        assert_eq!(
+            airi_spine_collect_draws(
+                g.0,
+                verts.as_mut_ptr(),
+                4,
+                idx.as_mut_ptr(),
+                6,
+                draws.as_mut_ptr(),
+                1
+            ),
+            1
+        );
         assert_eq!(draws[0].page_index, 0);
         assert_eq!(draws[0].vertex_count, 4);
         assert_eq!(draws[0].index_count, 6);
         assert_eq!(draws[0].vertex_offset, 0);
         assert_eq!(draws[0].index_offset, 0);
-        assert!((draws[0].alpha - 1.0).abs() < 1e-6, "alpha={}", draws[0].alpha);
+        assert!(
+            (draws[0].alpha - 1.0).abs() < 1e-6,
+            "alpha={}",
+            draws[0].alpha
+        );
         assert_eq!(idx, [0, 1, 2, 2, 3, 0]);
     }
 }

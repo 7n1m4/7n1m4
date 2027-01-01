@@ -10,10 +10,9 @@ use std::ffi::CString;
 use std::ptr;
 
 use anima_render::spine_native::raster::{
-    AnimaSpineRaster, SpineRasterDraw, SpineRasterVertex,
     anima_spine_raster_create_from_dir, anima_spine_raster_create_from_zip,
-    anima_spine_raster_output, anima_spine_raster_render,
-    anima_spine_raster_set_render_scale, anima_spine_raster_destroy,
+    anima_spine_raster_destroy, anima_spine_raster_output, anima_spine_raster_render,
+    anima_spine_raster_set_render_scale, AnimaSpineRaster, SpineRasterDraw, SpineRasterVertex,
 };
 use tempfile::TempDir;
 
@@ -78,25 +77,25 @@ fn create_from_zip_null_and_empty_return_null() {
 #[test]
 fn create_from_zip_corrupt_bytes_degrades_to_rasterizer() {
     let garbage: Vec<u8> = (0u8..=255).cycle().take(1024).collect();
-    let raster = unsafe {
-        anima_spine_raster_create_from_zip(garbage.as_ptr(), garbage.len(), 1.0)
-    };
+    let raster =
+        unsafe { anima_spine_raster_create_from_zip(garbage.as_ptr(), garbage.len(), 1.0) };
     assert!(
         !raster.is_null(),
         "corrupt archive degrades to white-fallback rasterizer instead of failing"
     );
     let (w, h) = output_wh(raster);
-    assert_eq!((w, h), (512, 512), "default scale 1.0 yields 512x512 output");
+    assert_eq!(
+        (w, h),
+        (512, 512),
+        "default scale 1.0 yields 512x512 output"
+    );
     unsafe { anima_spine_raster_destroy(raster) };
 }
 
 #[test]
 fn create_from_dir_null_asset_path_returns_null() {
     assert!(
-        unsafe {
-            anima_spine_raster_create_from_dir(ptr::null(), ptr::null(), 0, 1.0)
-        }
-        .is_null(),
+        unsafe { anima_spine_raster_create_from_dir(ptr::null(), ptr::null(), 0, 1.0) }.is_null(),
         "null asset path returns null"
     );
 }
@@ -105,9 +104,7 @@ fn create_from_dir_null_asset_path_returns_null() {
 fn set_render_scale_changes_size_and_is_safe_on_null() {
     let tmp = TempDir::new().expect("temp dir");
     let cpath = CString::new(tmp.path().to_str().expect("utf8 path")).expect("cstring");
-    let raster = unsafe {
-        anima_spine_raster_create_from_dir(cpath.as_ptr(), ptr::null(), 0, 1.0)
-    };
+    let raster = unsafe { anima_spine_raster_create_from_dir(cpath.as_ptr(), ptr::null(), 0, 1.0) };
     assert!(!raster.is_null());
     assert_eq!(output_wh(raster), (512, 512), "scale 1.0 -> 512x512");
 
@@ -117,7 +114,11 @@ fn set_render_scale_changes_size_and_is_safe_on_null() {
 
     // Non-finite scales are ignored: size stays 1024x1024.
     unsafe { anima_spine_raster_set_render_scale(raster, f32::NAN) };
-    assert_eq!(output_wh(raster), (1024, 1024), "non-finite scale is ignored");
+    assert_eq!(
+        output_wh(raster),
+        (1024, 1024),
+        "non-finite scale is ignored"
+    );
     unsafe { anima_spine_raster_set_render_scale(raster, f32::INFINITY) };
     assert_eq!(output_wh(raster), (1024, 1024), "infinite scale is ignored");
 
@@ -135,13 +136,7 @@ fn output_on_null_returns_one() {
     let mut pixels_ptr: *const u8 = ptr::null_mut();
     let mut len = 999usize;
     let rc = unsafe {
-        anima_spine_raster_output(
-            ptr::null(),
-            &mut w,
-            &mut h,
-            &mut pixels_ptr,
-            &mut len,
-        )
+        anima_spine_raster_output(ptr::null(), &mut w, &mut h, &mut pixels_ptr, &mut len)
     };
     assert_eq!(rc, 1, "null raster reports failure via return code 1");
 }
@@ -220,9 +215,7 @@ fn render_null_raster_is_noop() {
 fn render_zero_counts_clears_to_transparent() {
     let tmp = TempDir::new().expect("temp dir");
     let cpath = CString::new(tmp.path().to_str().expect("utf8 path")).expect("cstring");
-    let raster = unsafe {
-        anima_spine_raster_create_from_dir(cpath.as_ptr(), ptr::null(), 0, 1.0)
-    };
+    let raster = unsafe { anima_spine_raster_create_from_dir(cpath.as_ptr(), ptr::null(), 0, 1.0) };
     assert!(!raster.is_null());
 
     // Zero counts: output is cleared to transparent black.
@@ -244,9 +237,7 @@ fn render_triangle_paints_white_fallback_silhouette() {
     // Empty page list -> every draw samples the solid-white fallback.
     let tmp = TempDir::new().expect("temp dir");
     let cpath = CString::new(tmp.path().to_str().expect("utf8 path")).expect("cstring");
-    let raster = unsafe {
-        anima_spine_raster_create_from_dir(cpath.as_ptr(), ptr::null(), 0, 1.0)
-    };
+    let raster = unsafe { anima_spine_raster_create_from_dir(cpath.as_ptr(), ptr::null(), 0, 1.0) };
     assert!(!raster.is_null());
 
     // Large right triangle covering the bottom-left half of the output.
@@ -320,9 +311,7 @@ fn render_triangle_paints_white_fallback_silhouette() {
 fn render_does_not_persist_between_frames() {
     let tmp = TempDir::new().expect("temp dir");
     let cpath = CString::new(tmp.path().to_str().expect("utf8 path")).expect("cstring");
-    let raster = unsafe {
-        anima_spine_raster_create_from_dir(cpath.as_ptr(), ptr::null(), 0, 1.0)
-    };
+    let raster = unsafe { anima_spine_raster_create_from_dir(cpath.as_ptr(), ptr::null(), 0, 1.0) };
     assert!(!raster.is_null());
 
     let vertices = [

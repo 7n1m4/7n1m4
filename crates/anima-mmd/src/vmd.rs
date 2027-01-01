@@ -387,15 +387,24 @@ mod tdd_w130_tests {
         // Wrong prefix.
         let mut v = minimal();
         v[0] = b'X';
-        assert!(matches!(VmdMotion::parse(&v), Err(MmdError::BadVmdSignature)));
+        assert!(matches!(
+            VmdMotion::parse(&v),
+            Err(MmdError::BadVmdSignature)
+        ));
         // Unsupported version digits.
         let mut v2 = minimal();
         v2[21..25].copy_from_slice(b"0003");
-        assert!(matches!(VmdMotion::parse(&v2), Err(MmdError::BadVmdSignature)));
+        assert!(matches!(
+            VmdMotion::parse(&v2),
+            Err(MmdError::BadVmdSignature)
+        ));
         // Non-UTF8 version bytes.
         let mut v3 = minimal();
         v3[21..25].copy_from_slice(&[0xFF, 0xFE, 0xFD, 0xFC]);
-        assert!(matches!(VmdMotion::parse(&v3), Err(MmdError::BadVmdSignature)));
+        assert!(matches!(
+            VmdMotion::parse(&v3),
+            Err(MmdError::BadVmdSignature)
+        ));
     }
 
     #[test]

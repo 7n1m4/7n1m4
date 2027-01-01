@@ -8,16 +8,16 @@
 use anima_render::vrm::vrma::{build_test_vrma_glb, VrmaAnimation, VrmaClip};
 
 fn near(actual: f32, expected: f32) {
-    assert!(
-        (actual - expected).abs() < 0.0001,
-        "{actual} != {expected}"
-    );
+    assert!((actual - expected).abs() < 0.0001, "{actual} != {expected}");
 }
 
 fn unit_quat(q: [f32; 4]) {
     let len: f32 = q.iter().map(|v| v * v).sum::<f32>().sqrt();
     near(len, 1.0);
-    assert!(q.iter().all(|v| v.is_finite()), "nonfinite quaternion {q:?}");
+    assert!(
+        q.iter().all(|v| v.is_finite()),
+        "nonfinite quaternion {q:?}"
+    );
 }
 
 /// Minimal glTF 2.0 GLB packer for synthetic malformed/valid documents.
@@ -33,9 +33,7 @@ fn pack_glb(document: &serde_json::Value, binary: &[u8]) -> Vec<u8> {
     let mut bytes = Vec::new();
     bytes.extend_from_slice(b"glTF");
     bytes.extend_from_slice(&2_u32.to_le_bytes());
-    bytes.extend_from_slice(
-        &(28u32 + json_bytes.len() as u32 + padded.len() as u32).to_le_bytes(),
-    );
+    bytes.extend_from_slice(&(28u32 + json_bytes.len() as u32 + padded.len() as u32).to_le_bytes());
     bytes.extend_from_slice(&(json_bytes.len() as u32).to_le_bytes());
     bytes.extend_from_slice(b"JSON");
     bytes.extend_from_slice(&json_bytes);
@@ -97,7 +95,11 @@ fn authored_clip(name: &str, duration: f32) -> VrmaClip {
 fn empty_bytes_and_bad_magic_return_error() {
     // Empty input: fails the GLB magic/header length check, no panic.
     let result = VrmaClip::from_glb(&[], [0.0, 1.0, 0.0]);
-    assert!(result.is_err(), "empty bytes should error, got {:?}", result);
+    assert!(
+        result.is_err(),
+        "empty bytes should error, got {:?}",
+        result
+    );
 
     // Bad magic: first four bytes are not "glTF".
     let bad_magic = b"NotAGLTF!!!!!!"; // 14 bytes, first 4 wrong
@@ -110,7 +112,11 @@ fn truncated_header_and_length_mismatch_return_error() {
     // Truncated header: only the magic, fewer than 12 bytes.
     let truncated = b"glTF";
     let result = VrmaClip::from_glb(truncated, [0.0, 1.0, 0.0]);
-    assert!(result.is_err(), "truncated header should error, got {:?}", result);
+    assert!(
+        result.is_err(),
+        "truncated header should error, got {:?}",
+        result
+    );
 
     // Declared GLB length does not match the actual input length.
     let mut header = Vec::new();
@@ -118,7 +124,11 @@ fn truncated_header_and_length_mismatch_return_error() {
     header.extend_from_slice(&2_u32.to_le_bytes());
     header.extend_from_slice(&1000u32.to_le_bytes()); // claims 1000 bytes
     let result = VrmaClip::from_glb(&header, [0.0, 1.0, 0.0]);
-    assert!(result.is_err(), "length mismatch should error, got {:?}", result);
+    assert!(
+        result.is_err(),
+        "length mismatch should error, got {:?}",
+        result
+    );
 }
 
 #[test]

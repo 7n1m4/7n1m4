@@ -189,4 +189,33 @@ fn distinct_provider_kinds_in_catalog() {
         };
         assert_eq!(def.kind, expected, "wrong adapter for {}", def.id);
     }
+
+    // Representative ids pick the implementation that serves their operations:
+    // hosted rows speak the OpenAI wire with tools + models endpoint, local
+    // servers are keyless and the on-device rows advertise no chat at all.
+    let openai = known_provider(&registry, "openai");
+    assert_eq!(openai.kind, LlmProviderKind::OpenAiCompatible);
+    assert!(openai.compat.chat && openai.compat.tools && openai.compat.models_endpoint);
+    assert!(openai.credential.requires_api_key());
+
+    for id in ["ollama", "lm-studio"] {
+        let local = known_provider(&registry, id);
+        assert_eq!(local.kind, LlmProviderKind::LocalServer, "{id}");
+        assert!(local.compat.chat, "{id}: local server serves chat");
+        assert!(local.base_url.is_some(), "{id}: local server has a default");
+        assert!(
+            !local.credential.requires_api_key(),
+            "{id}: local server stays keyless"
+        );
+    }
+
+    for id in ["laya-local", "openjev-local", "llama-cpp-local"] {
+        let on_device = known_provider(&registry, id);
+        assert_eq!(on_device.kind, LlmProviderKind::LocalServer, "{id}");
+        assert!(!on_device.compat.chat, "{id}: on-device rows are not chat");
+        assert!(
+            on_device.compat.note.is_some(),
+            "{id}: must explain the gap"
+        );
+    }
 }

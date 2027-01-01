@@ -5,9 +5,7 @@
 //! truncation behavior, empty/deep/wide synthetic trees, and deterministic
 //! formatting through the public API only.
 
-use anima_a11y::digest::{
-    digest_from_tree, FocusedDigest, TreeNode, WalkOptions,
-};
+use anima_a11y::digest::{digest_from_tree, FocusedDigest, TreeNode, WalkOptions};
 
 fn node(role: &str, name: &str) -> TreeNode {
     TreeNode {
@@ -19,8 +17,7 @@ fn node(role: &str, name: &str) -> TreeNode {
 
 #[test]
 fn none_root_keeps_app_and_title() {
-    let d: FocusedDigest =
-        digest_from_tree("myapp", "mytitle", None, &WalkOptions::default());
+    let d: FocusedDigest = digest_from_tree("myapp", "mytitle", None, &WalkOptions::default());
     assert_eq!(d.app, "myapp");
     assert_eq!(d.title, "mytitle");
     assert!(d.lines.is_empty());
@@ -68,8 +65,13 @@ fn subtree_construction_emits_labeled_lines_with_role_fallback() {
 #[test]
 fn node_cap_stops_walk_at_max_nodes() {
     let mut root = node("application", "big");
-    root.children = (0..300).map(|i| node("label", &format!("item {i}"))).collect();
-    let opts = WalkOptions { max_nodes: 10, ..Default::default() };
+    root.children = (0..300)
+        .map(|i| node("label", &format!("item {i}")))
+        .collect();
+    let opts = WalkOptions {
+        max_nodes: 10,
+        ..Default::default()
+    };
     let d = digest_from_tree("app", "t", Some(&root), &opts);
     // root + 9 children = 10 visited nodes, all labeled.
     assert_eq!(d.lines.len(), 10);
@@ -103,10 +105,16 @@ fn depth_cap_hides_nodes_beyond_max_depth() {
     let mut root = node("application", "root");
     root.children = vec![chain_hidden, chain_visible];
 
-    let opts = WalkOptions { max_depth: 2, ..Default::default() };
+    let opts = WalkOptions {
+        max_depth: 2,
+        ..Default::default()
+    };
     let d = digest_from_tree("app", "t", Some(&root), &opts);
     let joined = d.lines.join("\n");
-    assert!(!joined.contains("beyond-cap"), "depth cap must hide: {joined}");
+    assert!(
+        !joined.contains("beyond-cap"),
+        "depth cap must hide: {joined}"
+    );
     assert!(joined.contains("within-cap"));
 }
 
@@ -114,7 +122,10 @@ fn depth_cap_hides_nodes_beyond_max_depth() {
 fn per_node_line_truncated_to_max_line_len_with_ellipsis() {
     let long = "x".repeat(600);
     let n = node("label", &long);
-    let opts = WalkOptions { max_line_len: 12, ..Default::default() };
+    let opts = WalkOptions {
+        max_line_len: 12,
+        ..Default::default()
+    };
     let d = digest_from_tree("app", "t", Some(&n), &opts);
     let line = &d.lines[0];
     let label = line.strip_prefix("label: ").unwrap();
@@ -126,7 +137,10 @@ fn per_node_line_truncated_to_max_line_len_with_ellipsis() {
 fn total_digest_cap_stops_walk_at_max_total_chars() {
     let mut root = node("application", "");
     root.children = (0..6).map(|_| node("label", "a")).collect();
-    let opts = WalkOptions { max_total_chars: 20, ..Default::default() };
+    let opts = WalkOptions {
+        max_total_chars: 20,
+        ..Default::default()
+    };
     // each "label: a" line is 8 chars: 2 lines = 16, 3rd would be 24 > 20 -> stop.
     let d = digest_from_tree("app", "t", Some(&root), &opts);
     assert_eq!(d.lines.len(), 2);
@@ -139,11 +153,7 @@ fn excluded_node_skips_subtree_but_keeps_siblings() {
     let mut root = node("application", "root");
     let mut pw = node("password text", "hunter2");
     pw.children = vec![node("text", "deeply-nested-secret")];
-    root.children = vec![
-        node("label", "Username"),
-        pw,
-        node("push button", "Log in"),
-    ];
+    root.children = vec![node("label", "Username"), pw, node("push button", "Log in")];
     let d = digest_from_tree("myapp", "login", Some(&root), &WalkOptions::default());
     assert_eq!(d.skipped_password_nodes, 1);
     let joined = d.lines.join("\n");
@@ -156,10 +166,7 @@ fn excluded_node_skips_subtree_but_keeps_siblings() {
 #[test]
 fn empty_whitespace_nodes_skip_line_but_walk_children() {
     let mut root = node("application", "");
-    root.children = vec![
-        node("spacer", ""),
-        node("label", "kept"),
-    ];
+    root.children = vec![node("spacer", ""), node("label", "kept")];
     let d = digest_from_tree("app", "t", Some(&root), &WalkOptions::default());
     assert_eq!(d.lines, vec!["label: kept".to_string()]);
 }

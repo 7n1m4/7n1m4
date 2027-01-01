@@ -18,7 +18,8 @@ use anima_core::settings::{
     ChatSettings, ChatSuggestMode, GeneralSettings, SettingsSection, SettingsStore,
 };
 use anima_core::vault::{
-    collect_archive, commit_archive, inspect_archive, scrub_session_media, zip_stored, VaultSelection,
+    collect_archive, commit_archive, inspect_archive, scrub_session_media, zip_stored,
+    VaultSelection,
 };
 use anima_store::{
     Database, MessageRepo, ProviderKind, ProviderRepo, SessionRepo, StoredMessage, StoredProvider,
@@ -80,7 +81,6 @@ fn vault_archive(manifest_value: &serde_json::Value, extra: &[(&str, &[u8])]) ->
     zip_stored(&files).expect("build zip")
 }
 
-
 // ===========================================================================
 // 1. vault: chats export -> inspect -> commit preserves rows
 // ===========================================================================
@@ -128,7 +128,10 @@ fn vault_collect_inspect_commit_roundtrip_preserves_rows() {
     assert_eq!(report.format, "airi-vault");
     assert_eq!(report.session_count, 1, "one session exported");
     assert_eq!(report.message_count, 2, "both messages exported");
-    assert!(!report.includes_secrets, "chats-only export carries no secrets");
+    assert!(
+        !report.includes_secrets,
+        "chats-only export carries no secrets"
+    );
     assert!(
         report
             .domains
@@ -144,9 +147,7 @@ fn vault_collect_inspect_commit_roundtrip_preserves_rows() {
     assert_eq!(commit.messages_inserted, 2);
     assert!(commit.applied.iter().any(|d| d == "chats"), "chats applied");
 
-    let imported = SessionRepo::new(db2.clone())
-        .list()
-        .expect("list sessions");
+    let imported = SessionRepo::new(db2.clone()).list().expect("list sessions");
     assert_eq!(imported.len(), 1);
     assert_eq!(imported[0].id, "s1");
     let imported_msgs = MessageRepo::new(db2.clone())
@@ -182,13 +183,25 @@ fn vault_commit_second_import_skips_existing_rows() {
     assert_eq!(first.messages_inserted, 1);
 
     let second = commit_archive(&db2, &archive).expect("second commit");
-    assert_eq!(second.sessions_inserted, 0, "existing session not re-inserted");
+    assert_eq!(
+        second.sessions_inserted, 0,
+        "existing session not re-inserted"
+    );
     assert_eq!(second.sessions_skipped, 1);
-    assert_eq!(second.messages_inserted, 0, "existing message not re-inserted");
+    assert_eq!(
+        second.messages_inserted, 0,
+        "existing message not re-inserted"
+    );
     assert_eq!(second.messages_skipped, 1);
 
     assert_eq!(SessionRepo::new(db2.clone()).list().expect("list").len(), 1);
-    assert_eq!(MessageRepo::new(db2.clone()).list_all().expect("list").len(), 1);
+    assert_eq!(
+        MessageRepo::new(db2.clone())
+            .list_all()
+            .expect("list")
+            .len(),
+        1
+    );
 }
 
 // ===========================================================================
@@ -236,7 +249,11 @@ fn vault_chats_only_export_excludes_provider_secrets_and_memory() {
         !text.contains("secret summary"),
         "memory leaked into chats-only export"
     );
-    assert!(!inspect_archive(&chats_only).expect("inspect").includes_secrets);
+    assert!(
+        !inspect_archive(&chats_only)
+            .expect("inspect")
+            .includes_secrets
+    );
 }
 
 // ===========================================================================
@@ -267,7 +284,10 @@ fn vault_providers_export_includes_credentials_and_flags_them() {
         "providers-selected export must carry the credential by design"
     );
     let report = inspect_archive(&archive).expect("inspect");
-    assert!(report.includes_secrets, "manifest must flag credentials present");
+    assert!(
+        report.includes_secrets,
+        "manifest must flag credentials present"
+    );
 
     // Importing a providers-only archive applies nothing and reports it as not
     // applied, so credentials are never silently written into the live store.
@@ -332,13 +352,15 @@ fn vault_scrub_extracts_images_rewrites_content_and_writes_backup() {
     assert_eq!(report.bytes_extracted, png_bytes.len() as u64);
     assert_eq!(report.sessions_scanned, 1);
     let backup = report.backup_path.expect("backup archive written");
-    assert!(backup.contains("scrub-backups"), "backup under scrub-backups");
+    assert!(
+        backup.contains("scrub-backups"),
+        "backup under scrub-backups"
+    );
 
-    let messages = MessageRepo::new(db.clone()).list_all().expect("list messages");
-    let updated = messages
-        .iter()
-        .find(|m| m.id == "m1")
-        .expect("m1 present");
+    let messages = MessageRepo::new(db.clone())
+        .list_all()
+        .expect("list messages");
+    let updated = messages.iter().find(|m| m.id == "m1").expect("m1 present");
     assert!(
         !updated.content.contains("data:image/"),
         "data URL should be replaced by an asset pointer"
@@ -372,7 +394,9 @@ fn vault_scrub_with_no_images_reports_zero_and_leaves_content() {
     assert_eq!(report.sessions_scanned, 0);
     assert_eq!(report.backup_path, None, "no backup requested");
 
-    let messages = MessageRepo::new(db.clone()).list_all().expect("list messages");
+    let messages = MessageRepo::new(db.clone())
+        .list_all()
+        .expect("list messages");
     assert_eq!(messages[0].content, "plain text, no images");
 }
 
@@ -429,10 +453,7 @@ fn settings_save_pair_writes_both_and_list_delete_operate() {
     };
 
     store
-        .save_pair(
-            (GeneralSettings::KEY, &general),
-            (ChatSettings::KEY, &chat),
-        )
+        .save_pair((GeneralSettings::KEY, &general), (ChatSettings::KEY, &chat))
         .expect("save_pair");
 
     let keys = store.list_keys(Some("settings/")).expect("list keys");

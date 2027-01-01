@@ -10,12 +10,14 @@ use std::collections::{BTreeMap, VecDeque};
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 
-use anima_speech::{AudioFormat, build_tts_client, SpeechError, SpeechSynthesizer, SynthesizeOptions,
-    TtsProviderConfig, TtsProviderKind};
+use anima_speech::{
+    build_tts_client, AudioFormat, SpeechError, SpeechSynthesizer, SynthesizeOptions,
+    TtsProviderConfig, TtsProviderKind,
+};
 use futures_util::StreamExt;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{Notify, oneshot};
+use tokio::sync::{oneshot, Notify};
 use tokio::task::JoinHandle;
 
 /// One request captured by the loopback server.
@@ -69,7 +71,9 @@ impl LoopbackServer {
         let listener = TcpListener::bind("127.0.0.1:0")
             .await
             .expect("bind loopback server to 127.0.0.1:0");
-        let addr = listener.local_addr().expect("read loopback server local_addr");
+        let addr = listener
+            .local_addr()
+            .expect("read loopback server local_addr");
         let requests = Arc::new(Mutex::new(Vec::new()));
         let queue: VecDeque<Script> = scripts.into_iter().collect();
         let queue = Arc::new(Mutex::new(queue));
@@ -279,7 +283,9 @@ fn build_client(server: &LoopbackServer, api_key: Option<&str>) -> Arc<dyn Speec
 }
 
 async fn collect(
-    mut stream: std::pin::Pin<Box<dyn futures_util::Stream<Item = Result<bytes::Bytes, SpeechError>> + Send>>,
+    mut stream: std::pin::Pin<
+        Box<dyn futures_util::Stream<Item = Result<bytes::Bytes, SpeechError>> + Send>,
+    >,
 ) -> Vec<u8> {
     let mut out = Vec::new();
     while let Some(chunk) = stream.next().await {
@@ -294,12 +300,20 @@ fn json_body(req: &CapturedRequest) -> serde_json::Value {
 
 // ---- PCM/WAV audio byte delivery over HTTP ----
 
+/// One valid silent MPEG-1 Layer III mono frame (44.1 kHz, 128 kbps, 417 bytes).
+fn silent_mp3_frame() -> Vec<u8> {
+    let mut frame = vec![0u8; 417];
+    frame[..4].copy_from_slice(&[0xFF, 0xFB, 0x90, 0xC0]);
+    frame
+}
+
 #[tokio::test]
 async fn happy_path_pcm_wav_audio_delivery() {
+    let mp3 = silent_mp3_frame();
     let server = LoopbackServer::start(vec![Script::Reply {
         status: 200,
         content_type: "audio/mpeg".into(),
-        body: b"fake-pcm-audio-bytes".to_vec(),
+        body: mp3.clone(),
     }])
     .await;
 
@@ -313,11 +327,19 @@ async fn happy_path_pcm_wav_audio_delivery() {
         client
             .synthesize("hello world", "nova", &opts)
             .await
-            .expect("synthesize must succeed",
-        ),
+            .expect("synthesize must succeed"),
     )
     .await;
-    assert_eq!(audio, b"fake-pcm-audio-bytes");
+    assert_eq!(audio, mp3, "delivered bytes must match the MP3 payload");
+    let decoded = rune_audio::decode(&audio).expect("delivered bytes must be valid MP3");
+    assert_eq!(decoded.info.format, rune_audio::AudioFormat::Mp3);
+    assert_eq!(decoded.info.sample_rate, 44_100);
+    assert_eq!(decoded.info.channels, 1);
+    assert_eq!(decoded.samples.len(), 1152);
+    assert!(
+        decoded.samples.iter().all(|&s| s == 0.0),
+        "silent MP3 frame must decode to zero PCM"
+    );
 
     let reqs = server.requests();
     assert_eq!(reqs.len(), 1);
@@ -350,8 +372,7 @@ async fn auth_header_omitted_without_api_key() {
         client
             .synthesize("hi", "", &SynthesizeOptions::default())
             .await
-            .expect("synthesize must succeed",
-        ),
+            .expect("synthesize must succeed"),
     )
     .await;
     assert_eq!(audio, vec![9]);
@@ -378,13 +399,13 @@ async fn request_json_payload_matches() {
         response_format: Some(AudioFormat::Wav),
         ..Default::default()
     };
-    opts.extra.insert("language".into(), serde_json::json!("fr"));
+    opts.extra
+        .insert("language".into(), serde_json::json!("fr"));
     let _ = collect(
         client
             .synthesize("bonjour", "", &opts)
             .await
-            .expect("synthesize must succeed",
-        ),
+            .expect("synthesize must succeed"),
     )
     .await;
 
@@ -513,8 +534,7 @@ async fn empty_200_body_yields_empty_stream() {
         client
             .synthesize("hi", "v", &SynthesizeOptions::default())
             .await
-            .expect("synthesize must succeed",
-        ),
+            .expect("synthesize must succeed"),
     )
     .await;
     assert!(audio.is_empty());
@@ -551,7 +571,11 @@ async fn streaming_chunks_delivered_in_order() {
         .expect("first chunk must arrive")
         .expect("first chunk must not be an error");
     assert!(!chunk1.is_empty());
-    assert_ne!(chunk1.as_ref(), STREAM_FULL, "first delivery must be partial");
+    assert_ne!(
+        chunk1.as_ref(),
+        STREAM_FULL,
+        "first delivery must be partial"
+    );
 
     gate.notify_waiters();
 
@@ -588,16 +612,14 @@ async fn sequential_requests_receive_fifo_bodies() {
         client
             .synthesize("one", "v", &opts)
             .await
-            .expect("first synthesize must succeed",
-        ),
+            .expect("first synthesize must succeed"),
     )
     .await;
     let b = collect(
         client
             .synthesize("two", "v", &opts)
             .await
-            .expect("second synthesize must succeed",
-        ),
+            .expect("second synthesize must succeed"),
     )
     .await;
 
@@ -607,4 +629,3 @@ async fn sequential_requests_receive_fifo_bodies() {
     assert_eq!(json_body(&server.requests()[0])["input"], "one");
     assert_eq!(json_body(&server.requests()[1])["input"], "two");
 }
-

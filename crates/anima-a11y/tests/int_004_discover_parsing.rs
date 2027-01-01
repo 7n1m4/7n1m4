@@ -13,8 +13,8 @@
 //! live bus, which these tests intentionally do not require.
 
 use anima_a11y::discover::{
-    fetch_a11y_address, fetch_is_enabled, probe, A11Y_BUS_INTERFACE, A11Y_BUS_OBJECT,
-    A11Y_STATUS_INTERFACE, PROPERTIES_INTERFACE, ProbeResult,
+    fetch_a11y_address, fetch_is_enabled, probe, ProbeResult, A11Y_BUS_INTERFACE, A11Y_BUS_OBJECT,
+    A11Y_STATUS_INTERFACE, PROPERTIES_INTERFACE,
 };
 use dbus::blocking::Connection;
 
@@ -173,7 +173,9 @@ fn discover_public_api_signatures_and_constants() {
 
 #[test]
 fn atspi_address_parsing_accepts_well_formed_addresses() {
-    assert!(looks_like_atspi_address("unix:path=/run/user/1000/at-spi/bus_0"));
+    assert!(looks_like_atspi_address(
+        "unix:path=/run/user/1000/at-spi/bus_0"
+    ));
     assert!(looks_like_atspi_address("unix:path=/tmp/at-spi/bus"));
     assert!(looks_like_atspi_address("tcp:host=127.0.0.1,port=0"));
     assert!(looks_like_atspi_address("  unix:path=/tmp/bus  "));

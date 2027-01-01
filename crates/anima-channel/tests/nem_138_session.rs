@@ -10,7 +10,7 @@
 //! stale token rejection, and clean session teardown.
 
 use anima_channel::session::{
-    CloseInfo, CLOSE_POLICY_VIOLATION, Session, SessionOutcome, SessionState,
+    CloseInfo, Session, SessionOutcome, SessionState, CLOSE_POLICY_VIOLATION,
 };
 
 const TOKEN: &str = "nem-138-session-token";
@@ -81,7 +81,8 @@ fn auth_gate_rejects_non_auth_first_messages_with_close_1008() {
 #[test]
 fn unauthenticated_rpc_is_rejected_before_dispatch() {
     let mut s = fresh_session();
-    let out = s.handle_text(r#"{"type":"rpc","action":"runtime.ping","payload":{},"id":"abc-123"}"#);
+    let out =
+        s.handle_text(r#"{"type":"rpc","action":"runtime.ping","payload":{},"id":"abc-123"}"#);
     assert!(!s.is_authenticated());
     let close = out.close.as_ref().expect("unauthenticated rpc must close");
     assert_eq!(close.code, CLOSE_POLICY_VIOLATION);
@@ -103,7 +104,10 @@ fn duplicate_auth_after_handshake_stays_open_and_authenticated() {
     assert!(out.events.is_empty());
     let v = &parse_replies(&out)[0];
     assert_eq!(v["error"]["code"], "unsupported_type");
-    assert!(v["error"]["message"].as_str().unwrap().contains("unsupported message type"));
+    assert!(v["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("unsupported message type"));
 }
 
 /// Stale / wrong token rejection: any token mismatch closes with 1008,
@@ -138,7 +142,10 @@ fn wrong_token_server_runtime_shape_rejected() {
     let mut s = fresh_session();
     let out = s.handle_text(r#"{"type":"module:authenticate","data":{"token":"stale-token"}}"#);
     assert!(!s.is_authenticated());
-    let close = out.close.as_ref().expect("server-runtime wrong token must close");
+    let close = out
+        .close
+        .as_ref()
+        .expect("server-runtime wrong token must close");
     assert_eq!(close.code, CLOSE_POLICY_VIOLATION);
     let v = &parse_replies(&out)[0];
     assert_eq!(v["error"]["code"], "invalid_token");
@@ -168,7 +175,13 @@ fn clean_session_teardown_deterministic_close_and_no_frame_leak() {
     let mut s2 = fresh_session();
     let out2 = s2.handle_text(r#"{"type":"auth","authToken":"nope"}"#);
     let close = out2.close.expect("teardown must close");
-    assert_eq!(close, CloseInfo { code: 1008, reason: "authentication failed".to_string() });
+    assert_eq!(
+        close,
+        CloseInfo {
+            code: 1008,
+            reason: "authentication failed".to_string()
+        }
+    );
     assert!(!s2.is_authenticated());
     let polled = s2.poll_outcome();
     assert!(polled.replies.is_empty() && polled.events.is_empty() && polled.close.is_none());

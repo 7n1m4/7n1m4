@@ -622,7 +622,8 @@ mod tests {
     #[test]
     fn parses_openai_tool_calls_wrapper_and_bare_json_at_boundary() {
         let wrapped = r#"{"tool_calls":[{"id":"call_custom","function":{"name":"calc","arguments":{"expr":"2+2"}}}]}"#;
-        let (text, calls, reason) = run_pipeline(true, &["{\"tool_calls\":", &wrapped[14..]], "stop");
+        let (text, calls, reason) =
+            run_pipeline(true, &["{\"tool_calls\":", &wrapped[14..]], "stop");
         assert_eq!(text, "");
         assert_eq!(reason.as_deref(), Some("tool_calls"));
         assert_eq!(calls.len(), 1);
@@ -661,7 +662,8 @@ mod tests {
 
     #[test]
     fn ordinary_json_without_tool_shape_is_emitted_as_plain_text() {
-        let prose = r#"Here is an object: {"name": "Alice", "age": 30} and {not json} and {{nested}}."#;
+        let prose =
+            r#"Here is an object: {"name": "Alice", "age": 30} and {not json} and {{nested}}."#;
         let (text, calls, reason) = run_pipeline(true, &[prose], "stop");
         assert_eq!(text, prose);
         assert!(calls.is_empty());
@@ -718,7 +720,11 @@ mod tests {
     #[test]
     fn bare_json_handles_braces_and_escaped_quotes_inside_string_arguments() {
         let input = r#"{"name":"notes::save","arguments":{"body":"say \"hi } there\" ok"}}"#;
-        let chunks: Vec<&str> = input.as_bytes().chunks(3).map(|c| std::str::from_utf8(c).unwrap()).collect();
+        let chunks: Vec<&str> = input
+            .as_bytes()
+            .chunks(3)
+            .map(|c| std::str::from_utf8(c).unwrap())
+            .collect();
         let (text, calls, reason) = run_pipeline(true, &chunks, "stop");
         assert_eq!(text, "");
         assert_eq!(reason.as_deref(), Some("tool_calls"));

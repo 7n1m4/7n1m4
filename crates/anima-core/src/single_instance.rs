@@ -295,10 +295,8 @@ mod tdd_w084_tests {
         fn new(label: &str) -> Self {
             static NEXT: AtomicU64 = AtomicU64::new(0);
             let n = NEXT.fetch_add(1, Ordering::Relaxed);
-            let path = std::env::temp_dir().join(format!(
-                "airi-w084-{label}-{}-{n}",
-                std::process::id()
-            ));
+            let path =
+                std::env::temp_dir().join(format!("airi-w084-{label}-{}-{n}", std::process::id()));
             let _ = fs::remove_dir_all(&path);
             fs::create_dir_all(&path).unwrap();
             Self { path }
@@ -400,7 +398,34 @@ mod tdd_w084_tests {
 
     #[test]
     fn acquire_replaces_whitespace_padded_dead_pid_and_writes_newline_terminated_pid() {
+        let unknown = TestDir::new("unknown-liveness");
+        let unknown_lock = unknown.path().join(LOCK_FILE_NAME);
+        // Whitespace-padded live pid (this process): liveness is known alive,
+        // so the existing lock must be refused instead of overwritten.
+        fs::write(&unknown_lock, format!("  {}\n", std::process::id())).unwrap();
+        match acquire(unknown.path()) {
+            Err(SingleInstanceError::AlreadyRunning { pid, lock_path }) => {
+                assert_eq!(pid, std::process::id());
+                assert_eq!(lock_path, unknown_lock);
+            }
+            other => panic!("expected AlreadyRunning for live padded pid, got {other:?}"),
+        }
+        assert_eq!(
+            fs::read_to_string(&unknown_lock).unwrap(),
+            format!("  {}\n", std::process::id()),
+            "a refused acquire must not rewrite the holder's lock"
+        );
+        // Liveness that cannot be proven dead (unparseable pid) is refused
+        // too, never treated as stale. This path exists on every platform.
+        fs::write(&unknown_lock, "-1\n").unwrap();
+        match acquire(unknown.path()) {
+            Err(SingleInstanceError::AlreadyRunning { pid, .. }) => assert_eq!(pid, 0),
+            other => panic!("expected AlreadyRunning(pid 0) for unknown liveness, got {other:?}"),
+        }
         if !Path::new("/proc").is_dir() {
+            // No process table: nothing can be proven dead, so every lock
+            // stays held and the lock path is never replaced.
+            assert!(unknown_lock.exists());
             return;
         }
         let dir = TestDir::new("stale-whitespace");
@@ -411,9 +436,15 @@ mod tdd_w084_tests {
         assert_eq!(guard.path().file_name().unwrap(), LOCK_FILE_NAME);
         let contents = fs::read_to_string(guard.path()).unwrap();
         assert_eq!(contents.trim(), std::process::id().to_string());
-        assert!(contents.ends_with('\n'), "lock must be newline terminated: {contents:?}");
+        assert!(
+            contents.ends_with('\n'),
+            "lock must be newline terminated: {contents:?}"
+        );
         drop(guard);
-        assert!(!lock.exists(), "dropping the guard removes the replacement lock");
+        assert!(
+            !lock.exists(),
+            "dropping the guard removes the replacement lock"
+        );
     }
 
     #[test]
@@ -423,5 +454,36 @@ mod tdd_w084_tests {
         let expected_parent = dirs::data_dir().unwrap_or_else(std::env::temp_dir);
         assert_eq!(dir.parent(), Some(expected_parent.as_path()));
         assert_eq!(dir, expected_parent.join("airi-slint"));
+
+        // Exclusion: two acquisitions through the default lock dir contend for
+        // the same lock file, so a third-party instance cannot slip in.
+        let dir_preexisted = dir.exists();
+        let guard = match acquire(&dir) {
+            Ok(guard) => guard,
+            Err(SingleInstanceError::AlreadyRunning { lock_path, .. }) => {
+                // A real instance already owns the default lock on this
+                // machine; the path still has to be the default lock.
+                assert_eq!(lock_path, dir.join(LOCK_FILE_NAME));
+                return;
+            }
+            other => panic!("default lock dir must be acquirable: {other:?}"),
+        };
+        assert_eq!(guard.path(), dir.join(LOCK_FILE_NAME));
+        match acquire(&dir) {
+            Err(SingleInstanceError::AlreadyRunning { pid, lock_path }) => {
+                assert_eq!(pid, std::process::id());
+                assert_eq!(lock_path, guard.path());
+            }
+            other => panic!("second default acquire must be refused, got {other:?}"),
+        }
+        let lock_path = guard.path().to_path_buf();
+        drop(guard);
+        assert!(
+            !lock_path.exists(),
+            "dropping the default guard releases the default lock"
+        );
+        if !dir_preexisted {
+            let _ = fs::remove_dir(&dir);
+        }
     }
 }

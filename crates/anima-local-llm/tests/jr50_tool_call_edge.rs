@@ -2,8 +2,8 @@
 //! API. Exercises `LlamaChatProvider`, `LocalLlmConfig`, and tool schema
 //! validation through `ChatProvider::stream`.
 
-use anima_local_llm::{LocalLlmConfig, LlamaChatProvider};
 use anima_llm::{ChatMessage, ChatProvider, ChatRequest, LlmError, Role, ToolSpec};
+use anima_local_llm::{LlamaChatProvider, LocalLlmConfig};
 
 #[tokio::test]
 async fn test_provider_new_preserves_config() {

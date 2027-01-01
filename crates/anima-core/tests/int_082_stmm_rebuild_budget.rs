@@ -9,11 +9,16 @@ use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anima_core::memory::short_term::{
-    format_local_day_key, prompt_summary_matches, session_matches_scope,
-    session_scope, ShortTermMemoryConfig, ShortTermMemoryService,
+    format_local_day_key, prompt_summary_matches, session_matches_scope, session_scope,
+    ShortTermMemoryConfig, ShortTermMemoryService,
 };
-use anima_llm::{ChatChunk, ChatProvider, ChatRequest, ChatStream, LlmError, ModelInfo, ProviderConfig};
-use anima_store::{Database, MessageRepo, SessionRepo, StoredMessage, StoredSession, StoredSummary, SummaryRepo, SummaryScope};
+use anima_llm::{
+    ChatChunk, ChatProvider, ChatRequest, ChatStream, LlmError, ModelInfo, ProviderConfig,
+};
+use anima_store::{
+    Database, MessageRepo, SessionRepo, StoredMessage, StoredSession, StoredSummary, SummaryRepo,
+    SummaryScope,
+};
 use anyhow::Result;
 use async_trait::async_trait;
 use tempfile::tempdir;
@@ -394,16 +399,42 @@ async fn rebuild_today_counts_created_updated_skipped_pruned() {
     assert_eq!(r2.skipped, 0);
 
     // Empty provider id -> today bucket skipped, nothing created.
-    let r3 = svc.rebuild_today("", ProviderConfig::default(), "mock-model").await.unwrap();
+    let r3 = svc
+        .rebuild_today("", ProviderConfig::default(), "mock-model")
+        .await
+        .unwrap();
     assert_eq!(r3.created, 0);
     assert_eq!(r3.updated, 0);
     assert_eq!(r3.skipped, 1);
 
-    let row = SummaryRepo::new(db).list_by_day(&today).unwrap();
+    let row = SummaryRepo::new(db.clone()).list_by_day(&today).unwrap();
     // Each pass inserts a fresh id row (summarize_day_scoped does not
     // replace by id), so two passes leave 2 blocks on today's day.
     assert_eq!(row.len(), 2);
     assert!(row.iter().any(|r| r.content == "today summary"));
+
+    // A changed provider completion must be what the next rebuild stores,
+    // not a re-read of the previous block.
+    svc.register_client("mock", Arc::new(MockProvider::new("revised summary")));
+    let r4 = svc
+        .rebuild_today("mock", ProviderConfig::default(), "mock-model")
+        .await
+        .unwrap();
+    assert_eq!(r4.created, 0);
+    assert_eq!(r4.updated, 1);
+    assert_eq!(r4.skipped, 0);
+    let row = SummaryRepo::new(db.clone()).list_by_day(&today).unwrap();
+    assert_eq!(row.len(), 3);
+    assert_eq!(
+        row.iter()
+            .filter(|r| r.content == "revised summary")
+            .count(),
+        1
+    );
+    assert_eq!(
+        row.iter().filter(|r| r.content == "today summary").count(),
+        2
+    );
 }
 
 #[test]
@@ -411,14 +442,9 @@ fn prune_deletes_oldest_days_beyond_max_days() {
     let (_dir, db) = test_db("prune-stale");
     let repo = SummaryRepo::new(db.clone());
 
-    for (i, day) in [
-        "2026-11-10",
-        "2026-11-11",
-        "2026-11-12",
-        "2026-11-13",
-    ]
-    .iter()
-    .enumerate()
+    for (i, day) in ["2026-11-10", "2026-11-11", "2026-11-12", "2026-11-13"]
+        .iter()
+        .enumerate()
     {
         repo.insert(&StoredSummary {
             id: format!("s{i}"),
@@ -464,13 +490,19 @@ async fn empty_provider_id_skips_today_bucket() {
     let svc = ShortTermMemoryService::new(db.clone());
     svc.register_client("mock", Arc::new(MockProvider::new("unused")));
 
-    let result = svc.rebuild_today("", ProviderConfig::default(), "mock-model").await.unwrap();
+    let result = svc
+        .rebuild_today("", ProviderConfig::default(), "mock-model")
+        .await
+        .unwrap();
     assert_eq!(result.created, 0);
     assert_eq!(result.updated, 0);
     assert_eq!(result.skipped, 1);
     assert_eq!(result.pruned, 0);
 
-    assert!(SummaryRepo::new(db).list_by_day(&format_local_day_key(ts)).unwrap().is_empty());
+    assert!(SummaryRepo::new(db)
+        .list_by_day(&format_local_day_key(ts))
+        .unwrap()
+        .is_empty());
 }
 
 #[tokio::test]

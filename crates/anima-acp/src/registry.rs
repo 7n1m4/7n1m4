@@ -696,11 +696,18 @@ mod tdd_w105_tests {
         let registry = AcpClientRegistry::new();
         for err in [
             registry.client_for("missing-1").err().expect("unknown"),
-            registry.prompt("missing-prompt", "hi").expect_err("unknown"),
+            registry
+                .prompt("missing-prompt", "hi")
+                .expect_err("unknown"),
             registry.cancel("missing-cancel").expect_err("unknown"),
-            registry.set_mode("missing-mode", "plan").expect_err("unknown"),
+            registry
+                .set_mode("missing-mode", "plan")
+                .expect_err("unknown"),
         ] {
-            assert!(matches!(&err, RegistryErrorOrAcp::UnknownSession(_)), "{err:?}");
+            assert!(
+                matches!(&err, RegistryErrorOrAcp::UnknownSession(_)),
+                "{err:?}"
+            );
         }
         let err = registry.client_for("missing-1").err().expect("unknown");
 
@@ -708,7 +715,10 @@ mod tdd_w105_tests {
             RegistryErrorOrAcp::UnknownSession(id) => assert_eq!(id, "missing-1"),
             other => panic!("expected UnknownSession, got {other:?}"),
         }
-        assert_eq!(err.to_string(), "no live ACP client owns session `missing-1`");
+        assert_eq!(
+            err.to_string(),
+            "no live ACP client owns session `missing-1`"
+        );
         assert!(std::error::Error::source(&err).is_none());
     }
 
@@ -740,7 +750,9 @@ mod tdd_w105_tests {
         let err = registry
             .answer_permission("acp-agent1:opaque", PromptDecision::Reject)
             .expect_err("seq 1 not yet registered");
-        assert!(matches!(&err, AcpError::UnknownPermissionRequest(id) if id == "acp-agent1:opaque"));
+        assert!(
+            matches!(&err, AcpError::UnknownPermissionRequest(id) if id == "acp-agent1:opaque")
+        );
     }
 
     #[test]

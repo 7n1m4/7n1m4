@@ -580,7 +580,13 @@ mod tdd_w127_tests {
             r1: [0.0, 0.0, 1.0],
         };
         match sdef {
-            Deform::Sdef { indices, weights, c, r0, r1 } => {
+            Deform::Sdef {
+                indices,
+                weights,
+                c,
+                r0,
+                r1,
+            } => {
                 assert_eq!(indices, [5, 6]);
                 assert_eq!(weights, [0.3, 0.7]);
                 assert_eq!(c, [1.0, 0.0, 0.0]);
@@ -592,7 +598,10 @@ mod tdd_w127_tests {
 
         assert_eq!(MmdToon::Index(-1), MmdToon::Index(-1));
         assert_ne!(MmdToon::Index(1), MmdToon::Builtin(1));
-        assert_eq!(BoneTail::Offset([1.0, 2.0, 3.0]), BoneTail::Offset([1.0, 2.0, 3.0]));
+        assert_eq!(
+            BoneTail::Offset([1.0, 2.0, 3.0]),
+            BoneTail::Offset([1.0, 2.0, 3.0])
+        );
         assert_ne!(BoneTail::Bone(2), BoneTail::Offset([0.0, 0.0, 0.0]));
     }
 
@@ -641,7 +650,10 @@ mod tdd_w127_tests {
         assert_eq!(ik.effector_index, 8);
         assert_eq!(ik.links.len(), 1);
         assert_eq!(ik.links[0].index, 7);
-        assert_eq!(ik.links[0].angle_limit, Some(([0.0, 0.0, -1.0], [0.0, 0.0, 1.0])));
+        assert_eq!(
+            ik.links[0].angle_limit,
+            Some(([0.0, 0.0, -1.0], [0.0, 0.0, 1.0]))
+        );
         assert!(bone.fixed_axis.is_none());
         assert!(bone.local_axes.is_none());
         assert!(bone.external_parent_key.is_none());
@@ -650,7 +662,10 @@ mod tdd_w127_tests {
         assert_eq!(morph.panel, 3);
         assert_eq!(morph.morph_type, morph_types::VERTEX);
         match morph.offsets[0] {
-            MmdMorphOffset::Vertex { vertex_index, offset } => {
+            MmdMorphOffset::Vertex {
+                vertex_index,
+                offset,
+            } => {
                 assert_eq!(vertex_index, 0);
                 assert_eq!(offset, [0.0, 0.1, 0.0]);
             }
@@ -661,12 +676,25 @@ mod tdd_w127_tests {
     #[test]
     fn morph_offset_variants_preserve_distinct_payloads() {
         assert_eq!(
-            MmdMorphOffset::Group { morph_index: 2, weight: 0.5 },
-            MmdMorphOffset::Group { morph_index: 2, weight: 0.5 }
+            MmdMorphOffset::Group {
+                morph_index: 2,
+                weight: 0.5
+            },
+            MmdMorphOffset::Group {
+                morph_index: 2,
+                weight: 0.5
+            }
         );
         assert_ne!(
-            MmdMorphOffset::Uv { vertex_index: 1, offset: [0.0; 4] },
-            MmdMorphOffset::AdditionalUv { uv_index: 1, vertex_index: 1, offset: [0.0; 4] }
+            MmdMorphOffset::Uv {
+                vertex_index: 1,
+                offset: [0.0; 4]
+            },
+            MmdMorphOffset::AdditionalUv {
+                uv_index: 1,
+                vertex_index: 1,
+                offset: [0.0; 4]
+            }
         );
         let bone_off = MmdMorphOffset::Bone {
             bone_index: -1,
@@ -674,7 +702,11 @@ mod tdd_w127_tests {
             rotation: [0.0, 0.0, 0.0, 1.0],
         };
         match bone_off {
-            MmdMorphOffset::Bone { bone_index, position, rotation } => {
+            MmdMorphOffset::Bone {
+                bone_index,
+                position,
+                rotation,
+            } => {
                 assert_eq!(bone_index, -1);
                 assert_eq!(position, [1.0, 0.0, 0.0]);
                 assert_eq!(rotation, [0.0, 0.0, 0.0, 1.0]);
@@ -695,7 +727,11 @@ mod tdd_w127_tests {
             toon_color: [0.0; 4],
         };
         match mat_off {
-            MmdMorphOffset::Material { material_index, mode, .. } => {
+            MmdMorphOffset::Material {
+                material_index,
+                mode,
+                ..
+            } => {
                 assert_eq!(material_index, -1);
                 assert_eq!(mode, 1);
             }

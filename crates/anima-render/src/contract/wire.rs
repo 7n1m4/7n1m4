@@ -98,11 +98,22 @@ mod tdd_w163_tests {
         v["methods"].as_array().expect("methods array")
     }
     fn names(v: &Value) -> Vec<&str> {
-        methods(v).iter().map(|m| m["name"].as_str().unwrap()).collect()
+        methods(v)
+            .iter()
+            .map(|m| m["name"].as_str().unwrap())
+            .collect()
     }
     fn args<'a>(v: &'a Value, name: &str) -> Vec<&'a str> {
-        let m = methods(v).iter().find(|m| m["name"] == name).unwrap_or_else(|| panic!("{name}"));
-        m["args"].as_array().unwrap().iter().map(|a| a.as_str().unwrap()).collect()
+        let m = methods(v)
+            .iter()
+            .find(|m| m["name"] == name)
+            .unwrap_or_else(|| panic!("{name}"));
+        m["args"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|a| a.as_str().unwrap())
+            .collect()
     }
 
     #[test]
@@ -121,13 +132,25 @@ mod tdd_w163_tests {
     fn method_names_exact_order_and_unique() {
         let v = doc();
         let n = names(&v);
-        assert_eq!(n, ["load", "setLipSync", "setEmotion", "setAmbientPhase", "dispose"]);
+        assert_eq!(
+            n,
+            [
+                "load",
+                "setLipSync",
+                "setEmotion",
+                "setAmbientPhase",
+                "dispose"
+            ]
+        );
         let mut uniq = n.clone();
         uniq.sort();
         uniq.dedup();
         assert_eq!(uniq.len(), 5);
         for kind in ["vrm", "live2d", "mmd", "spine"] {
-            assert_eq!(format!("{CHANNEL_PREFIX}{kind}"), format!("org.moeru.airi/anima/model/{kind}"));
+            assert_eq!(
+                format!("{CHANNEL_PREFIX}{kind}"),
+                format!("org.moeru.airi/anima/model/{kind}")
+            );
         }
     }
 
@@ -136,13 +159,17 @@ mod tdd_w163_tests {
         let v = doc();
         assert_eq!(args(&v, "load"), ["path", "source"]);
         assert_eq!(args(&v, "setLipSync"), ["handle", "weight"]);
-        assert_eq!(args(&v, "setEmotion"), ["handle", "tag", "kind", "intensity", "seq", "tsMs"]);
+        assert_eq!(
+            args(&v, "setEmotion"),
+            ["handle", "tag", "kind", "intensity", "seq", "tsMs"]
+        );
         assert_eq!(args(&v, "setAmbientPhase"), ["handle", "phase"]);
         assert_eq!(args(&v, "dispose"), ["handle"]);
         assert!(methods(&v).iter().all(|m| {
             let mut keys: Vec<&str> = m.as_object().unwrap().keys().map(|k| k.as_str()).collect();
             keys.sort_unstable();
-            keys == ["args", "name", "returns"] && m["args"].as_array().unwrap().iter().all(|a| a.is_string())
+            keys == ["args", "name", "returns"]
+                && m["args"].as_array().unwrap().iter().all(|a| a.is_string())
         }));
     }
 
@@ -171,9 +198,11 @@ mod tdd_w163_tests {
         let b = render_contract_json();
         assert_eq!(a, b);
         assert_eq!(a.len(), b.len());
-        assert!(!a.contains('\n') && !a.contains(": "), "compact json expected: {a}");
+        assert!(
+            !a.contains('\n') && !a.contains(": "),
+            "compact json expected: {a}"
+        );
         assert!(a.starts_with('{') && a.ends_with('}'));
         assert!(serde_json::from_str::<Value>(&a).is_ok());
     }
-
 }

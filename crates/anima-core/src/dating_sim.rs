@@ -13,7 +13,7 @@
 ///
 /// Every value mirrors the TypeScript `number` as `f64`. Defaults are exact;
 /// construction and the generic setter never clamp.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Variables {
     /// `Intimacy`.
     pub intimacy: f64,
@@ -211,6 +211,45 @@ mod tests {
             ),
             (0.0, 50.0, 5.0, 12.0, 0.0, 0.0, 0.0, 0.0)
         );
+    }
+
+    #[test]
+    fn default_state_drives_initial_mood_and_survives_persistence() {
+        // The persisted defaults are what a fresh session starts from, so the
+        // observable starting point is checked through the service.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = Database::open(&dir.path().join("dating_sim.sqlite")).expect("open db");
+        let service = DatingSimService::new(db);
+        let fresh = DatingSim::default();
+
+        // Tension 50 is neither > 60 nor < 30, so a fresh sim is Normal and
+        // not Max despite intimacy being at its 0 floor.
+        assert_eq!(fresh.variables.mood(), MoodState::Normal);
+
+        let state_json = serde_json::to_string(&fresh.variables).expect("serialize defaults");
+        assert!(service.get_state("char-a").unwrap().is_none());
+        service.set_state("char-a", &state_json).unwrap();
+        let stored = service
+            .get_state("char-a")
+            .unwrap()
+            .expect("persisted state");
+        let restored: Variables = serde_json::from_str(&stored).expect("deserialize state");
+        assert_eq!(restored, Variables::default());
+        assert_eq!(restored.get(Variable::ActionPoints), 5.0);
+        assert_eq!(restored.get(Variable::TimeOfDay), 12.0);
+        assert_eq!(
+            DatingSimService::new(Database::open(&dir.path().join("dating_sim.sqlite")).unwrap())
+                .get_state("char-a")
+                .unwrap()
+                .as_deref(),
+            Some(stored.as_str())
+        );
+
+        // A mutated sim no longer matches the untouched defaults.
+        let mut moved = fresh.clone();
+        moved.variables.set(Variable::Tension, 70.0);
+        assert_eq!(moved.variables.mood(), MoodState::High);
+        assert_ne!(moved.variables, Variables::default());
     }
 
     #[test]

@@ -60,7 +60,11 @@ fn chip_json_is_opaque_round_trips_verbatim() {
         let listed = svc.list(&c.character_id).unwrap();
         let got = listed.iter().find(|x| x.id == c.id).unwrap();
         // chip_json is opaque: it round-trips verbatim regardless of content.
-        assert_eq!(got.chip_json, c.chip_json, "chip_json must be opaque: {}", c.id);
+        assert_eq!(
+            got.chip_json, c.chip_json,
+            "chip_json must be opaque: {}",
+            c.id
+        );
         // Non-created_at fields round-trip verbatim.
         assert_eq!(got.id, c.id);
         assert_eq!(got.character_id, c.character_id);
@@ -143,7 +147,8 @@ fn universe_id_scope_values_are_distinct() {
 
     svc.upsert(&chip("none", "char1", "{}", None)).unwrap();
     svc.upsert(&chip("empty", "char1", "{}", Some(""))).unwrap();
-    svc.upsert(&chip("some", "char1", "{}", Some("u1"))).unwrap();
+    svc.upsert(&chip("some", "char1", "{}", Some("u1")))
+        .unwrap();
 
     let list = svc.list("char1").unwrap();
     assert_eq!(list.len(), 3);
@@ -208,8 +213,10 @@ fn chips_survive_reopen_across_distinct_universe_scopes() {
     let (dir, db) = new_db("nem102-reopen");
     {
         let svc = EchoService::new(db);
-        svc.upsert(&chip("c1", "char1", "{\"v\":1}", Some("uni-1"))).unwrap();
-        svc.upsert(&chip("c2", "char1", "{\"v\":2}", Some("uni-2"))).unwrap();
+        svc.upsert(&chip("c1", "char1", "{\"v\":1}", Some("uni-1")))
+            .unwrap();
+        svc.upsert(&chip("c2", "char1", "{\"v\":2}", Some("uni-2")))
+            .unwrap();
         svc.upsert(&chip("c3", "char2", "{\"v\":3}", None)).unwrap();
     }
     // Reopen the same database through a fresh service handle.

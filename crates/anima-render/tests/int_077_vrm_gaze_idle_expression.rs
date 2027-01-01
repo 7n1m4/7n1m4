@@ -123,10 +123,9 @@ fn pipeline_multi_frame_is_deterministic() {
             "{preset} did not settle at {target}"
         );
     }
-    assert!(
-        a.iter()
-            .any(|frame| frame.breath_scale - a[0].breath_scale > 0.01)
-    );
+    assert!(a
+        .iter()
+        .any(|frame| frame.breath_scale - a[0].breath_scale > 0.01));
     assert!(a.iter().any(|frame| frame.sway_yaw > 1.0));
     assert!(a.iter().any(|frame| frame.sway_yaw < -1.0));
     let mut frames = a.iter();
@@ -313,8 +312,16 @@ fn expression_switch_fades_previous_and_blends_next() {
     for _ in 0..60 {
         expr.tick(DT);
     }
-    assert!(expr.weight("happy").abs() < 1e-3, "happy={}", expr.weight("happy"));
-    assert!((expr.weight("angry") - 0.9).abs() < 1e-3, "angry={}", expr.weight("angry"));
+    assert!(
+        expr.weight("happy").abs() < 1e-3,
+        "happy={}",
+        expr.weight("happy")
+    );
+    assert!(
+        (expr.weight("angry") - 0.9).abs() < 1e-3,
+        "angry={}",
+        expr.weight("angry")
+    );
 }
 
 /// A springbone chain under gravity settles: per-frame movement becomes
@@ -389,7 +396,10 @@ fn springbone_collider_pushes_points_to_surface() {
     spring.tick(DT, Some(([0.0, 0.0, 0.0], 0.1)));
     let p = spring.points[1].pos;
     let d = dist([0.0, 0.0, 0.0], p);
-    assert!((d - 0.1).abs() < 1e-3, "point at distance {d} from collider center");
+    assert!(
+        (d - 0.1).abs() < 1e-3,
+        "point at distance {d} from collider center"
+    );
 }
 
 /// Idle breath varies and the blink cycle closes at least once over 12 s.

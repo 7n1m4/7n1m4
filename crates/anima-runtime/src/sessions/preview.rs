@@ -68,14 +68,12 @@ impl RuntimeHandle {
     }
 }
 
-fn read_previews(
-    connection: &Connection,
-    ids: &[String],
-) -> anyhow::Result<Vec<SessionPreview>> {
+fn read_previews(connection: &Connection, ids: &[String]) -> anyhow::Result<Vec<SessionPreview>> {
     let mut seen = HashSet::new();
     let mut previews = Vec::new();
-    let mut session =
-        connection.prepare("select case when octet_length(id) <= ?2 then updated_at end from sessions where id = ?1")?;
+    let mut session = connection.prepare(
+        "select case when octet_length(id) <= ?2 then updated_at end from sessions where id = ?1",
+    )?;
     let mut history = connection.prepare(
         "select case when role = 'user' or role = 'assistant' then role end,
                 case when octet_length(content) <= ?2 then content end,
@@ -88,7 +86,9 @@ fn read_previews(
         }
         // A missing or unreadable session is skipped, never failing the batch.
         let last_active = session
-            .query_row(params![id, MAX_ID_BYTES], |row| row.get::<_, Option<i64>>(0))
+            .query_row(params![id, MAX_ID_BYTES], |row| {
+                row.get::<_, Option<i64>>(0)
+            })
             .optional()
             .ok()
             .flatten()
@@ -107,7 +107,12 @@ fn read_previews(
 
 fn newest_excerpt(statement: &mut rusqlite::Statement<'_>, id: &str) -> Option<String> {
     let mut rows = statement
-        .query(params![id, MAX_CONTENT_BYTES, MAX_METADATA_BYTES, MAX_MESSAGES])
+        .query(params![
+            id,
+            MAX_CONTENT_BYTES,
+            MAX_METADATA_BYTES,
+            MAX_MESSAGES
+        ])
         .ok()?;
     while let Ok(Some(row)) = rows.next() {
         let text = |index: usize| {

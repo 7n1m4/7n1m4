@@ -3,12 +3,12 @@
 //! No live D-Bus daemon; everything is synthetic in-memory.
 //! No `#[allow]`, no `#[ignore]`, no `dbg!`, no copy-pasted production logic.
 
-use anima_a11y::{
-    apply_focus_update, digest_from_tree, is_excluded_node, is_secretish,
-    parse_focus_signal, truncate_chars, FocusCache, FocusUpdate,
-    FocusedDigest, FOCUS_MATCH_RULES, ProbeResult, TreeNode, WalkOptions,
-};
 use anima_a11y::redact::redact;
+use anima_a11y::{
+    apply_focus_update, digest_from_tree, is_excluded_node, is_secretish, parse_focus_signal,
+    truncate_chars, FocusCache, FocusUpdate, FocusedDigest, ProbeResult, TreeNode, WalkOptions,
+    FOCUS_MATCH_RULES,
+};
 use dbus::{Message, MessageType};
 
 fn focus_signal(iface: &str, member: &str, path: &str, sender: &str) -> Message {
@@ -18,11 +18,20 @@ fn focus_signal(iface: &str, member: &str, path: &str, sender: &str) -> Message 
 }
 
 fn node(role: &str, name: &str) -> TreeNode {
-    TreeNode { role: role.to_string(), name: name.to_string(), ..TreeNode::default() }
+    TreeNode {
+        role: role.to_string(),
+        name: name.to_string(),
+        ..TreeNode::default()
+    }
 }
 
 fn leaf(role: &str, name: &str, description: &str) -> TreeNode {
-    TreeNode { role: role.to_string(), name: name.to_string(), description: description.to_string(), ..TreeNode::default() }
+    TreeNode {
+        role: role.to_string(),
+        name: name.to_string(),
+        description: description.to_string(),
+        ..TreeNode::default()
+    }
 }
 
 // 1 — TreeNode / WalkOptions defaults and field access
@@ -47,7 +56,10 @@ fn tree_node_and_walk_options_defaults_and_accessors() {
     assert_eq!(opts.max_line_len, 500);
     assert_eq!(opts.max_total_chars, 4000);
 
-    let custom = WalkOptions { max_nodes: 3, ..WalkOptions::default() };
+    let custom = WalkOptions {
+        max_nodes: 3,
+        ..WalkOptions::default()
+    };
     assert_eq!(custom.max_nodes, 3);
     assert_eq!(custom.max_depth, 8);
 }
@@ -64,11 +76,26 @@ fn digest_from_tree_keeps_app_and_title_emits_lines() {
         ],
         ..TreeNode::default()
     };
-    let d: FocusedDigest = digest_from_tree("Editor", "Untitled document", Some(&root), &WalkOptions::default());
+    let d: FocusedDigest = digest_from_tree(
+        "Editor",
+        "Untitled document",
+        Some(&root),
+        &WalkOptions::default(),
+    );
     assert_eq!(d.app, "Editor");
     assert_eq!(d.title, "Untitled document");
-    assert_eq!(d.lines, ["application: Editor", "push button: Save", "text: Untitled document"]);
-    assert_eq!(d.text_length, d.lines.iter().map(|l| l.chars().count()).sum::<usize>());
+    assert_eq!(
+        d.lines,
+        [
+            "application: Editor",
+            "push button: Save",
+            "text: Untitled document"
+        ]
+    );
+    assert_eq!(
+        d.text_length,
+        d.lines.iter().map(|l| l.chars().count()).sum::<usize>()
+    );
     assert_eq!(d.skipped_password_nodes, 0);
 }
 
@@ -100,21 +127,47 @@ fn digest_caps_stop_walk_at_nodes_depth_line_total() {
     let root = TreeNode {
         role: "application".to_string(),
         name: "App".to_string(),
-        children: (0..5).map(|i| leaf("text", &format!("child{i}"), "")).collect(),
+        children: (0..5)
+            .map(|i| leaf("text", &format!("child{i}"), ""))
+            .collect(),
         ..TreeNode::default()
     };
 
     // max_nodes=1: only the root is emitted
-    let d = digest_from_tree("App", "App", Some(&root), &WalkOptions { max_nodes: 1, ..WalkOptions::default() });
+    let d = digest_from_tree(
+        "App",
+        "App",
+        Some(&root),
+        &WalkOptions {
+            max_nodes: 1,
+            ..WalkOptions::default()
+        },
+    );
     assert_eq!(d.lines, ["application: App"]);
     assert!(d.text_length <= 4000);
 
     // max_depth=0: root only, children at depth 1 are beyond the cap
-    let d = digest_from_tree("App", "App", Some(&root), &WalkOptions { max_depth: 0, ..WalkOptions::default() });
+    let d = digest_from_tree(
+        "App",
+        "App",
+        Some(&root),
+        &WalkOptions {
+            max_depth: 0,
+            ..WalkOptions::default()
+        },
+    );
     assert_eq!(d.lines, ["application: App"]);
 
     // max_line_len: "child0" fits in 6, line is "text: child0" (12 chars)
-    let d = digest_from_tree("App", "App", Some(&root), &WalkOptions { max_line_len: 6, ..WalkOptions::default() });
+    let d = digest_from_tree(
+        "App",
+        "App",
+        Some(&root),
+        &WalkOptions {
+            max_line_len: 6,
+            ..WalkOptions::default()
+        },
+    );
     assert_eq!(d.lines[0], "application: App");
     assert_eq!(d.lines[1], "text: child0");
     assert_eq!(d.lines[1].chars().count(), 12);
@@ -123,16 +176,36 @@ fn digest_caps_stop_walk_at_nodes_depth_line_total() {
     let root_long = TreeNode {
         role: "application".to_string(),
         name: "App".to_string(),
-        children: vec![leaf("text", "this is a very long label that must be truncated", "")],
+        children: vec![leaf(
+            "text",
+            "this is a very long label that must be truncated",
+            "",
+        )],
         ..TreeNode::default()
     };
-    let d = digest_from_tree("App", "App", Some(&root_long), &WalkOptions { max_line_len: 10, ..WalkOptions::default() });
+    let d = digest_from_tree(
+        "App",
+        "App",
+        Some(&root_long),
+        &WalkOptions {
+            max_line_len: 10,
+            ..WalkOptions::default()
+        },
+    );
     assert_eq!(d.lines[0], "application: App");
     assert_eq!(d.lines[1], "text: this is a…");
     assert_eq!(d.lines[1].chars().count(), 16);
 
     // max_total_chars stops the walk mid-sibling
-    let d = digest_from_tree("App", "App", Some(&root), &WalkOptions { max_total_chars: 20, ..WalkOptions::default() });
+    let d = digest_from_tree(
+        "App",
+        "App",
+        Some(&root),
+        &WalkOptions {
+            max_total_chars: 20,
+            ..WalkOptions::default()
+        },
+    );
     let total: usize = d.lines.iter().map(|l| l.chars().count()).sum();
     assert!(total <= 20);
     assert!(d.lines.len() < 6); // walk stopped before all 5 children
@@ -215,35 +288,73 @@ fn focus_cache_has_focus_and_best_title_edges() {
     assert!(!c.has_focus());
     assert_eq!(c.best_title(), None);
 
-    let mut c = FocusCache { path: Some("/a".into()), ..Default::default() };
+    let mut c = FocusCache {
+        path: Some("/a".into()),
+        ..Default::default()
+    };
     assert!(!c.has_focus());
     c.sender = Some(":1.1".into());
     assert!(c.has_focus());
 
-    let c = FocusCache { title: Some(String::new()), ..Default::default() };
+    let c = FocusCache {
+        title: Some(String::new()),
+        ..Default::default()
+    };
     assert_eq!(c.best_title(), None);
-    let c = FocusCache { title: Some("   ".into()), ..Default::default() };
+    let c = FocusCache {
+        title: Some("   ".into()),
+        ..Default::default()
+    };
     assert_eq!(c.best_title(), Some("   "));
-    let c = FocusCache { title: Some("Doc".into()), ..Default::default() };
+    let c = FocusCache {
+        title: Some("Doc".into()),
+        ..Default::default()
+    };
     assert_eq!(c.best_title(), Some("Doc"));
 }
 
 // 9 — apply_focus_update path/sender/title semantics
 #[test]
 fn apply_focus_update_path_sender_title_semantics() {
-    let mut cache = FocusCache { app: Some("app".into()), title: Some("old".into()), path: Some("/a".into()), sender: Some(":1.1".into()) };
-    apply_focus_update(&mut cache, &FocusUpdate { path: "/a".into(), sender: ":1.1".into(), title: Some("new".into()) });
+    let mut cache = FocusCache {
+        app: Some("app".into()),
+        title: Some("old".into()),
+        path: Some("/a".into()),
+        sender: Some(":1.1".into()),
+    };
+    apply_focus_update(
+        &mut cache,
+        &FocusUpdate {
+            path: "/a".into(),
+            sender: ":1.1".into(),
+            title: Some("new".into()),
+        },
+    );
     assert_eq!(cache.best_title(), Some("new"));
     assert_eq!(cache.path.as_deref(), Some("/a"));
     assert_eq!(cache.sender.as_deref(), Some(":1.1"));
 
     // Same sender, different path clears title
-    apply_focus_update(&mut cache, &FocusUpdate { path: "/b".into(), sender: ":1.1".into(), title: None });
+    apply_focus_update(
+        &mut cache,
+        &FocusUpdate {
+            path: "/b".into(),
+            sender: ":1.1".into(),
+            title: None,
+        },
+    );
     assert_eq!(cache.title, None);
     assert_eq!(cache.path.as_deref(), Some("/b"));
 
     // Different sender with title takes the update's title
-    apply_focus_update(&mut cache, &FocusUpdate { path: "/b".into(), sender: ":1.2".into(), title: Some("Other".into()) });
+    apply_focus_update(
+        &mut cache,
+        &FocusUpdate {
+            path: "/b".into(),
+            sender: ":1.2".into(),
+            title: Some("Other".into()),
+        },
+    );
     assert_eq!(cache.sender.as_deref(), Some(":1.2"));
     assert_eq!(cache.title.as_deref(), Some("Other"));
 }
@@ -252,7 +363,12 @@ fn apply_focus_update_path_sender_title_semantics() {
 #[test]
 fn parse_focus_signal_state_changed_and_window_activate() {
     // StateChanged: focused, detail1=1 -> gain
-    let mut msg = focus_signal("org.a11y.atspi.Event.Object", "StateChanged", "/a/b/1", ":1.1");
+    let mut msg = focus_signal(
+        "org.a11y.atspi.Event.Object",
+        "StateChanged",
+        "/a/b/1",
+        ":1.1",
+    );
     msg.append_all(("focused".to_string(), 1i32));
     let u = parse_focus_signal(&msg).expect("focused gain");
     assert_eq!(u.path, "/a/b/1");
@@ -260,12 +376,22 @@ fn parse_focus_signal_state_changed_and_window_activate() {
     assert_eq!(u.title, None);
 
     // StateChanged case-insensitive detail
-    let mut msg = focus_signal("org.a11y.atspi.Event.Object", "StateChanged", "/a/b/2", ":1.1");
+    let mut msg = focus_signal(
+        "org.a11y.atspi.Event.Object",
+        "StateChanged",
+        "/a/b/2",
+        ":1.1",
+    );
     msg.append_all(("FOCUSED".to_string(), 1i32));
     assert!(parse_focus_signal(&msg).is_some());
 
     // StateChanged detail1=0 -> focus lost -> None
-    let mut msg = focus_signal("org.a11y.atspi.Event.Object", "StateChanged", "/a/b/3", ":1.1");
+    let mut msg = focus_signal(
+        "org.a11y.atspi.Event.Object",
+        "StateChanged",
+        "/a/b/3",
+        ":1.1",
+    );
     msg.append_all(("focused".to_string(), 0i32));
     assert!(parse_focus_signal(&msg).is_none());
 
@@ -283,19 +409,28 @@ fn parse_focus_signal_state_changed_and_window_activate() {
 
     // Window Activate with title
     let mut msg = focus_signal("org.a11y.atspi.Event.Window", "Activate", "/a/w/1", ":1.1");
-    msg.append_all(("detail".to_string(), "/some/path".to_string(), "My Window".to_string()));
+    msg.append_all((
+        "detail".to_string(),
+        "/some/path".to_string(),
+        "My Window".to_string(),
+    ));
     let u = parse_focus_signal(&msg).expect("activate");
     assert_eq!(u.path, "/a/w/1");
     assert_eq!(u.title.as_deref(), Some("My Window"));
 
     // Window Activate blank title -> None title
     let mut msg = focus_signal("org.a11y.atspi.Event.Window", "Activate", "/a/w/2", ":1.1");
-    msg.append_all(("detail".to_string(), "/some/path".to_string(), "   ".to_string()));
+    msg.append_all((
+        "detail".to_string(),
+        "/some/path".to_string(),
+        "   ".to_string(),
+    ));
     let u = parse_focus_signal(&msg).expect("activate blank title");
     assert_eq!(u.title, None);
 
     // Missing sender -> None
-    let mut msg = Message::new_signal("/a/b/1", "org.a11y.atspi.Event.Object", "StateChanged").expect("signal");
+    let mut msg = Message::new_signal("/a/b/1", "org.a11y.atspi.Event.Object", "StateChanged")
+        .expect("signal");
     msg.append_all(("focused".to_string(), 1i32));
     assert!(parse_focus_signal(&msg).is_none());
 }
@@ -304,8 +439,14 @@ fn parse_focus_signal_state_changed_and_window_activate() {
 #[test]
 fn focus_match_rules_are_distinct_atspi_rules() {
     assert_eq!(FOCUS_MATCH_RULES.len(), 2);
-    assert_eq!(FOCUS_MATCH_RULES[0], "type='signal',interface='org.a11y.atspi.Event.Object',member='StateChanged'");
-    assert_eq!(FOCUS_MATCH_RULES[1], "type='signal',interface='org.a11y.atspi.Event.Window',member='Activate'");
+    assert_eq!(
+        FOCUS_MATCH_RULES[0],
+        "type='signal',interface='org.a11y.atspi.Event.Object',member='StateChanged'"
+    );
+    assert_eq!(
+        FOCUS_MATCH_RULES[1],
+        "type='signal',interface='org.a11y.atspi.Event.Window',member='Activate'"
+    );
     assert_ne!(FOCUS_MATCH_RULES[0], FOCUS_MATCH_RULES[1]);
     assert!(FOCUS_MATCH_RULES[0].contains("StateChanged"));
     assert!(FOCUS_MATCH_RULES[1].contains("Activate"));
@@ -314,15 +455,27 @@ fn focus_match_rules_are_distinct_atspi_rules() {
 // 12 — ProbeResult available / summary_line constructed directly (no daemon)
 #[test]
 fn probe_result_available_and_summary_line_without_daemon() {
-    let available = ProbeResult { address: Some("unix:path=/tmp/a11y".into()), enabled: Some(true), unavailable_reason: None };
+    let available = ProbeResult {
+        address: Some("unix:path=/tmp/a11y".into()),
+        enabled: Some(true),
+        unavailable_reason: None,
+    };
     assert!(available.available());
     assert!(available.summary_line().starts_with("available"));
 
-    let disabled = ProbeResult { address: Some("unix:path=/tmp/a11y".into()), enabled: Some(false), unavailable_reason: None };
+    let disabled = ProbeResult {
+        address: Some("unix:path=/tmp/a11y".into()),
+        enabled: Some(false),
+        unavailable_reason: None,
+    };
     assert!(disabled.available());
     assert!(disabled.summary_line().contains("IsEnabled=false"));
 
-    let unavailable = ProbeResult { address: None, enabled: None, unavailable_reason: Some("GetAddress failed: no bus".into()) };
+    let unavailable = ProbeResult {
+        address: None,
+        enabled: None,
+        unavailable_reason: Some("GetAddress failed: no bus".into()),
+    };
     assert!(!unavailable.available());
     assert!(unavailable.summary_line().starts_with("unavailable"));
 }

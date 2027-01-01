@@ -18,10 +18,7 @@ fn empty_profile() -> UserProfileSettings {
 #[test]
 fn no_profile_leaves_persona_byte_identical() {
     let persona = "You are a helpful assistant.";
-    assert_eq!(
-        PromptBuilder::new(persona.to_string()).build(),
-        persona
-    );
+    assert_eq!(PromptBuilder::new(persona.to_string()).build(), persona);
 }
 
 #[test]

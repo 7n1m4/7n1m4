@@ -12,8 +12,8 @@
 use std::path::Path;
 
 use anima_store::{
-    CardMetadata, CardMetadataRepo, CardRepo, Database, ProviderKind, ProviderRepo, ScrubRunRepo,
-    SettingsRepo, StoredProvider, StoredScrubRun, params,
+    params, CardMetadata, CardMetadataRepo, CardRepo, Database, ProviderKind, ProviderRepo,
+    ScrubRunRepo, SettingsRepo, StoredProvider, StoredScrubRun,
 };
 use serde_json::json;
 
@@ -84,16 +84,13 @@ fn provider_save_list_delete_and_reopen() {
         repo.get("openai").unwrap().unwrap().instance_id,
         "secondary"
     );
-    assert!(!repo
-        .get_instance("openai", "")
-        .unwrap()
-        .unwrap()
-        .is_primary);
-    assert!(repo
-        .get_instance("openai", "secondary")
-        .unwrap()
-        .unwrap()
-        .is_primary);
+    assert!(!repo.get_instance("openai", "").unwrap().unwrap().is_primary);
+    assert!(
+        repo.get_instance("openai", "secondary")
+            .unwrap()
+            .unwrap()
+            .is_primary
+    );
 
     // Delete all instances by id.
     assert!(repo.delete("openai").unwrap());
@@ -223,7 +220,8 @@ fn settings_cas_rejects_stale_snapshot() {
 
     // Fresh key: CAS takes the insert path and stamps past the snapshot.
     let expected: i64 = 4_000_000_000_000_000_000;
-    repo.set_if_unchanged("cas-key", &"created", expected).unwrap();
+    repo.set_if_unchanged("cas-key", &"created", expected)
+        .unwrap();
     let (value, stamp): (String, i64) = repo
         .get_with_updated_at("cas-key")
         .unwrap()
@@ -232,7 +230,9 @@ fn settings_cas_rejects_stale_snapshot() {
     assert_eq!(stamp, expected + 1);
 
     // A stale CAS write (expected_updated_at older than stored) is rejected and the row is untouched.
-    assert!(repo.set_if_unchanged("cas-key", &"stale", expected).is_err());
+    assert!(repo
+        .set_if_unchanged("cas-key", &"stale", expected)
+        .is_err());
     let (value2, stamp2): (String, i64) = repo
         .get_with_updated_at("cas-key")
         .unwrap()
@@ -306,9 +306,7 @@ fn card_metadata_outfit_flags_and_card_delete_cascade() {
     // Absent row is equivalent to the all-false default.
     assert_eq!(metadata.get("card-1").unwrap(), CardMetadata::default());
 
-    cards
-        .insert("card-1", "{}", "Outfit Card")
-        .unwrap();
+    cards.insert("card-1", "{}", "Outfit Card").unwrap();
     assert_eq!(metadata.get("card-1").unwrap(), CardMetadata::default());
 
     metadata.set("card-1", true, false).unwrap();
@@ -340,7 +338,9 @@ fn card_metadata_outfit_flags_and_card_delete_cascade() {
             .map_err(Into::into)
         })
         .unwrap();
-    assert!(metadata.set_at("card-1", false, false, ts.saturating_sub(1)).is_err());
+    assert!(metadata
+        .set_at("card-1", false, false, ts.saturating_sub(1))
+        .is_err());
     assert_eq!(
         metadata.get("card-1").unwrap(),
         CardMetadata {
@@ -550,7 +550,10 @@ fn reopen_preserves_providers_cards_settings_together() {
         .get("gemini")
         .unwrap()
         .is_some());
-    assert!(CardRepo::new(db.clone()).get("card-reopen").unwrap().is_some());
+    assert!(CardRepo::new(db.clone())
+        .get("card-reopen")
+        .unwrap()
+        .is_some());
     assert_eq!(
         SettingsRepo::new(db).get::<bool>("reopen.seen").unwrap(),
         Some(true)

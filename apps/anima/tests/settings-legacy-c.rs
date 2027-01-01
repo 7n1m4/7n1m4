@@ -1018,7 +1018,11 @@ fn theme_settings_equality_tracks_each_field_and_parsed_defaults() {
     let set: HashSet<ThemeSettings> = [base.clone(), copy.clone(), parsed_own.clone()]
         .into_iter()
         .collect();
-    assert_eq!(set.len(), 1, "independently equal settings occupy one entry");
+    assert_eq!(
+        set.len(),
+        1,
+        "independently equal settings occupy one entry"
+    );
     let mut map = HashMap::new();
     map.insert(base.clone(), "stored");
     assert_eq!(map.get(&copy), Some(&"stored"));

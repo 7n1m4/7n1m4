@@ -684,10 +684,7 @@ mod tdd_w078_tests {
     #[test]
     fn extract_counts_unicode_chars_not_bytes_for_min_length() {
         // Two CJK chars are dropped; three are kept.
-        assert_eq!(
-            labels(&extract_text_topics("你好 世界人")),
-            ["世界人"]
-        );
+        assert_eq!(labels(&extract_text_topics("你好 世界人")), ["世界人"]);
         assert_eq!(
             labels(&extract_text_topics("café thé")),
             ["café", "thé", "café thé"]
@@ -769,10 +766,7 @@ mod tdd_w078_tests {
         board.add("beta", 0.25);
         assert_eq!(
             board.entries,
-            vec![
-                ("beta".to_string(), 1.75),
-                ("alpha".to_string(), 2.0)
-            ]
+            vec![("beta".to_string(), 1.75), ("alpha".to_string(), 2.0)]
         );
         assert_eq!(board.index.len(), 2);
     }
@@ -808,16 +802,15 @@ mod tdd_w078_tests {
     #[test]
     fn score_turn_distance_decays_oldest_first() {
         let scored = score_recent_topics(&RecentTopicsInput {
-            turns: vec![
-                "alphaone".into(),
-                "alphatwo".into(),
-                "alphathree".into(),
-            ],
+            turns: vec!["alphaone".into(), "alphatwo".into(), "alphathree".into()],
             ..Default::default()
         });
         // Distances 2, 1, 0 -> decays 0.98, 0.99, 1.0 on the 0.5 unigram.
         close(weight(&scored, "alphaone").expect("alphaone missing"), 0.49);
-        close(weight(&scored, "alphatwo").expect("alphatwo missing"), 0.495);
+        close(
+            weight(&scored, "alphatwo").expect("alphatwo missing"),
+            0.495,
+        );
         close(
             weight(&scored, "alphathree").expect("alphathree missing"),
             0.5,
@@ -878,15 +871,14 @@ mod tdd_w078_tests {
     #[test]
     fn score_duplicate_echo_chips_aggregate_with_per_index_decay() {
         let scored = score_recent_topics(&RecentTopicsInput {
-            echo_chips: vec![
-                "gardening".into(),
-                "Gardening!".into(),
-                "gardening".into(),
-            ],
+            echo_chips: vec!["gardening".into(), "Gardening!".into(), "gardening".into()],
             ..Default::default()
         });
         assert_eq!(
-            scored.iter().filter(|item| item.topic == "gardening").count(),
+            scored
+                .iter()
+                .filter(|item| item.topic == "gardening")
+                .count(),
             1
         );
         // 4.5 * (1.0 + 0.95 + 0.9).
@@ -977,8 +969,7 @@ mod tdd_w078_tests {
             ..Default::default()
         });
         let turn_bigram = weight(&turn_only, "garden roses").expect("turn bigram missing");
-        let summary_bigram =
-            weight(&summary_only, "garden roses").expect("summary bigram missing");
+        let summary_bigram = weight(&summary_only, "garden roses").expect("summary bigram missing");
         assert!(turn_bigram > summary_bigram);
         close(turn_bigram, 1.5);
         close(summary_bigram, 1.2);

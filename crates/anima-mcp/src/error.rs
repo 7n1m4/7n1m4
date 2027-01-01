@@ -193,11 +193,7 @@ mod tdd_w108_tests {
 
     #[test]
     fn json_rpc_error_with_32601_via_trait_constructor_is_detected() {
-        let e = McpError::json_rpc_error(
-            JSONRPC_METHOD_NOT_FOUND,
-            "Method not found".into(),
-            None,
-        );
+        let e = McpError::json_rpc_error(JSONRPC_METHOD_NOT_FOUND, "Method not found".into(), None);
         assert!(e.is_method_not_found());
         assert!(JsonRpcError::is_method_not_found(&e));
     }

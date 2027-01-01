@@ -181,8 +181,17 @@ mod tdd_w146_tests {
             premultiplied_alpha: true,
             pixels: vec![255u8; 8],
         };
-        assert_eq!(payload.pixels.len(), (payload.width * payload.height * 4) as usize);
-        let v = crate::Vertex { x: 1.0, y: 2.0, z: 0.0, u: 0.5, v: 0.25 };
+        assert_eq!(
+            payload.pixels.len(),
+            (payload.width * payload.height * 4) as usize
+        );
+        let v = crate::Vertex {
+            x: 1.0,
+            y: 2.0,
+            z: 0.0,
+            u: 0.5,
+            v: 0.25,
+        };
         assert_eq!((v.x, v.y, v.u, v.v), (1.0, 2.0, 0.5, 0.25));
         // Frozen kind constants re-exported at crate root agree with BackendKind.
         assert_eq!(crate::kind::VRM, crate::BackendKind::Vrm.to_wire());

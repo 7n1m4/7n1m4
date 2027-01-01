@@ -94,7 +94,11 @@ fn toggle(s: &mut State) {
 pub(super) fn toggle_button(s: &State) -> El {
     let t = s.conversation_theme();
     let active = s.chat.tools.enabled;
-    let label = if active { "Tools · On" } else { "Tools · Off" };
+    let label = if active {
+        "Tools · On"
+    } else {
+        "Tools · Off"
+    };
     theme::wrapping_button(t, "chat-tools-toggle", label, active, toggle)
         .role("switch")
         .label("Allow model tools for this send")
@@ -116,21 +120,25 @@ pub(super) fn notice(s: &State) -> Option<El> {
         .gap(6.)
         .child(toggle_button(s));
     if s.chat.tools.loading {
-        return Some(panel.child(
-            theme::hint(t, "Looking for running tools…")
-                .key("chat-tools-loading")
-                .role("status"),
-        ));
+        return Some(
+            panel.child(
+                theme::hint(t, "Looking for running tools…")
+                    .key("chat-tools-loading")
+                    .role("status"),
+            ),
+        );
     }
     if s.chat.tools.discovered.is_empty() {
-        return Some(panel.child(
-            theme::hint(
-                t,
-                "No running server offers tools. Start one in Integrations first.",
-            )
-            .key("chat-tools-empty")
-            .role("status"),
-        ));
+        return Some(
+            panel.child(
+                theme::hint(
+                    t,
+                    "No running server offers tools. Start one in Integrations first.",
+                )
+                .key("chat-tools-empty")
+                .role("status"),
+            ),
+        );
     }
     for name in &s.chat.tools.discovered {
         let checked = s.chat.tools.allowed.contains(name);

@@ -420,11 +420,10 @@ mod tdd_w099_tests {
         assert_eq!(a.auth_token.len(), 36);
         assert_eq!(a.auth_token.matches('-').count(), 4);
         assert_eq!(&a.auth_token[14..15], "4", "UUIDv4 version nibble");
-        assert!(
-            a.auth_token
-                .chars()
-                .all(|c| c == '-' || c.is_ascii_hexdigit())
-        );
+        assert!(a
+            .auth_token
+            .chars()
+            .all(|c| c == '-' || c.is_ascii_hexdigit()));
         assert_ne!(a.auth_token, b.auth_token);
     }
 
@@ -475,8 +474,8 @@ mod tdd_w099_tests {
         assert_eq!(c.tls_config, Some(serde_json::json!("on")));
         assert_eq!(c.allow_actions, None);
 
-        let c = parse_config(r#"{ "authToken":"t", "tlsConfig": 0, "allowActions": null }"#)
-            .unwrap();
+        let c =
+            parse_config(r#"{ "authToken":"t", "tlsConfig": 0, "allowActions": null }"#).unwrap();
         assert_eq!(c.tls_config, Some(serde_json::json!(0)));
         assert_eq!(c.allow_actions, None);
 
@@ -497,7 +496,8 @@ mod tdd_w099_tests {
         let mut cfg = ChannelConfig::healed();
         cfg.tls_config = Some(serde_json::json!({"ca": "x"}));
         cfg.allow_actions = Some(true);
-        let v: serde_json::Value = serde_json::from_str(&serde_json::to_string(&cfg).unwrap()).unwrap();
+        let v: serde_json::Value =
+            serde_json::from_str(&serde_json::to_string(&cfg).unwrap()).unwrap();
         assert_eq!(v["tlsConfig"], serde_json::json!({"ca": "x"}));
         assert_eq!(v["allowActions"], true);
     }

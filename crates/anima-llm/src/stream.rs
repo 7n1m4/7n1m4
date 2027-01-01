@@ -202,8 +202,8 @@ mod tdd_w026_tests {
 
     #[tokio::test]
     async fn payload_mapper_error_variant_preserves_variant_and_message() {
-        use std::sync::Arc;
         use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")

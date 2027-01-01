@@ -25,9 +25,9 @@ Companion to [`project-selective-upstream-sync-protocol.md`](./project-selective
 
 **Dropped from shortlist:** #1818 (warpdrive → basemove) — web/S3 remote hosting only; not relevant to this fork.
 
-**File manifest for next pass:** [`project-selective-upstream-sync-p1-file-manifest.md`](./project-selective-upstream-sync-p1-file-manifest.md)
+**File manifest for next pass:** the never-tracked `p1-file-manifest` companion
 
-**Phase A buy-in (read before any port):** [`project-selective-upstream-sync-phase-a-buy-in.md`](./project-selective-upstream-sync-phase-a-buy-in.md)
+**Phase A buy-in (read before any port):** the never-tracked `phase-a-buy-in` companion
 
 **Clean room branch (`airi-clean-pr`):** `selective-sync/core-agent-eval-2026-05` off `fork/main` — prep only, no upstream merges yet.
 

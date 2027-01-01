@@ -150,12 +150,8 @@ mod tdd_w053_tests {
             "PlaybackStatus".to_string(),
             Variant(Box::new(status.to_string()) as Box<dyn dbus::arg::RefArg>),
         );
-        let mut msg = Message::new_signal(
-            "/org/mpris/MediaPlayer2/player",
-            interface,
-            member,
-        )
-        .expect("signal");
+        let mut msg = Message::new_signal("/org/mpris/MediaPlayer2/player", interface, member)
+            .expect("signal");
         msg.append_all((arg0.to_string(), props, Vec::<String>::new()));
         msg
     }

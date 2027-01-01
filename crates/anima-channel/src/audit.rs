@@ -36,10 +36,7 @@ mod tdd_w121_tests {
 
     #[test]
     fn default_audit_path_matches_data_dir_presence() {
-        assert_eq!(
-            default_audit_path().is_some(),
-            dirs::data_dir().is_some()
-        );
+        assert_eq!(default_audit_path().is_some(), dirs::data_dir().is_some());
     }
 
     #[test]

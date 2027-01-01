@@ -61,27 +61,20 @@ The flow is a sequence of user actions, each of which is mandatory:
    failure, never a silent no-render.
 5. **Release approval.** Shipping a Live2D-capable build additionally requires
    the maintainer's recorded legal review (SDK Release License and the
-   redistribution analysis in `docs/research-godot-renderer-spike.md` §1). The
+   redistribution analysis in the retired Godot renderer research). The
    user's consent does not substitute for it.
 
 ## 4. Non-goals
 
 - Vendoring, downloading or committing Cubism Core, the Cubism Native Framework
   or any Live2D sample model.
-- Porting the retired Godot/GDCubism path; that research is historical
-  (`docs/research-godot-renderer-spike.md`).
-- Reopening the accepted plan decisions in
-  `docs/plan-flutter-native-model-rendering.md` (implementation order Spine →
+- Porting the retired Godot/GDCubism path; that research is historical.
+- Reopening the accepted plan decisions (implementation order Spine →
   VRM → MMD, 3D before Live2D). This document records the gate those decisions
   assume.
 
 ## 5. Cross-links
 
-- `docs/plan-flutter-native-model-rendering.md` — Phase 6 and gate C6; the
-  maintainer-decision list this gate implements.
-- `docs/design-flutter-godot-pivot.md` — legal review before release, 3D first.
-- `docs/research-godot-renderer-spike.md` §1 — the three-layer licensing stack
-  and the absolute no-commit rule for the Core binary.
 - `apps/flutter/lib/features/stage/model_runtime.dart` — the executable form of
   this policy.
 
@@ -93,8 +86,8 @@ The maintainer has decided to wire the Linux Live2D channel
 C++ Cubism Core backend (`crates/anima-render/cpp/live2d_backend.{h,cpp}`,
 `crates/anima-render/cpp/live2d_cubism_abi.h`, driven by the Rust engine in
 `crates/anima-render/src/live2d_native/`) behind a user-supplied Cubism Core:
-`AIRI_CUBISM_NATIVE_DIR` at build/runtime or `AIRI_CUBISM_CORE_LIB` at runtime
-(see `docs/live2d-integration-notes.md`). This addendum records the wiring
+`AIRI_CUBISM_NATIVE_DIR` at build/runtime or `AIRI_CUBISM_CORE_LIB` at runtime.
+This addendum records the wiring
 decision only; the §1/§3 policy below is otherwise unchanged.
 
 The absolute non-negotiable rules still apply:

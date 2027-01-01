@@ -49,10 +49,7 @@ async fn dating_sim_set_and_get_roundtrip() {
         )
         .await;
     let reply = client
-        .rpc_expect_ok(
-            "dating_sim.get",
-            json!({"character_id": "aria"}),
-        )
+        .rpc_expect_ok("dating_sim.get", json!({"character_id": "aria"}))
         .await;
     assert_eq!(reply["state_json"], state);
 }

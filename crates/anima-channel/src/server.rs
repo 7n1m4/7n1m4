@@ -891,14 +891,25 @@ mod tdd_w094_tests {
     use super::*;
 
     fn cfg(token: &str) -> ChannelConfig {
-        ChannelConfig { hostname: "127.0.0.1".to_string(), auth_token: token.to_string(), tls_config: None, allow_actions: None }
+        ChannelConfig {
+            hostname: "127.0.0.1".to_string(),
+            auth_token: token.to_string(),
+            tls_config: None,
+            allow_actions: None,
+        }
     }
     fn decode_one(bytes: &[u8]) -> Frame {
         let mut d = FrameDecoder::new(MAX_WS_PAYLOAD_BYTES);
         d.push(bytes);
         d.next_frame().expect("decode").expect("complete frame")
     }
-    fn frame(op: u8, payload: &[u8]) -> Frame { Frame { fin: true, opcode: op, payload: payload.to_vec() } }
+    fn frame(op: u8, payload: &[u8]) -> Frame {
+        Frame {
+            fin: true,
+            opcode: op,
+            payload: payload.to_vec(),
+        }
+    }
 
     #[test]
     fn bind_ephemeral_loopback_reports_nonzero_and_configured_deadlines() {
@@ -918,11 +929,18 @@ mod tdd_w094_tests {
     fn second_bind_same_addr_fails_and_builder_replaces_deadline_and_bus() {
         let first = ChannelServer::bind("127.0.0.1", 0, &cfg("tok")).expect("first");
         let port = first.local_addr().unwrap().port();
-        let err = ChannelServer::bind("127.0.0.1", port, &cfg("tok")).err().expect("second bind must fail");
-        assert!(matches!(err.kind(), io::ErrorKind::AddrInUse | io::ErrorKind::PermissionDenied));
+        let err = ChannelServer::bind("127.0.0.1", port, &cfg("tok"))
+            .err()
+            .expect("second bind must fail");
+        assert!(matches!(
+            err.kind(),
+            io::ErrorKind::AddrInUse | io::ErrorKind::PermissionDenied
+        ));
         let bus = EventBus::with_defaults();
-        let configured = ChannelServer::bind("127.0.0.1", 0, &cfg("tok")).unwrap()
-            .with_handler_deadline(Duration::from_millis(7)).with_event_bus(bus.clone());
+        let configured = ChannelServer::bind("127.0.0.1", 0, &cfg("tok"))
+            .unwrap()
+            .with_handler_deadline(Duration::from_millis(7))
+            .with_event_bus(bus.clone());
         assert_eq!(configured.conn.handler_deadline, Duration::from_millis(7));
         // event_bus() must project the supplied bus (publish reachable via clone)
         let projected = configured.event_bus();
@@ -941,7 +959,10 @@ mod tdd_w094_tests {
         let mut buf: Vec<u8> = Vec::new();
         write_http_error(&mut buf, 426, "WebSocket Upgrade Required").unwrap();
         let s = String::from_utf8(buf).unwrap();
-        assert!(s.starts_with("HTTP/1.1 426 WebSocket Upgrade Required\r\n"), "{s:?}");
+        assert!(
+            s.starts_with("HTTP/1.1 426 WebSocket Upgrade Required\r\n"),
+            "{s:?}"
+        );
         assert!(s.contains("Content-Length: 31\r\n"), "{s:?}");
         assert!(s.ends_with("426 WebSocket Upgrade Required\n"), "{s:?}");
     }
@@ -963,17 +984,33 @@ mod tdd_w094_tests {
         let mut frags = None;
         let mut buf: Vec<u8> = Vec::new();
         assert!(handle_frame(&mut buf, &frame(OP_PING, b"hi"), &mut session, &mut frags).unwrap());
-        let f = decode_one(&buf); assert_eq!(f.opcode, OP_PONG); assert_eq!(f.payload, b"hi");
+        let f = decode_one(&buf);
+        assert_eq!(f.opcode, OP_PONG);
+        assert_eq!(f.payload, b"hi");
         buf.clear();
         assert!(handle_frame(&mut buf, &frame(OP_PONG, b""), &mut session, &mut frags).unwrap());
         assert!(buf.is_empty());
         buf.clear();
-        assert!(!handle_frame(&mut buf, &frame(OP_BINARY, b"\x00"), &mut session, &mut frags).unwrap());
-        let f = decode_one(&buf); assert_eq!(f.opcode, OP_CLOSE);
-        assert_eq!(u16::from_be_bytes([f.payload[0], f.payload[1]]), CLOSE_UNSUPPORTED_DATA);
+        assert!(!handle_frame(
+            &mut buf,
+            &frame(OP_BINARY, b"\x00"),
+            &mut session,
+            &mut frags
+        )
+        .unwrap());
+        let f = decode_one(&buf);
+        assert_eq!(f.opcode, OP_CLOSE);
+        assert_eq!(
+            u16::from_be_bytes([f.payload[0], f.payload[1]]),
+            CLOSE_UNSUPPORTED_DATA
+        );
         buf.clear();
         assert!(!handle_frame(&mut buf, &frame(0x0f, b""), &mut session, &mut frags).unwrap());
-        let f = decode_one(&buf); assert_eq!(u16::from_be_bytes([f.payload[0], f.payload[1]]), CLOSE_PROTOCOL_ERROR);
+        let f = decode_one(&buf);
+        assert_eq!(
+            u16::from_be_bytes([f.payload[0], f.payload[1]]),
+            CLOSE_PROTOCOL_ERROR
+        );
     }
 
     #[test]
@@ -982,11 +1019,29 @@ mod tdd_w094_tests {
         let mut frags = None;
         let mut buf: Vec<u8> = Vec::new();
         let payload = [0x03, 0xe8];
-        assert!(!handle_frame(&mut buf, &frame(OP_CLOSE, &payload), &mut session, &mut frags).unwrap());
-        let f = decode_one(&buf); assert_eq!(f.opcode, OP_CLOSE); assert_eq!(f.payload, payload.to_vec());
+        assert!(!handle_frame(
+            &mut buf,
+            &frame(OP_CLOSE, &payload),
+            &mut session,
+            &mut frags
+        )
+        .unwrap());
+        let f = decode_one(&buf);
+        assert_eq!(f.opcode, OP_CLOSE);
+        assert_eq!(f.payload, payload.to_vec());
         buf.clear();
-        assert!(!handle_frame(&mut buf, &frame(OP_CONTINUATION, b"orphan"), &mut session, &mut frags).unwrap());
-        let f = decode_one(&buf); assert_eq!(u16::from_be_bytes([f.payload[0], f.payload[1]]), CLOSE_PROTOCOL_ERROR);
+        assert!(!handle_frame(
+            &mut buf,
+            &frame(OP_CONTINUATION, b"orphan"),
+            &mut session,
+            &mut frags
+        )
+        .unwrap());
+        let f = decode_one(&buf);
+        assert_eq!(
+            u16::from_be_bytes([f.payload[0], f.payload[1]]),
+            CLOSE_PROTOCOL_ERROR
+        );
     }
 
     #[test]
@@ -994,40 +1049,86 @@ mod tdd_w094_tests {
         let mut session = Session::new("tok".into());
         let mut frags = None;
         let mut buf: Vec<u8> = Vec::new();
-        let mut first = frame(OP_TEXT, b"{\"type\":\"auth\",\"authToken\":\"to"); first.fin = false;
+        let mut first = frame(OP_TEXT, b"{\"type\":\"auth\",\"authToken\":\"to");
+        first.fin = false;
         assert!(handle_frame(&mut buf, &first, &mut session, &mut frags).unwrap());
-        assert!(buf.is_empty()); assert!(frags.is_some());
-        assert!(handle_frame(&mut buf, &frame(OP_CONTINUATION, b"k\"}"), &mut session, &mut frags).unwrap());
-        let f = decode_one(&buf); assert_eq!(f.opcode, OP_TEXT);
+        assert!(buf.is_empty());
+        assert!(frags.is_some());
+        assert!(handle_frame(
+            &mut buf,
+            &frame(OP_CONTINUATION, b"k\"}"),
+            &mut session,
+            &mut frags
+        )
+        .unwrap());
+        let f = decode_one(&buf);
+        assert_eq!(f.opcode, OP_TEXT);
         let v: serde_json::Value = serde_json::from_slice(&f.payload).unwrap();
-        assert_eq!(v["type"], "auth"); assert_eq!(v["ok"], true);
+        assert_eq!(v["type"], "auth");
+        assert_eq!(v["ok"], true);
     }
 
     #[test]
     fn write_outcome_orders_replies_before_events() {
-        let outcome = SessionOutcome { replies: vec!["{\"r\":1}".into(), "{\"r\":2}".into()], events: vec!["{\"e\":1}".into()], close: None };
+        let outcome = SessionOutcome {
+            replies: vec!["{\"r\":1}".into(), "{\"r\":2}".into()],
+            events: vec!["{\"e\":1}".into()],
+            close: None,
+        };
         let mut buf: Vec<u8> = Vec::new();
         write_outcome(&mut buf, &outcome).unwrap();
-        let mut d = FrameDecoder::new(MAX_WS_PAYLOAD_BYTES); d.push(&buf);
+        let mut d = FrameDecoder::new(MAX_WS_PAYLOAD_BYTES);
+        d.push(&buf);
         let mut got = Vec::new();
-        while let Some(f) = d.next_frame().unwrap() { got.push(String::from_utf8(f.payload).unwrap()); }
+        while let Some(f) = d.next_frame().unwrap() {
+            got.push(String::from_utf8(f.payload).unwrap());
+        }
         assert_eq!(got, vec!["{\"r\":1}", "{\"r\":2}", "{\"e\":1}"]);
     }
 
     #[test]
     fn spawned_server_accepts_upgrade_and_auth_on_loopback() {
-        let handle = ChannelServer::bind("127.0.0.1", 0, &cfg("spawn-tok")).unwrap().spawn().unwrap();
-        let port = handle.port(); assert_ne!(port, 0);
+        let handle = ChannelServer::bind("127.0.0.1", 0, &cfg("spawn-tok"))
+            .unwrap()
+            .spawn()
+            .unwrap();
+        let port = handle.port();
+        assert_ne!(port, 0);
         let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
-        stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
         let key = "dGhlIHNhbXBsZSBub25jZQ==";
         stream.write_all(format!("GET /ws HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n").as_bytes()).unwrap();
-        let mut resp = Vec::new(); let mut chunk = [0u8; 1024];
-        loop { let n = stream.read(&mut chunk).unwrap(); assert!(n > 0); resp.extend_from_slice(&chunk[..n]); if resp.windows(4).any(|w| w == b"\r\n\r\n") { break; } }
-        assert!(String::from_utf8(resp.clone()).unwrap().contains("101"), "{resp:?}");
-        stream.write_all(&encode_frame(OP_TEXT, b"{\"type\":\"auth\",\"authToken\":\"spawn-tok\"}", Some([1,2,3,4]))).unwrap();
+        let mut resp = Vec::new();
+        let mut chunk = [0u8; 1024];
+        loop {
+            let n = stream.read(&mut chunk).unwrap();
+            assert!(n > 0);
+            resp.extend_from_slice(&chunk[..n]);
+            if resp.windows(4).any(|w| w == b"\r\n\r\n") {
+                break;
+            }
+        }
+        assert!(
+            String::from_utf8(resp.clone()).unwrap().contains("101"),
+            "{resp:?}"
+        );
+        stream
+            .write_all(&encode_frame(
+                OP_TEXT,
+                b"{\"type\":\"auth\",\"authToken\":\"spawn-tok\"}",
+                Some([1, 2, 3, 4]),
+            ))
+            .unwrap();
         let mut d = FrameDecoder::new(MAX_WS_PAYLOAD_BYTES);
-        let f = loop { if let Some(f) = d.next_frame().unwrap() { break f; } let n = stream.read(&mut chunk).unwrap(); d.push(&chunk[..n]); };
+        let f = loop {
+            if let Some(f) = d.next_frame().unwrap() {
+                break f;
+            }
+            let n = stream.read(&mut chunk).unwrap();
+            d.push(&chunk[..n]);
+        };
         let v: serde_json::Value = serde_json::from_slice(&f.payload).unwrap();
         assert_eq!(v, serde_json::json!({"type":"auth","ok":true}));
         handle.stop();

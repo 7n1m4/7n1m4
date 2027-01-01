@@ -3,11 +3,11 @@
 //! `crates/anima-render/src/live2d_native/motion.rs`, reached only through
 //! `anima_render`'s public exports. No `src/` file is touched.
 
-use anima_render::live2d_native::motion::{
-    evaluate_curve, Live2dOptions, Motion, MotionCurve, ParamEvaluator, motion_time,
-    parse_motion_json,
-};
 use anima_render::live2d_native::model3::Live2dModel;
+use anima_render::live2d_native::motion::{
+    evaluate_curve, motion_time, parse_motion_json, Live2dOptions, Motion, MotionCurve,
+    ParamEvaluator,
+};
 
 fn close(a: f32, b: f32) -> bool {
     (a - b).abs() < 1e-4
@@ -74,12 +74,8 @@ fn parse_motion_json_malformed_missing_id_and_case_sensitive() {
     // ("Parameter", "ParamNoTarget") and is found.
     assert!(motion.evaluate("Parameter", "ParamNoTarget", 0.0).is_some());
     // Keys are case-sensitive.
-    assert!(motion
-        .evaluate("parameter", "ParamX", 0.0)
-        .is_none());
-    assert!(motion
-        .evaluate("Parameter", "paramx", 0.0)
-        .is_none());
+    assert!(motion.evaluate("parameter", "ParamX", 0.0).is_none());
+    assert!(motion.evaluate("Parameter", "paramx", 0.0).is_none());
     // Duplicate Id: last one wins.
     let bytes = br#"{
         "Curves": [
@@ -89,7 +85,10 @@ fn parse_motion_json_malformed_missing_id_and_case_sensitive() {
     }"#;
     let motion = parse_motion_json(bytes).unwrap();
     assert_eq!(motion.curves.len(), 1);
-    assert!(close(motion.evaluate("Parameter", "ParamX", 0.0).unwrap(), 5.0));
+    assert!(close(
+        motion.evaluate("Parameter", "ParamX", 0.0).unwrap(),
+        5.0
+    ));
 }
 
 #[test]
@@ -135,12 +134,16 @@ fn live2d_options_defaults_clamp_and_reject() {
     assert!(Live2dOptions::from_json(Some(r#"{"live2dShadowEnabled": "yes"}"#)).is_err());
     assert!(Live2dOptions::from_json(Some("5")).is_err());
     // shadow_enabled reflects the authored flag.
-    assert!(!Live2dOptions::from_json(Some(r#"{"live2dShadowEnabled": false}"#))
-        .unwrap()
-        .shadow_enabled());
-    assert!(Live2dOptions::from_json(Some(r#"{"live2dShadowEnabled": true}"#))
-        .unwrap()
-        .shadow_enabled());
+    assert!(
+        !Live2dOptions::from_json(Some(r#"{"live2dShadowEnabled": false}"#))
+            .unwrap()
+            .shadow_enabled()
+    );
+    assert!(
+        Live2dOptions::from_json(Some(r#"{"live2dShadowEnabled": true}"#))
+            .unwrap()
+            .shadow_enabled()
+    );
 }
 
 #[test]

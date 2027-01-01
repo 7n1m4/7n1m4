@@ -14,7 +14,11 @@ use anima_mcp::{McpError, JSONRPC_METHOD_NOT_FOUND};
 #[test]
 fn display_formatting_all_variants() {
     assert_eq!(
-        McpError::Spawn(std::io::Error::new(std::io::ErrorKind::NotFound, "missing binary")).to_string(),
+        McpError::Spawn(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "missing binary"
+        ))
+        .to_string(),
         "failed to spawn MCP stdio server: missing binary",
     );
     assert_eq!(
@@ -190,7 +194,11 @@ fn jsonrpc_error_code_preservation() {
         data: Some(serde_json::json!({"hint": "retry"})),
     };
     match &e {
-        McpError::JsonRpc { code, message, data } => {
+        McpError::JsonRpc {
+            code,
+            message,
+            data,
+        } => {
             assert_eq!(*code, -32001);
             assert_eq!(message, "server error");
             assert_eq!(data, &Some(serde_json::json!({"hint": "retry"})));
@@ -254,7 +262,10 @@ fn timeout_and_transport_error_variants() {
     }
 
     let transport = McpError::Transport("connect refused".to_string());
-    assert_eq!(transport.to_string(), "MCP transport error: connect refused");
+    assert_eq!(
+        transport.to_string(),
+        "MCP transport error: connect refused"
+    );
     assert!(format!("{transport:?}").contains("Transport"));
 
     // String-wrapped variants carry no #[source].

@@ -136,14 +136,22 @@ mod tdd_w052_tests {
 
     #[test]
     fn suspend_and_wake_use_sleep_source() {
-        let s = parse(&signal("org.freedesktop.login1.Manager", "PrepareForSleep", true))
-            .expect("suspend");
+        let s = parse(&signal(
+            "org.freedesktop.login1.Manager",
+            "PrepareForSleep",
+            true,
+        ))
+        .expect("suspend");
         assert_eq!(s.source, Source::Sleep);
         assert_eq!(s.text, "sleep: suspending");
         assert_eq!(s.lockdown, Some(LockdownChange::Sleep));
 
-        let w = parse(&signal("org.freedesktop.login1.Manager", "PrepareForSleep", false))
-            .expect("wake");
+        let w = parse(&signal(
+            "org.freedesktop.login1.Manager",
+            "PrepareForSleep",
+            false,
+        ))
+        .expect("wake");
         assert_eq!(w.source, Source::Sleep);
         assert_eq!(w.text, "power: wake");
         assert_eq!(w.lockdown, Some(LockdownChange::Wake));

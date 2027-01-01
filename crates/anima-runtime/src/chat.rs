@@ -7,7 +7,7 @@ mod pacing;
 pub use pacing::FillerOffer;
 
 use crate::{AppEvent, Operation, RuntimeError, RuntimeHandle, Services};
-use anima_core::cards::{CharacterCard, parse_card_json};
+use anima_core::cards::{parse_card_json, CharacterCard};
 use anima_core::chat::{TurnBuffer, TurnObserver};
 use anima_core::memory::short_term::session_scope;
 use anima_core::settings::{CardsSettings, SettingsSection, UserProfileSettings};
@@ -20,7 +20,7 @@ use std::collections::HashMap;
 use std::panic::AssertUnwindSafe;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
-use tokio::sync::{Notify, Semaphore, broadcast};
+use tokio::sync::{broadcast, Notify, Semaphore};
 
 const MAX_CONCURRENT_TURNS: usize = 4;
 
@@ -95,10 +95,12 @@ impl ToolGrant {
         Self(
             names
                 .into_iter()
-                .filter(|name| match name.split_once(anima_mcp::TOOL_NAME_SEPARATOR) {
-                    Some((server, tool)) => !server.is_empty() && !tool.is_empty(),
-                    None => false,
-                })
+                .filter(
+                    |name| match name.split_once(anima_mcp::TOOL_NAME_SEPARATOR) {
+                        Some((server, tool)) => !server.is_empty() && !tool.is_empty(),
+                        None => false,
+                    },
+                )
                 .collect(),
         )
     }

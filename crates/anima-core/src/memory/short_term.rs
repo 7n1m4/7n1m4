@@ -280,7 +280,11 @@ pub(crate) mod tz {
                 Some(value) => std::env::set_var("TZ", value),
                 None => std::env::remove_var("TZ"),
             }
-            Self { _lock, prev_tz, mutated: true }
+            Self {
+                _lock,
+                prev_tz,
+                mutated: true,
+            }
         }
 
         /// Locks [`TZ_LOCK`] and records the current `TZ` WITHOUT touching
@@ -292,7 +296,11 @@ pub(crate) mod tz {
         pub(crate) fn hold() -> Self {
             let _lock = TZ_LOCK.lock().unwrap_or_else(|e| e.into_inner());
             let prev_tz = std::env::var("TZ").ok();
-            Self { _lock, prev_tz, mutated: false }
+            Self {
+                _lock,
+                prev_tz,
+                mutated: false,
+            }
         }
     }
 
@@ -762,11 +770,11 @@ impl ShortTermMemoryService {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tz::TzGuard;
     use anima_llm::{ChatChunk, ChatStream, ModelInfo};
     use anima_store::{MessageRepo, SessionRepo};
     use async_trait::async_trait;
     use tempfile::tempdir;
+    use tz::TzGuard;
 
     /// Scripted mock provider (same shape as the chat.rs test mock).
     struct MockChatClient {
@@ -1859,8 +1867,11 @@ mod tdd_w076_tests {
             if self.fail {
                 return Err(LlmError::Provider("boom".to_string()));
             }
-            let mut events: Vec<Result<ChatChunk, LlmError>> =
-                self.deltas.iter().map(|d| Ok(ChatChunk::text(d.clone()))).collect();
+            let mut events: Vec<Result<ChatChunk, LlmError>> = self
+                .deltas
+                .iter()
+                .map(|d| Ok(ChatChunk::text(d.clone())))
+                .collect();
             events.push(Ok(ChatChunk::finish("stop")));
             Ok(Box::pin(futures_util::stream::iter(events)))
         }
@@ -1872,11 +1883,7 @@ mod tdd_w076_tests {
         (dir, db)
     }
 
-    fn seed(
-        db: &Database,
-        id: &str,
-        messages: &[(&str, &str, i64)],
-    ) -> StoredSession {
+    fn seed(db: &Database, id: &str, messages: &[(&str, &str, i64)]) -> StoredSession {
         let session = SessionRepo::new(db.clone())
             .create(id, id)
             .expect("create session");
@@ -1941,8 +1948,8 @@ mod tdd_w076_tests {
 
     // --- config defaults / registration ---------------------------------
 
-    #[test]
-    fn config_defaults_and_accessors() {
+    #[tokio::test]
+    async fn config_defaults_and_accessors() {
         let d = ShortTermMemoryConfig::default();
         assert_eq!(d.window_size, 3);
         assert_eq!(d.token_budget_per_day, 1000);
@@ -1961,18 +1968,67 @@ mod tdd_w076_tests {
         let (_dir2, db2) = test_db();
         let shared = Arc::new(Mutex::new(HashMap::new()));
         let svc2 =
-            ShortTermMemoryService::with_shared_providers(db2, shared.clone(), custom);
+            ShortTermMemoryService::with_shared_providers(db2.clone(), shared.clone(), custom);
         assert_eq!(svc2.config(), custom);
 
         // register_client writes into the shared table; re-registering the
         // same id replaces rather than duplicates.
         let (client_a, _) = CaptureClient::scripted(&["a"]);
         svc2.register_client("mock", Arc::new(client_a));
-        let (client_b, _) = CaptureClient::scripted(&["b"]);
+        // 40 words: over the custom 42-token budget (31 whole words), far
+        // under the default 1000-token budget.
+        let long = vec!["a"; 40].join(" ");
+        let (client_b, captured) = CaptureClient::scripted(&[long.as_str()]);
         svc2.register_client("mock", Arc::new(client_b));
         let table = shared.lock().unwrap();
         assert_eq!(table.len(), 1);
         assert!(table.contains_key("mock"));
+        drop(table);
+
+        // The configured budget, not the default, is what governs the stored
+        // summary and the prompt request.
+        let session = seed(&db2, "s1", &[("user", "hello", 1)]);
+        let summary = svc2
+            .summarize_day_scoped(
+                "2026-11-10",
+                std::slice::from_ref(&session),
+                "mock",
+                ProviderConfig::default(),
+                "mock-model",
+                &SummaryScope::all(),
+            )
+            .await
+            .expect("summarize with custom budget");
+        assert_eq!(
+            summary.content,
+            format!("{}…", vec!["a"; 31].join(" ")),
+            "the configured 42-token budget truncates a 40-word summary"
+        );
+        assert!(
+            captured.lock().unwrap()[0].messages[0]
+                .content
+                .contains("roughly 42 tokens"),
+            "summarizer must be told the configured budget"
+        );
+
+        // The default-budget service keeps the same completion untruncated.
+        let (_dir3, db3) = test_db();
+        let svc3 = ShortTermMemoryService::new(db3.clone());
+        let (client_c, _) = CaptureClient::scripted(&[long.as_str()]);
+        svc3.register_client("mock", Arc::new(client_c));
+        let session3 = seed(&db3, "s1", &[("user", "hello", 1)]);
+        let full = svc3
+            .summarize_day_scoped(
+                "2026-11-10",
+                std::slice::from_ref(&session3),
+                "mock",
+                ProviderConfig::default(),
+                "mock-model",
+                &SummaryScope::all(),
+            )
+            .await
+            .expect("summarize with default budget");
+        assert_eq!(full.content, long);
     }
 
     // --- pure helpers: token estimate / sanitize / validate / prompt ----
@@ -2327,7 +2383,11 @@ mod tdd_w076_tests {
         assert_eq!(buckets[0].0, format_local_day_key(t0));
         assert_eq!(buckets[0].1.len(), 1);
         assert_eq!(buckets[0].1[0].session.id, "s1");
-        let day0: Vec<&str> = buckets[0].1[0].messages.iter().map(|m| m.content.as_str()).collect();
+        let day0: Vec<&str> = buckets[0].1[0]
+            .messages
+            .iter()
+            .map(|m| m.content.as_str())
+            .collect();
         assert_eq!(day0, vec!["first", "second"]);
 
         assert_eq!(buckets[1].0, format_local_day_key(t1));
@@ -2429,10 +2489,8 @@ mod tdd_w076_tests {
             "2026-11-11".to_string(),
         ];
         // Rows shorter than days: only the zipped prefix is emitted.
-        let ctx = svc.build_context_from_day_rows(
-            &days,
-            &[vec![bare_row("2026-11-09", "only-row-fact")]],
-        );
+        let ctx = svc
+            .build_context_from_day_rows(&days, &[vec![bare_row("2026-11-09", "only-row-fact")]]);
         assert!(ctx.contains("only-row-fact"), "{ctx}");
         assert!(!ctx.contains("2026-11-10\n"), "{ctx}");
 
@@ -2656,8 +2714,7 @@ mod tdd_w076_tests {
                 max_days: 365,
             },
         );
-        let (client, _) =
-            CaptureClient::scripted(&["one two three four five six"]);
+        let (client, _) = CaptureClient::scripted(&["one two three four five six"]);
         svc.register_client("mock", Arc::new(client));
         let summary = svc
             .summarize_day_scoped(
@@ -2754,11 +2811,9 @@ mod tdd_w076_tests {
         let oldest = repo.list_by_day("2026-11-10").unwrap();
         assert_eq!(oldest.len(), 2);
         for (id, universe) in [("d10-a", None), ("d10-b", Some("u1"))] {
-            assert!(
-                oldest
-                    .iter()
-                    .any(|row| row.id == id && row.universe_id.as_deref() == universe)
-            );
+            assert!(oldest
+                .iter()
+                .any(|row| row.id == id && row.universe_id.as_deref() == universe));
         }
 
         let svc = ShortTermMemoryService::with_shared_providers(
@@ -2849,7 +2904,12 @@ mod tdd_w076_tests {
 
         // Empty provider: today's bucket is counted skipped, nothing written.
         let r = svc
-            .rebuild_today_scoped("", ProviderConfig::default(), "mock-model", &SummaryScope::all())
+            .rebuild_today_scoped(
+                "",
+                ProviderConfig::default(),
+                "mock-model",
+                &SummaryScope::all(),
+            )
             .await
             .unwrap();
         assert_eq!(
@@ -2872,7 +2932,10 @@ mod tdd_w076_tests {
         };
         let (client, _) = CaptureClient::scripted(&["today-summary"]);
         svc.register_client("mock", Arc::new(client));
-        let r = svc.rebuild_today("mock", ProviderConfig::default(), "mock-model").await.unwrap();
+        let r = svc
+            .rebuild_today("mock", ProviderConfig::default(), "mock-model")
+            .await
+            .unwrap();
         assert_eq!(r.created, 1);
         assert_eq!(r.updated, 0);
         assert_eq!(r.skipped, 0);
@@ -2976,7 +3039,10 @@ mod tdd_w076_tests {
         let svc = ShortTermMemoryService::new(db.clone());
 
         // No provider yet: returns false and writes nothing.
-        assert!(!svc.ensure_yesterday("", ProviderConfig::default(), "mock-model").await);
+        assert!(
+            !svc.ensure_yesterday("", ProviderConfig::default(), "mock-model")
+                .await
+        );
         assert!(repo.list_by_day(&yesterday).unwrap().is_empty());
 
         // Scoped ensure against a session outside that scope also refuses.
@@ -2998,9 +3064,15 @@ mod tdd_w076_tests {
         assert!(repo.list_by_day(&yesterday).unwrap().is_empty());
 
         // Unscoped ensure generates once, then reports already-existing.
-        assert!(svc.ensure_yesterday("mock", ProviderConfig::default(), "mock-model").await);
+        assert!(
+            svc.ensure_yesterday("mock", ProviderConfig::default(), "mock-model")
+                .await
+        );
         assert_eq!(repo.list_by_day(&yesterday).unwrap().len(), 1);
-        assert!(!svc.ensure_yesterday("mock", ProviderConfig::default(), "mock-model").await);
+        assert!(
+            !svc.ensure_yesterday("mock", ProviderConfig::default(), "mock-model")
+                .await
+        );
         assert_eq!(repo.list_by_day(&yesterday).unwrap().len(), 1);
     }
 
@@ -3040,13 +3112,8 @@ mod tdd_w076_tests {
         svc.register_client("mock", Arc::new(client));
 
         assert!(
-            svc.ensure_yesterday_scoped(
-                "mock",
-                ProviderConfig::default(),
-                "mock-model",
-                &hero_u1,
-            )
-            .await
+            svc.ensure_yesterday_scoped("mock", ProviderConfig::default(), "mock-model", &hero_u1,)
+                .await
         );
         let rows = repo.list_by_day(&yesterday).unwrap();
         assert_eq!(rows.len(), 2);
@@ -3077,7 +3144,10 @@ mod tdd_w076_tests {
         let (client, _) = CaptureClient::scripted(&["unused"]);
         svc.register_client("mock", Arc::new(client));
         // No sessions at all: no yesterday bucket to summarize.
-        assert!(!svc.ensure_yesterday("mock", ProviderConfig::default(), "mock-model").await);
+        assert!(
+            !svc.ensure_yesterday("mock", ProviderConfig::default(), "mock-model")
+                .await
+        );
         assert!(SummaryRepo::new(db)
             .list_by_day(&yesterday)
             .unwrap()

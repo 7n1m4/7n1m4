@@ -59,8 +59,8 @@ type RpcHandler =
     Box<dyn Fn(&str, &serde_json::Value) -> Result<serde_json::Value, String> + Send + Sync>;
 
 use anima_channel::{
-    ChannelConfig, ChannelServer, GatewayControlApply, GatewayControlStatus, ServerHandle,
-    get_or_create_certs, load_or_heal, san_domains, uuid::uuid_v4,
+    get_or_create_certs, load_or_heal, san_domains, uuid::uuid_v4, ChannelConfig, ChannelServer,
+    GatewayControlApply, GatewayControlStatus, ServerHandle,
 };
 
 /// How often the daemon re-tries a failed bind (e.g. while the desktop app
@@ -5489,7 +5489,11 @@ fn parse_string_pairs(value: &serde_json::Value, key: &str) -> Option<Vec<(Strin
                 out.push((k.clone(), s.to_string()));
             }
         }
-        if out.is_empty() { None } else { Some(out) }
+        if out.is_empty() {
+            None
+        } else {
+            Some(out)
+        }
     } else if let Some(arr) = value.get(key).and_then(|v| v.as_array()) {
         let mut out = Vec::new();
         for item in arr {
@@ -5507,7 +5511,11 @@ fn parse_string_pairs(value: &serde_json::Value, key: &str) -> Option<Vec<(Strin
                 }
             }
         }
-        if out.is_empty() { None } else { Some(out) }
+        if out.is_empty() {
+            None
+        } else {
+            Some(out)
+        }
     } else {
         None
     }
@@ -5584,7 +5592,7 @@ fn resolve_enabled_provider_for_rpc(
     explicit_model: Option<&str>,
 ) -> Result<Option<ResolvedRpcProvider>, String> {
     use anima_core::providers::{
-        ENV_PROVIDER, is_retired_provider_id, is_supported_provider, resolve_provider,
+        is_retired_provider_id, is_supported_provider, resolve_provider, ENV_PROVIDER,
     };
 
     let mut requested = explicit_provider_id.unwrap_or("").trim();
@@ -6727,8 +6735,8 @@ mod tests {
         use anima_llm::{ChatChunk, ChatRequest, ChatStream, ModelInfo};
         use async_trait::async_trait;
         use futures_util::stream;
-        use std::sync::Arc;
         use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
 
         /// First `CHAT_MAX_CONCURRENT_TURNS` streams park on `gate`; the
         /// arrivals channel records when `stream()` is actually entered.
@@ -6826,8 +6834,8 @@ mod tests {
     #[test]
     fn chat_send_pumps_only_forward_their_own_session() {
         let _turn_guard = lock_chat_turns();
-        use std::sync::Arc;
         use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
         use std::time::Duration;
 
         struct GatedMock {
@@ -6936,7 +6944,7 @@ mod tests {
         let _turn_guard = lock_chat_turns();
         use anima_channel::wire::ChatCancelReply;
         use anima_types::ChatSendReply;
-        use std::sync::{Arc, mpsc};
+        use std::sync::{mpsc, Arc};
         use std::time::Duration;
 
         struct CancelThenLeakMock {
@@ -7384,7 +7392,7 @@ mod tests {
     #[test]
     fn chat_send_gen_ui_capability_routes_to_a2ui_only_when_requested() {
         let _turn_guard = lock_chat_turns();
-        use std::sync::{Arc, mpsc};
+        use std::sync::{mpsc, Arc};
 
         struct RecordingMock {
             systems: mpsc::Sender<Option<String>>,
@@ -8777,7 +8785,7 @@ mod tests {
     #[test]
     fn chat_send_uses_stored_provider_and_model() {
         let _turn_guard = lock_chat_turns();
-        use std::sync::{Arc, mpsc};
+        use std::sync::{mpsc, Arc};
 
         struct SelectionCapture {
             seen: mpsc::Sender<(String, String)>,
@@ -8911,8 +8919,8 @@ mod tests {
         let reply = h("vault.secret_key_policy", &serde_json::json!({})).expect("policy Ok");
 
         use anima_core::providers::{
-            SECRET_ARGV_FLAG_SUBSTRINGS, SECRET_CONFIG_KEY_SUBSTRINGS, SECRET_CONFIG_KEY_SUFFIXES,
-            SECRET_STORAGE_KEY_PREFIXES, SECRET_STORAGE_KEY_SUBSTRINGS, is_secret_argv_flag,
+            is_secret_argv_flag, SECRET_ARGV_FLAG_SUBSTRINGS, SECRET_CONFIG_KEY_SUBSTRINGS,
+            SECRET_CONFIG_KEY_SUFFIXES, SECRET_STORAGE_KEY_PREFIXES, SECRET_STORAGE_KEY_SUBSTRINGS,
         };
         assert_eq!(
             reply["substrings"],
@@ -8944,20 +8952,16 @@ mod tests {
                 "argv example check for {flag}"
             );
         }
-        assert!(
-            reply["argv_secret_flags"]["examples"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|e| e["flag"] == "--token" && e["is_secret"] == true)
-        );
-        assert!(
-            reply["argv_secret_flags"]["examples"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|e| e["flag"] == "--port" && e["is_secret"] == false)
-        );
+        assert!(reply["argv_secret_flags"]["examples"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["flag"] == "--token" && e["is_secret"] == true));
+        assert!(reply["argv_secret_flags"]["examples"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["flag"] == "--port" && e["is_secret"] == false));
 
         // Only the policy itself: no stored key names, values or config blobs.
         let obj = reply.as_object().unwrap();
@@ -9042,20 +9046,16 @@ mod tests {
                 "example check for {key}"
             );
         }
-        assert!(
-            reply["examples"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|e| e["key"] == "X-New-Token" && e["is_secret"] == true)
-        );
-        assert!(
-            reply["examples"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|e| e["key"] == "settings/mcp/config" && e["is_secret"] == true)
-        );
+        assert!(reply["examples"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["key"] == "X-New-Token" && e["is_secret"] == true));
+        assert!(reply["examples"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["key"] == "settings/mcp/config" && e["is_secret"] == true));
     }
 
     #[test]
@@ -9445,7 +9445,7 @@ mod tests {
     ];
 
     fn run_acp_agent(mode: &str) {
-        use serde_json::{Value, json};
+        use serde_json::{json, Value};
         use std::io::{BufRead, Write};
 
         fn send(frame: Value) {
@@ -9901,11 +9901,9 @@ mod tests {
         let mut client = RawWs::connect(port);
         client.authenticate(&token);
         let subscribed = client.subscribe(&[anima_channel::EventTopic::AcpEvent]);
-        assert!(
-            subscribed
-                .topics
-                .contains(&anima_channel::EventTopic::AcpEvent)
-        );
+        assert!(subscribed
+            .topics
+            .contains(&anima_channel::EventTopic::AcpEvent));
 
         // Multiplexed single-socket expect: send run tagged id=1, read
         // frames until the permission event arrives, send answer tagged
@@ -12576,12 +12574,10 @@ mod tests {
             assert_eq!(rows[0].content, text);
         }
         assert_eq!(index.count().unwrap(), 2);
-        assert!(
-            index
-                .list_for_prompt(2, None, &Default::default())
-                .unwrap()
-                .is_empty()
-        );
+        assert!(index
+            .list_for_prompt(2, None, &Default::default())
+            .unwrap()
+            .is_empty());
         let orphan = db
             .with_connection(|conn| {
                 let mut stmt = conn.prepare(
@@ -13822,12 +13818,10 @@ mod tests {
         assert_eq!(reply["audio"], "AwQ=");
         local.handle.join().unwrap();
         let local_request = local.captured.lock().unwrap();
-        assert!(
-            !local_request[0]
-                .0
-                .to_ascii_lowercase()
-                .contains("authorization:")
-        );
+        assert!(!local_request[0]
+            .0
+            .to_ascii_lowercase()
+            .contains("authorization:"));
     }
 
     #[test]
@@ -13856,11 +13850,9 @@ mod tests {
         .expect_err("provider rejection must not become playable audio");
         assert_eq!(error, "speech.synthesize: saved speech service unavailable");
         server.handle.join().unwrap();
-        assert!(
-            server.captured.lock().unwrap()[0]
-                .0
-                .contains("Bearer reflected-test-key")
-        );
+        assert!(server.captured.lock().unwrap()[0]
+            .0
+            .contains("Bearer reflected-test-key"));
     }
 
     #[test]
@@ -14201,11 +14193,9 @@ mod tests {
             "Miso the cat napped near the warm radiator"
         );
         assert_eq!(entries[0]["kind"], "journal");
-        assert!(
-            entries[0]["source_id"]
-                .as_str()
-                .is_some_and(|s| !s.is_empty())
-        );
+        assert!(entries[0]["source_id"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty()));
         assert!(entries[0]["score"].as_f64().is_some_and(|s| s > 0.0));
 
         // 2. Scoped retrieval isolates characterId/universeId and drops zero-score rows.
@@ -14376,11 +14366,9 @@ mod tdd_w044_tests {
         assert!(err.contains("allowActions"), "{err}");
         let write = |contents: &str| std::fs::write(&config, contents).unwrap();
         write("not json");
-        assert!(
-            require_actions(&config, "127.0.0.1")
-                .expect_err("invalid JSON must deny")
-                .starts_with(ACTIONS_DISABLED_PREFIX)
-        );
+        assert!(require_actions(&config, "127.0.0.1")
+            .expect_err("invalid JSON must deny")
+            .starts_with(ACTIONS_DISABLED_PREFIX));
         // String "true" is not literal JSON true.
         write(r#"{"allowActions": "true"}"#);
         assert!(require_actions(&config, "127.0.0.1").is_err());
@@ -14666,11 +14654,11 @@ mod tdd_w044_tests {
             base(serde_json::json!({"content": "   "})).unwrap_err(),
             "missing content"
         );
-        assert!(
-            base(serde_json::json!({"content": "x".repeat(STMM_UPSERT_MAX_CONTENT_BYTES + 1)}))
-                .unwrap_err()
-                .contains("content exceeds cap")
-        );
+        assert!(base(
+            serde_json::json!({"content": "x".repeat(STMM_UPSERT_MAX_CONTENT_BYTES + 1)})
+        )
+        .unwrap_err()
+        .contains("content exceeds cap"));
         assert_eq!(
             base(serde_json::json!({"character_id": "c".repeat(129)})).unwrap_err(),
             "invalid character_id"

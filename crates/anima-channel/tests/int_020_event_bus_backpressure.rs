@@ -7,8 +7,8 @@
 //! No `#[allow(...)]` annotations.
 
 use anima_channel::{
-    EventBus, EventLane, EventPayload, EventTopic, GatewayEvent, LipSyncRmsData, PresenceChangedData,
-    StatusChangedData,
+    EventBus, EventLane, EventPayload, EventTopic, GatewayEvent, LipSyncRmsData,
+    PresenceChangedData, StatusChangedData,
 };
 
 fn rms(actor: &str, level: f32) -> GatewayEvent {
@@ -141,7 +141,11 @@ fn seq_is_monotonic_unique_and_contiguous_under_concurrent_publishers() {
     });
 
     let events = lane.drain();
-    assert_eq!(events.len(), 256, "every published event reaches the ALL lane");
+    assert_eq!(
+        events.len(),
+        256,
+        "every published event reaches the ALL lane"
+    );
     let seqs: Vec<u64> = events.iter().map(seq_of).collect();
     assert_eq!(
         seqs,
@@ -210,13 +214,20 @@ fn slow_consumer_overflow_does_not_block_or_drop_fast_subscribers() {
             _ => unreachable!(),
         })
         .collect();
-    assert_eq!(slow_levels, fast_levels, "independent lanes converge on the same newest window");
+    assert_eq!(
+        slow_levels, fast_levels,
+        "independent lanes converge on the same newest window"
+    );
     assert_eq!(
         slow_levels,
         vec![6.0, 7.0, 8.0, 9.0],
         "each lane keeps the newest `capacity` events"
     );
-    assert_eq!(bus.subscriber_count(), 2, "overflow never ejects subscribers");
+    assert_eq!(
+        bus.subscriber_count(),
+        2,
+        "overflow never ejects subscribers"
+    );
 }
 
 #[test]
@@ -242,7 +253,10 @@ fn slow_control_subscriber_preserves_control_over_realtime_under_overflow() {
     let has_high_rate = events
         .iter()
         .any(|e| matches!(&e.data, EventPayload::LipSyncRms(d) if d.level == 0.3));
-    assert!(has_high_rate, "the newest realtime sample survives alongside control");
+    assert!(
+        has_high_rate,
+        "the newest realtime sample survives alongside control"
+    );
 }
 
 #[test]
@@ -341,7 +355,11 @@ fn publish_with_no_lanes_advances_seq_and_stamps_first_lane_from_current_counter
     assert_eq!(bus.subscriber_count(), 0);
     bus.publish(rms("a", 0.1));
     bus.publish(presence("s"));
-    assert_eq!(bus.next_seq(), 2, "seq is consumed even with no receiving lanes");
+    assert_eq!(
+        bus.next_seq(),
+        2,
+        "seq is consumed even with no receiving lanes"
+    );
 
     let lane = EventLane::new(4);
     lane.subscribe(&[EventTopic::LipSyncRms, EventTopic::PresenceChanged]);
@@ -349,7 +367,11 @@ fn publish_with_no_lanes_advances_seq_and_stamps_first_lane_from_current_counter
     bus.publish(rms("b", 0.9));
     let drained = lane.drain();
     assert_eq!(drained.len(), 1);
-    assert_eq!(seq_of(&drained[0]), 2, "new lane stamped from current bus counter");
+    assert_eq!(
+        seq_of(&drained[0]),
+        2,
+        "new lane stamped from current bus counter"
+    );
     assert_eq!(bus.next_seq(), 3);
 }
 
@@ -398,11 +420,19 @@ fn independent_lane_queues_drain_separately_without_cross_talk() {
 fn enqueue_bypasses_subscription_while_bus_publish_respects_it() {
     let lane = EventLane::new(4); // no subscriptions at all
     lane.enqueue(rms("x", 0.5));
-    assert_eq!(lane.len(), 1, "direct enqueue is the low-level buffer op and does not filter");
+    assert_eq!(
+        lane.len(),
+        1,
+        "direct enqueue is the low-level buffer op and does not filter"
+    );
     let bus = EventBus::new(4);
     bus.register_lane(&lane);
     bus.publish(rms("x", 0.6));
-    assert_eq!(lane.len(), 1, "bus publish must not deliver to an unsubscribed lane");
+    assert_eq!(
+        lane.len(),
+        1,
+        "bus publish must not deliver to an unsubscribed lane"
+    );
     lane.subscribe(&[EventTopic::LipSyncRms]);
     bus.publish(rms("x", 0.7));
     assert_eq!(lane.len(), 2, "after subscribing, bus publish delivers");

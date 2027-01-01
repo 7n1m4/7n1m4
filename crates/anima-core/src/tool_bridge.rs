@@ -343,7 +343,16 @@ mod tests {
 
     #[test]
     fn returns_empty_object_when_arguments_cannot_be_parsed_or_are_empty() {
-        for input in ["", "   \n\t\r ", "{}", "{ }", "[]", "{invalid}", "hello world", "===="] {
+        for input in [
+            "",
+            "   \n\t\r ",
+            "{}",
+            "{ }",
+            "[]",
+            "{invalid}",
+            "hello world",
+            "====",
+        ] {
             assert!(
                 parse_bridge_arguments(input).is_empty(),
                 "expected empty object for {input:?}"
@@ -388,7 +397,10 @@ mod tdd_w085_tests {
         // A lone complex value is consumed to end-of-line, so a trailing
         // pair after it parses as a raw string fallback in parse_complex.
         let args = parse_bridge_arguments("tags=['a', 'b'], ids=[1, 2, 3]");
-        assert_eq!(args["tags"], Value::String("['a', 'b'], ids=[1, 2, 3]".to_string()));
+        assert_eq!(
+            args["tags"],
+            Value::String("['a', 'b'], ids=[1, 2, 3]".to_string())
+        );
         assert!(!args.contains_key("ids"));
     }
 
@@ -415,5 +427,4 @@ mod tdd_w085_tests {
             json!({"count": 3, "nested": {"ok": true}})
         );
     }
-
 }

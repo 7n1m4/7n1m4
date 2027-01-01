@@ -18,17 +18,18 @@ mod redact;
 #[path = "../src/observe/mod.rs"]
 mod observe;
 
+use dbus::{arg::PropMap, arg::Variant, Message};
 use observe::{
-    Bus, LockdownChange, parse_signal,
+    logind::{parse as logind_parse, MATCH_RULE as LOGIND_RULE},
     mpris::{parse as mpris_parse, MATCH_RULE as MPRIS_RULE, PLAYER_INTERFACE},
     network::{parse as network_parse, MATCH_RULE as NM_RULE},
+    parse_signal,
+    screensaver::{parse as screensaver_parse, RULE_FREEDESKTOP, RULE_GNOME, RULE_KDE},
     systemd1::{parse as systemd1_parse, UnitJob, MATCH_RULE as SYSTEMD_RULE},
     upower::{parse as upower_parse, MATCH_RULE as UPOWER_RULE},
-    logind::{parse as logind_parse, MATCH_RULE as LOGIND_RULE},
-    screensaver::{parse as screensaver_parse, RULE_FREEDESKTOP, RULE_GNOME, RULE_KDE},
+    Bus, LockdownChange,
 };
 use state::Source;
-use dbus::{arg::PropMap, arg::Variant, Message};
 use std::collections::HashMap;
 
 fn mpris_signal(arg0: &str, status: &str) -> Message {
@@ -59,7 +60,11 @@ fn nm_signal(state: u64) -> Message {
         "PropertiesChanged",
     )
     .expect("signal");
-    msg.append_all(("org.freedesktop.NetworkManager".to_string(), props, Vec::<String>::new()));
+    msg.append_all((
+        "org.freedesktop.NetworkManager".to_string(),
+        props,
+        Vec::<String>::new(),
+    ));
     msg
 }
 
@@ -75,7 +80,11 @@ fn upower_signal(on_battery: bool) -> Message {
         "PropertiesChanged",
     )
     .expect("signal");
-    msg.append_all(("org.freedesktop.UPower".to_string(), props, Vec::<String>::new()));
+    msg.append_all((
+        "org.freedesktop.UPower".to_string(),
+        props,
+        Vec::<String>::new(),
+    ));
     msg
 }
 
@@ -172,14 +181,21 @@ fn network_state_online_and_numeric() {
 
     // Wrong arg0 dropped.
     let mut props: PropMap = HashMap::new();
-    props.insert("State".to_string(), Variant(Box::new(70u64) as Box<dyn dbus::arg::RefArg>));
+    props.insert(
+        "State".to_string(),
+        Variant(Box::new(70u64) as Box<dyn dbus::arg::RefArg>),
+    );
     let mut msg = Message::new_signal(
         "/org/freedesktop/NetworkManager",
         "org.freedesktop.DBus.Properties",
         "PropertiesChanged",
     )
     .expect("signal");
-    msg.append_all(("org.freedesktop.other.Thing".to_string(), props, Vec::<String>::new()));
+    msg.append_all((
+        "org.freedesktop.other.Thing".to_string(),
+        props,
+        Vec::<String>::new(),
+    ));
     assert!(network_parse(&msg).is_none());
 
     // Missing State dropped.
@@ -208,22 +224,31 @@ fn network_state_online_and_numeric() {
         "PropertiesChanged",
     )
     .expect("signal");
-    msg.append_all(("org.freedesktop.NetworkManager".to_string(), props, Vec::<String>::new()));
+    msg.append_all((
+        "org.freedesktop.NetworkManager".to_string(),
+        props,
+        Vec::<String>::new(),
+    ));
     assert!(network_parse(&msg).is_none());
 }
 
 #[test]
 fn systemd1_job_removed_outcomes_and_api() {
     // Done → count-only, no event text.
-    let job = systemd1_parse(&job_removed_signal(42, "nginx.service", "start", "done"))
-        .expect("parse");
-    assert_eq!(job, UnitJob::Done { unit: "nginx.service".to_string() });
+    let job =
+        systemd1_parse(&job_removed_signal(42, "nginx.service", "start", "done")).expect("parse");
+    assert_eq!(
+        job,
+        UnitJob::Done {
+            unit: "nginx.service".to_string()
+        }
+    );
     assert_eq!(job.unit(), "nginx.service");
     assert_eq!(job.event_text(), None);
 
     // Failed → always ring + audit.
-    let job = systemd1_parse(&job_removed_signal(7, "backup.service", "start", "failed"))
-        .expect("parse");
+    let job =
+        systemd1_parse(&job_removed_signal(7, "backup.service", "start", "failed")).expect("parse");
     assert_eq!(
         job,
         UnitJob::Failed {
@@ -239,8 +264,8 @@ fn systemd1_job_removed_outcomes_and_api() {
 
     // All non-done results are failures.
     for result in ["timeout", "dependency", "canceled", "skipped", "failed"] {
-        let job = systemd1_parse(&job_removed_signal(1, "u.service", "start", result))
-            .expect("parse");
+        let job =
+            systemd1_parse(&job_removed_signal(1, "u.service", "start", result)).expect("parse");
         assert!(matches!(job, UnitJob::Failed { .. }), "result {result}");
     }
 
@@ -264,9 +289,12 @@ fn systemd1_job_removed_outcomes_and_api() {
     assert!(systemd1_parse(&wrong).is_none());
 
     // Wrong member dropped.
-    let mut wrong =
-        Message::new_signal("/org/freedesktop/systemd1", "org.freedesktop.systemd1.Manager", "JobNew")
-            .expect("signal");
+    let mut wrong = Message::new_signal(
+        "/org/freedesktop/systemd1",
+        "org.freedesktop.systemd1.Manager",
+        "JobNew",
+    )
+    .expect("signal");
     wrong.append_all((
         1u32,
         "u.service".to_string(),
@@ -356,7 +384,11 @@ fn upower_on_battery_and_ac() {
         "PropertiesChanged",
     )
     .expect("signal");
-    msg.append_all(("org.freedesktop.UPower".to_string(), props, Vec::<String>::new()));
+    msg.append_all((
+        "org.freedesktop.UPower".to_string(),
+        props,
+        Vec::<String>::new(),
+    ));
     assert!(upower_parse(&msg).is_none());
 
     // Wrong arg0 dropped.
@@ -371,7 +403,11 @@ fn upower_on_battery_and_ac() {
         "PropertiesChanged",
     )
     .expect("signal");
-    msg.append_all(("org.freedesktop.other.Thing".to_string(), props, Vec::<String>::new()));
+    msg.append_all((
+        "org.freedesktop.other.Thing".to_string(),
+        props,
+        Vec::<String>::new(),
+    ));
     assert!(upower_parse(&msg).is_none());
 }
 
@@ -383,7 +419,10 @@ fn parse_signal_dispatch_and_match_rules() {
     assert_eq!(parse_signal(Bus::System, &unknown), None);
 
     // Cross-bus isolation: same unknown signal, same None result.
-    assert_eq!(parse_signal(Bus::Session, &unknown), parse_signal(Bus::System, &unknown));
+    assert_eq!(
+        parse_signal(Bus::Session, &unknown),
+        parse_signal(Bus::System, &unknown)
+    );
 
     // Session bus dispatches MPRIS.
     let mpris_msg = mpris_signal(PLAYER_INTERFACE, "Playing");
@@ -442,8 +481,8 @@ fn parse_signal_dispatch_and_match_rules() {
     assert!(RULE_KDE.contains("ActiveChanged"));
 
     // Observed shape: lockdown only for lock/sleep sources.
-    let lock_obs = screensaver_parse(&screensaver_signal("org.gnome.ScreenSaver", true))
-        .expect("parse");
+    let lock_obs =
+        screensaver_parse(&screensaver_signal("org.gnome.ScreenSaver", true)).expect("parse");
     assert_eq!(lock_obs.lockdown, Some(LockdownChange::Lock));
     let sleep_obs = logind_parse(&logind_signal(true)).expect("parse");
     assert_eq!(sleep_obs.lockdown, Some(LockdownChange::Sleep));

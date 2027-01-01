@@ -6,7 +6,7 @@
 use anima_core::memory::embedding::Embedder;
 use anima_core::memory::retrieval::{MemoryRetrieval, RetrievedMemory};
 use anima_core::memory::{JournalKind, TextJournalService};
-use anima_store::{EchoChipRepo, StoredEchoChip, StoredJournalEntry, StoredSummary, params};
+use anima_store::{params, EchoChipRepo, StoredEchoChip, StoredJournalEntry, StoredSummary};
 use std::sync::Arc;
 use tokio::sync::watch;
 
