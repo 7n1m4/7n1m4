@@ -69,10 +69,9 @@ impl ChatProvider for RecordingMockClient {
 
     async fn stream(&self, req: ChatRequest) -> Result<ChatStream, LlmError> {
         self.requests.lock().unwrap().push(req);
-        Ok(Box::pin(futures_util::stream::iter(vec![
-            Ok(ChatChunk::text("ok")),
-            Ok(ChatChunk::finish("stop")),
-        ])))
+        Ok(Box::pin(futures_util::stream::iter(vec![Ok(
+            ChatChunk::finish("stop"),
+        )])))
     }
 }
 
