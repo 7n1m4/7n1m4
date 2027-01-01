@@ -10,6 +10,8 @@
 
 <img width="1493" height="640" alt="image" src="https://github.com/user-attachments/assets/5cd519a9-95c9-42b2-8009-3d09e02bba6f" />
 
+<img width="1493" height="640" alt="image" src="https://github.com/user-attachments/assets/2daa3b69-8c64-4846-85bc-50a669a8e493" />
+
 <img width="1493" height="640" alt="image" src="https://github.com/user-attachments/assets/1587e0fb-b813-479a-9cb8-75f904826a2d" />
 
 ## Project AnimA is a cross-platform app for AI characters using [Rune](https://github.com/anomalyco/rune).
