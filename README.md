@@ -2,11 +2,17 @@
 
 <img width="1493" height="640" alt="image" src="https://github.com/user-attachments/assets/d82c3798-639d-4b2c-a883-9f8da95c66e3" />
 
-### Project Anima is a cross-platform local-first app for AI characters using [Rune](https://github.com/anomalyco/rune).
-
 <img width="1493" height="640" alt="image" src="https://github.com/user-attachments/assets/543333c3-4a81-48e6-8cf9-063580cef1f0" />
 
 <img width="1493" height="640" alt="image" src="https://github.com/user-attachments/assets/ded1590f-aad9-4ace-b3f2-42f8c517f29e" />
+
+<img width="1493" height="640" alt="image" src="https://github.com/user-attachments/assets/1bcc3281-86c2-4cd1-abdb-cb87e4147887" />
+
+<img width="1493" height="640" alt="image" src="https://github.com/user-attachments/assets/5cd519a9-95c9-42b2-8009-3d09e02bba6f" />
+
+<img width="1493" height="640" alt="image" src="https://github.com/user-attachments/assets/1587e0fb-b813-479a-9cb8-75f904826a2d" />
+
+### Project Anima is a cross-platform local-first app for AI characters using [Rune](https://github.com/anomalyco/rune).
 
 Use a native Wayland session and an isolated, disposable profile. From the
 workspace root, with Rust, the native build toolchain and audio libraries installed:
