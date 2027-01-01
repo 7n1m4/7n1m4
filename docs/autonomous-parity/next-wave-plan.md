@@ -78,12 +78,13 @@
 - Mobile viewport/insect handling at 2× text scale
 - Live E2E smoke on disposable profile (manual verification)
 
-## Acceptance Criteria
-- [ ] Integrations pending ≤ 150 (from 214)
-- [ ] Overall pending ≤ 4000 (from 4430)
+## Acceptance Criteria (revised after Wave 6 / TC110)
+- [ ] **Wave 6 actual outcome**: zero ledger rows moved; all four strengthened assertions already existed and passed; int_115 test fixture fix only (commit `5b674281b` after revert `8f64be378` of fix `aa55d7fa19`).
+- [ ] **Next wave target**: ledger movement defined as "rows whose assertions are weaker than the checklist text" (not raw pending count). Pending counts unchanged: 5904 mapped / 10334 retained / 4430 pending.
+- [ ] **Integrations baseline recomputed**: exclude retired daemon-gateway rows (`crates/anima-daemon/src/{core,gateway}.rs` — 21 rows) and ACP out-of-scope rows before any pending target.
 - [ ] All test suites remain green
 - [ ] No new flaky tests introduced
-- [ ] Retrospective documented
+- [ ] Retrospective and parity loop log documented (done)
 
 ## Resource Allocation
 - 2 `fast` workers: parity batch reconciliation (disjoint case sets)
