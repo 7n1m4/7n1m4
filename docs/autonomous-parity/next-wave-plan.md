@@ -2,7 +2,7 @@
 
 ## Context
 - Previous wave: `8756b4004` / `b6ee4fa01` — 3 pending rows strengthened + flake fix
-- Parity state: 5904 mapped / 10334 retained / **4430 pending** (177 actionable Rune-side)
+- Parity state: 5904 mapped / 10334 retained / **4427 pending** (177 actionable Rune-side)
 - All test suites green (anima-runtime, anima-core, anima-llm, anima-speech, anima-app integrations 89/89)
 
 ## Priority Workstreams (by cluster size)
@@ -29,7 +29,7 @@ Files: `crates/anima-store` pending rows
 ## Execution Strategy
 - Launch per-cluster reconciliation workers
 - Each worker: read the pending rows for their file(s), map to existing tests or identify gaps, strengthen/merge as appropriate
-- Target: reduce 4430 → ≤ 4200 pending (move ~200+ rows)
+- Target: reduce 4427 → ≤ 4200 pending (move ~200+ rows)
 
 ## Acceptance Criteria
 - [ ] All test suites remain green
