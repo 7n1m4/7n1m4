@@ -6,7 +6,7 @@ description: >-
 
 # Settings in one local Rust app
 
-Start at `apps/anima/src/settings.rs` for the user action and `crates/anima-runtime/src/settings.rs` for the profile operation. Follow [AGENTS.md](../../../AGENTS.md) and [the migration contract](../../../ARCHITECTURE.md). Use direct Rust types; neither a name-based request router nor a second settings store belongs in the view.
+Start at `apps/anima/src/settings.rs` for the user action and `crates/anima-runtime/src/settings.rs` for the profile operation. Follow [AGENTS.md](../../../AGENTS.md) and [the migration contract](../../../AGENTS.md#12-repository-and-dependency-direction). Use direct Rust types; neither a name-based request router nor a second settings store belongs in the view.
 
 ## Trace a missing result or wrong destination
 
@@ -47,7 +47,7 @@ Exercise a real edit and read back the typed result. Include a concurrent siblin
 
 ## Rune controls, color and adaptive layout
 
-Start with `apps/anima/src/theme.rs` (`Theme`, `action`, `field_changed`, `Selected`) and `apps/anima/src/adaptive.rs` (`view`, `overlay`, `dismiss`). Follow [AGENTS.md](../../../AGENTS.md) and [the local app contract](../../../ARCHITECTURE.md). Use the shared Rune kit, not a second palette or Material widget layer.
+Start with `apps/anima/src/theme.rs` (`Theme`, `action`, `field_changed`, `Selected`) and `apps/anima/src/adaptive.rs` (`view`, `overlay`, `dismiss`). Follow [AGENTS.md](../../../AGENTS.md) and [the local app contract](../../../AGENTS.md#12-repository-and-dependency-direction). Use the shared Rune kit, not a second palette or Material widget layer.
 
 ### Choose the control for the task
 
@@ -81,7 +81,7 @@ These headless tests exercise production views, not a live compositor. Inspect k
 
 ## Rune language preferences and interface copy
 
-Start at `apps/anima/src/settings.rs` (`general_preferences`, `GeneralEditor`, `valid_locale`, `save_general`) and `apps/anima/src/onboarding.rs` (`STEPS`, `step_label`, `content`, `view`). Follow [AGENTS.md](../../../AGENTS.md) and [the local app contract](../../../ARCHITECTURE.md).
+Start at `apps/anima/src/settings.rs` (`general_preferences`, `GeneralEditor`, `valid_locale`, `save_general`) and `apps/anima/src/onboarding.rs` (`STEPS`, `step_label`, `content`, `view`). Follow [AGENTS.md](../../../AGENTS.md) and [the local app contract](../../../AGENTS.md#12-repository-and-dependency-direction).
 
 **Requested language is not a translation catalog.** Rune currently renders English literals. A saved `ja` or `fr-FR` is a preference, not evidence of translated menus. Keep the fallback visible; do not replace a valid request with `en` just because no matching translation ships.
 

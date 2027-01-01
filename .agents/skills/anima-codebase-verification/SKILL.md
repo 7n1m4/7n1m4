@@ -38,7 +38,7 @@ originals and assets. Coordinate any inventory changes; `--baseline APP PLUGIN`
 
 | Coordinator invocation | What it proves |
 | --- | --- |
-| `python3 scripts/check-rune-parity.py --check-baseline "$app_log" "$plugin_log"` | Current discovery matches the inventory. Supply complete Flutter `--machine` logs in app, plugin order as in `.github/workflows/ci.yml`; `--compare` accepts a previous inventory. No replacement tests run. |
+| `python3 scripts/check-rune-parity.py --check-baseline "$app_log" "$plugin_log"` | Current discovery matches the inventory. Supply complete Flutter `--machine` logs in app, plugin order; `--compare` accepts a previous inventory. No replacement tests run. |
 | `python3 scripts/check-rune-parity.py --audit` | Meaningfulness reviews and merge targets are valid. Standalone; not a Cargo run or zero-pending gate. |
 | `python3 scripts/check-rune-parity.py` | Validates the inventory and executes mapped targets if present. Pending cases may remain; read the result. |
 | `python3 scripts/check-rune-parity.py --feature transfer` | Only for a completed feature: requires zero pending cases there, reviewed mappings and executable passes. |
@@ -68,17 +68,21 @@ A source relocation uses `current`; it does not grant parity credit.
 
 ## CI is not runtime observation
 
-- `.github/workflows/ci.yml` calls `.github/workflows/build-anima-native.yml`.
-  Desktop tests select `anima-types`, `anima-runtime` and `anima-app` with
+- There is no CI workflow in this tree. Desktop tests select `anima-types`, `anima-runtime` and `anima-app` with
   `anima-app/ui-test`; unsigned release builds use `--no-default-features`
   without that test feature. Workspace lint and serial Rust tests are separate.
-  CI sets `CARGO_INCREMENTAL=0` and `RUSTFLAGS="-C debuginfo=0"` for those jobs.
-- Preserve Flutter analysis, `scripts/check-diff-coverage.py`, plugin checks and
-  `.github/workflows/ci-wire-conformance.yml` while their consumers survive.
-  That workflow checks fixture drift, `--test golden_fixtures` and the Dart codec.
+  Use `CARGO_INCREMENTAL=0` and `RUSTFLAGS="-C debuginfo=0"` for those jobs.
+- Preserve Flutter analysis, `scripts/check-diff-coverage.py`, plugin checks, the
+  local golden-fixture conformance checks and the Flutter checks while their
+  consumers survive. The wire checks are
+  `cargo run -p anima-channel --example export-golden-fixtures --locked -- --check`,
+  `cargo test -p anima-channel --locked --test golden_fixtures` and
+  `flutter test test/golden_fixtures_test.dart` from `apps/flutter`, as scoped in
+  [AGENTS.md §8](../../../AGENTS.md#8-proportional-validation) and
+  [§18](../../../AGENTS.md#18-legacy-clientserver-protocol-anima-channel).
   These are legacy regression checks, not Rune IPC or a Rust coverage baseline.
 - [Native packaging](../anima-release-packaging-deploy/SKILL.md) is unsigned staging.
   Live end-to-end checks are manual, on the user's Wayland compositor, never an
   automation harness. A release launch must measure both an actually presented
   character and subscription from process start; a headless frame, package or
-  subscription alone does not prove the [startup and cutover gates](../../../ARCHITECTURE.md).
+  subscription alone does not prove the [startup and cutover gates](../../../AGENTS.md#15-startup-objective).

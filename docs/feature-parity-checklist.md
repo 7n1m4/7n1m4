@@ -6,7 +6,7 @@ The approved destination is **one local Rust/Rune application per device**, not 
 new client of the daemon: `anima-app` → `anima-runtime` → the existing domain
 libraries, with `anima-render` linked in-process. One runtime owns a profile;
 views call typed Rust methods and share authoritative values, not another wire
-protocol or a string-dispatch bus. See [Architecture](../ARCHITECTURE.md) for the
+protocol or a string-dispatch bus. See [Architecture](../AGENTS.md#16-cutover-and-release-gates) for the
 ownership and retirement gates. Rune dependencies are pinned to
 `080b6271e3f0d3e15b2d7c0a718265217a6a8084`; the interaction reference is
 [AIRI Vue at e4874f8](https://github.com/moeru-ai/airi/tree/e4874f8f8ac9860989603f1d9c50fb84931270bb),
@@ -269,7 +269,7 @@ Use the [stage capture guide](../.agents/skills/anima-stage-rendering/SKILL.md)
 for visual review. A fixture with a prepared reply does not demonstrate an
 online provider, audio output, native document chooser or live compositor.
 
-The Flutter About tab, profile editor, captions, stickers, starter-card creation, chat display and audio and rendering settings still have release and regression consumers. Their code in `apps/flutter/lib/legacy/` is not a Rune fallback. Flutter still has a separate head tether. Removing those paths requires the [cutover gates](../ARCHITECTURE.md#cutover-and-release-gates), including distribution and device evidence.
+The Flutter About tab, profile editor, captions, stickers, starter-card creation, chat display and audio and rendering settings still have release and regression consumers. Their code in `apps/flutter/lib/legacy/` is not a Rune fallback. Flutter still has a separate head tether. Removing those paths requires the [cutover gates](../AGENTS.md#16-cutover-and-release-gates), including distribution and device evidence.
 
 Flutter still serves mobile users, including Settings and chat routes to sessions and file transfers. Its model browser also has remote and licensed listings and an external launcher. Browsing local models in Rune does not replace those paths.
 

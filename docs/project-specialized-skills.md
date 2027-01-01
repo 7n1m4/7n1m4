@@ -50,7 +50,7 @@ Harnesses differ in discovery, semantic matching, and loading. A description sup
 
 ## 2. Choosing a guide
 
-Start from the user-visible symptom. Follow the Rune action in `apps/anima/src/` through the typed service in `crates/anima-runtime/src/` to its domain owner. [Architecture](../ARCHITECTURE.md) defines the target. A historical Flutter or daemon path explains the original behavior, not where new code belongs. For every single-case slice from `docs/rune-test-parity.jsonl`, follow `anima-wave-parity` end to end alongside the domain guide.
+Start from the user-visible symptom. Follow the Rune action in `apps/anima/src/` through the typed service in `crates/anima-runtime/src/` to its domain owner. [Architecture](../AGENTS.md#12-repository-and-dependency-direction) defines the target. A historical Flutter or daemon path explains the original behavior, not where new code belongs. For every single-case slice from `docs/rune-test-parity.jsonl`, follow `anima-wave-parity` end to end alongside the domain guide.
 
 The [direct delegation protocol](../AGENTS.md#11-direct-delegation) governs ownership and direct communication. The coordinator runs the [targeted checks and Rune PNG workflow](../.agents/skills/anima-wave-parity/SKILL.md). A command in a domain guide is a suggestion for that coordinator, not delegation of execution.
 

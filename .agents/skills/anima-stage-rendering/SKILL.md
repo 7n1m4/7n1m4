@@ -138,8 +138,7 @@ while the model catalog metadata is only used for cue capability lookup.
 The [Flutter stage](../../../apps/flutter/lib/features/stage) and
 [plugin](../../../packages/flutter_anima_render) are comparison evidence only.
 `anima-render` and [`anima-mmd`](../../../crates/anima-mmd) are native Rust code,
-not Flutter-only references. Read [`../../../AGENTS.md`](../../../AGENTS.md)
-and [`../../../ARCHITECTURE.md`](../../../ARCHITECTURE.md) before changing
+not Flutter-only references. Read [`../../../AGENTS.md`](../../../AGENTS.md#13-product-boundaries-security-and-licensing) before changing
 licensing or ownership.
 
 ## Focused checks for the coordinator
@@ -287,8 +286,7 @@ read-only references. For the current in-process Rust backend and Live2D
 licensing see [character rendering](../anima-stage-rendering/SKILL.md).
 A plugin, gateway, transport event or second state owner is not a Rune fallback.
 
-Read [`../../../AGENTS.md`](../../../AGENTS.md) and
-[`../../../ARCHITECTURE.md`](../../../ARCHITECTURE.md) before changing stage
+Read [`../../../AGENTS.md`](../../../AGENTS.md#17-runtime-ownership-concurrency-and-service-lifetimes) before changing stage
 ownership, persisted keys, lifecycle or licensing.
 
 ### Focused checks for the coordinator

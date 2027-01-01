@@ -85,8 +85,7 @@ When a label appears not to work, inspect in order:
 Motion and VFX labels never become facial morphs. A catalog label has no effect
 on native playback unless it participates in this explicit cue path.
 
-Read [`../../../AGENTS.md`](../../../AGENTS.md) and
-[`../../../ARCHITECTURE.md`](../../../ARCHITECTURE.md) for typed ownership and
+Read [`../../../AGENTS.md`](../../../AGENTS.md#12-repository-and-dependency-direction) for typed ownership and
 privacy rules. For active renderer lifecycle use
 [`anima-stage-rendering`](../anima-stage-rendering/SKILL.md).
 

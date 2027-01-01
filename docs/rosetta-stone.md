@@ -1,6 +1,6 @@
 # Anima Rosetta Stone
 
-Use the [migration contract](../ARCHITECTURE.md) for the single-process Rust architecture. The table below routes to the native preview. The numbered reference that follows preserves prior Flutter, daemon and web paths for recovering behavior, **not instructions to build those layers**.
+Use the [migration contract](../AGENTS.md#12-repository-and-dependency-direction) for the single-process Rust architecture. The table below routes to the native preview. The numbered reference that follows preserves prior Flutter, daemon and web paths for recovering behavior, **not instructions to build those layers**.
 
 ## Rune and runtime skill map
 

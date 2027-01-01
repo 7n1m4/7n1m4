@@ -1974,12 +1974,12 @@ struct Notice {
     text: &'static str,
 }
 
-const DISTRIBUTION: Notice = Notice {
-    key: "about-distribution",
-    title: "Distribution notice set",
-    source: "THIRD_PARTY_NOTICES.md",
-    covers: None,
-    text: include_str!("../../../THIRD_PARTY_NOTICES.md"),
+const APP_LICENSE: Notice = Notice {
+    key: "about-license",
+    title: "Anima license",
+    source: "LICENSE",
+    covers: Some("Anima source code and MIT-licensed components."),
+    text: include_str!("../../../LICENSE"),
 };
 const LIVE2D_POLICY: Notice = Notice {
     key: "about-live2d",
@@ -1988,55 +1988,6 @@ const LIVE2D_POLICY: Notice = Notice {
     covers: None,
     text: include_str!("../../../docs/design-live2d-legal-gate.md"),
 };
-
-// Keep the displayed basename, source and compiled bytes tied to one literal.
-macro_rules! license {
-    ($file:literal, $covers:literal) => {
-        Notice {
-            key: concat!("about-license-", $file),
-            title: $file,
-            source: concat!("LICENSES/", $file),
-            covers: Some($covers),
-            text: include_str!(concat!("../../../LICENSES/", $file)),
-        }
-    };
-}
-
-const LICENSES: &[Notice] = &[
-    license!("MIT.txt", "Anima source code and MIT-licensed components."),
-    license!(
-        "BSD-3-Clause.txt",
-        "BSD-licensed components; retained notices for the Flutter SDK."
-    ),
-    license!(
-        "Apache-2.0.txt",
-        "Apache-2.0 components, including a2ui_core in the Flutter client."
-    ),
-    license!(
-        "MPL-2.0.txt",
-        "MPL-2.0 components, including the dbus package in the Flutter client."
-    ),
-    license!(
-        "ISC.txt",
-        "ISC components, including the legacy yaml package."
-    ),
-    license!(
-        "OFL-1.1.txt",
-        "Bundled fonts; individual copyright notices are in the distribution notice set."
-    ),
-    license!(
-        "Spine-Runtimes-License-Agreement-2025-04-05.txt",
-        "Spine Runtimes 4.2; Copyright 2013–2025 Esoteric Software LLC."
-    ),
-    license!(
-        "Spine-Runtimes-License-Agreement-2019-05-01.txt",
-        "Spine Runtimes 4.0 and 4.1; Copyright 2013–2019 Esoteric Software LLC."
-    ),
-    license!(
-        "GPL-3.0-or-later.txt",
-        "Alternative license for JSZip in the former web client."
-    ),
-];
 
 /// Open the offline catalog from the About overview.
 pub(crate) fn open_notices(s: &mut State) {
@@ -2149,7 +2100,7 @@ fn about(s: &State) -> El {
                 t,
                 "about-notices",
                 "Third-party notices",
-                "Bundled license texts and distribution notices",
+                "Bundled license and release policy",
                 icon(t, Screen::About),
                 false,
                 |s, tx| {
@@ -2162,16 +2113,11 @@ fn about(s: &State) -> El {
         }
         AboutPage::Notices => {
             let mut body = col().w_full().gap(16.0)
-                 .child(theme::hint(t, "Every user of a build that embeds the Spine Runtimes must hold their own Spine Editor license. Redistribution must include the copyright notice and full agreement.").key("about-spine"))
-                 .child(theme::hint(t, "No character model is bundled. Character assets are user-supplied, and you are responsible for the license of every asset you load.").key("about-models"))
-                 .child(theme::hint(t, "Cubism Core is not bundled. Live2D requires a user-supplied Core and the maintainer’s legal review before release. Live2D and Cubism notices are not shipped.").key("about-cubism"))
-                 .child(notice_row(t, &DISTRIBUTION))
-                 .child(notice_row(t, &LIVE2D_POLICY))
-                 .child(theme::title(t, "License texts"))
-                 .child(theme::hint(t, "Read or copy these files from LICENSES/ offline. Some notices cover earlier versions of Anima.").key("about-sources"));
-            for license in LICENSES {
-                body = body.child(notice_row(t, license));
-            }
+                 .child(theme::hint(t, "Spine Runtimes are not bundled or enabled in this build. Every user of a build that embeds the Spine Runtimes must hold their own Spine Editor license. Redistribution must include the copyright notice and full agreement.").key("about-spine"))
+                 .child(theme::hint(t, "VRM is the native avatar format. No character model is bundled. Character assets are user-supplied, and you are responsible for the license of every asset you load.").key("about-models"))
+                 .child(theme::hint(t, "Live2D Cubism is not enabled in this build. Cubism Core is not bundled. Live2D requires a user-supplied Core and the maintainer’s legal review before release. Live2D and Cubism notices are not shipped.").key("about-cubism"))
+                .child(notice_row(t, &APP_LICENSE))
+                .child(notice_row(t, &LIVE2D_POLICY));
             ("Third-party notices", body)
         }
         AboutPage::Reading(notice) => (notice.title, notice_reader(t, notice)),

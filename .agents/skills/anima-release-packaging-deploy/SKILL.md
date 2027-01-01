@@ -8,9 +8,8 @@ description: >-
 
 # Inspect native preview delivery
 
-Start with `apps/anima` (binary `anima`, local `anima-runtime`) and
-[build-anima-native.yml](../../../.github/workflows/build-anima-native.yml).
-`.github/workflows/ci.yml` calls this read-only workflow. It builds and stages
+Start with `apps/anima` (binary `anima`, local `anima-runtime`) and the local
+scripts below. There is no native build workflow in this tree. They build and stage
 **unsigned preview** artifacts, not a production installer. Follow
 [AGENTS.md](../../../AGENTS.md); no app launch, service changes, installation,
 SDK license acceptance, signing, credential reads, tagging or publishing here.
@@ -52,7 +51,7 @@ Keep `.preview` identities and disposable profiles separate. Old `packaging/syst
 not parts of the local binary. No daemon, listener or Flutter fallback belongs in
 its dependency graph or artifact. A missing toolchain or device stays blocked.
 
-[Cutover](../../../ARCHITECTURE.md) requires all five actual target packages,
+[Cutover](../../../AGENTS.md#16-cutover-and-release-gates) requires all five actual target packages,
 retained behavior, signing/identity continuity, upgrade and rollback rehearsals,
 permissions, lifecycle, accessibility, graphics and audio evidence. Linux needs
 manual real-presentation and subscription timings on the user's own Wayland

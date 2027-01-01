@@ -46,7 +46,7 @@ struct Load {
 
 #[derive(Default)]
 struct Cues {
-    emotion: Option<(String, f32)>,
+    emotion: Option<(String, f32, CueStamp)>,
     lip_sync: Option<MouthPose>,
     motion: spine_motion::Motions,
 }
@@ -184,6 +184,7 @@ pub(super) struct Player {
     visible: bool,
     loading: bool,
     error: Option<&'static str>,
+    cue_seq: u64,
 }
 
 impl Default for Player {
@@ -199,6 +200,7 @@ impl Default for Player {
             visible: false,
             loading: false,
             error: None,
+            cue_seq: 0,
         }
     }
 }
@@ -346,12 +348,17 @@ impl Player {
         if tag.is_empty() || tag.contains('\0') || !weight.is_finite() {
             return;
         }
+        self.cue_seq = self.cue_seq.wrapping_add(1);
+        let stamp = CueStamp {
+            seq: self.cue_seq,
+            ts_ms: wall_ms(),
+        };
         self.shared
             .control
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .cues
-            .emotion = Some((tag.into(), weight.clamp(0.0, 1.0)));
+            .emotion = Some((tag.into(), weight.clamp(0.0, 1.0), stamp));
         self.shared.changed.notify_one();
     }
 
@@ -754,6 +761,26 @@ struct Native {
     textures: Arc<TextureBook>,
 }
 
+/// Wall-clock milliseconds for the cue stamp; a pre-epoch clock reports zero.
+fn wall_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX))
+        .unwrap_or(0)
+}
+
+/// Flutter's `SetVisemes` clamps each weight to `[0, 1]` and maps a non-finite
+/// or negative weight to zero, so the native backend never sees one.
+fn clamp_viseme(value: f32) -> f32 {
+    if !value.is_finite() || value < 0.0 {
+        0.0
+    } else if value > 1.0 {
+        1.0
+    } else {
+        value
+    }
+}
+
 fn validate_options(options: &str) -> Result<(), &'static str> {
     if options.is_empty() {
         return Ok(());
@@ -822,9 +849,9 @@ impl Native {
 
     fn controls(&mut self, cues: Cues) -> Result<(), &'static str> {
         let handle = self.handle.ok_or(RENDER_FAILED)?;
-        if let Some((tag, weight)) = cues.emotion {
+        if let Some((tag, weight, stamp)) = cues.emotion {
             self.backend
-                .set_emotion(handle, &tag, "emotion", weight, CueStamp::default())
+                .set_emotion(handle, &tag, "emotion", weight, stamp)
                 .map_err(|_| RENDER_FAILED)?;
         }
         self.apply_motion(cues.motion)?;
@@ -845,7 +872,7 @@ impl Native {
             if let Some(weights) = weights {
                 return self
                     .backend
-                    .set_visemes(handle, weights)
+                    .set_visemes(handle, weights.map(clamp_viseme))
                     .map_err(|_| RENDER_FAILED);
             }
         }
@@ -1144,7 +1171,7 @@ mod tests {
         assert!(rgba.chunks_exact(4).any(|pixel| pixel[3] == 0));
         native
             .controls(Cues {
-                emotion: Some(("happy".into(), 0.8)),
+                emotion: Some(("happy".into(), 0.8, CueStamp::default())),
                 lip_sync: Some(0.6.into()),
                 ..Cues::default()
             })
@@ -1434,7 +1461,7 @@ mod tests {
         let retained = player.pixels().unwrap().clone();
         native
             .controls(Cues {
-                emotion: Some(("happy".into(), 1.0)),
+                emotion: Some(("happy".into(), 1.0, CueStamp::default())),
                 ..Cues::default()
             })
             .unwrap();
@@ -1457,7 +1484,7 @@ mod tests {
         assert!(player.shared.frame(0, 0, width, height, None, &mut rgba));
         native
             .controls(Cues {
-                emotion: Some(("happy".into(), 0.0)),
+                emotion: Some(("happy".into(), 0.0, CueStamp::default())),
                 ..Cues::default()
             })
             .unwrap();
@@ -1501,6 +1528,60 @@ mod tests {
         assert!(!player.poll());
         assert!(player.pixels().is_none());
         assert_eq!(player.head_uv(), None);
+    }
+
+    #[test]
+    fn emotion_cue_stamp_is_forwarded_not_default() {
+        let file = sample([0.2, 0.8, 0.3, 1.0]);
+        let book = Arc::new(TextureBook::default());
+        let mut native = Native::load(&model(file.path()), book.clone()).unwrap();
+        let stamp = CueStamp {
+            seq: 1_234,
+            ts_ms: 456_789,
+        };
+        native
+            .controls(Cues {
+                emotion: Some(("happy".into(), 0.8, stamp)),
+                ..Cues::default()
+            })
+            .unwrap();
+        let handle = native.handle.unwrap();
+        let (tag, kind, weight, reported) = native.backend.get_emotion(handle).unwrap();
+        assert_eq!(
+            (tag.as_str(), kind.as_str(), weight, reported),
+            ("happy", "emotion", 0.8, stamp)
+        );
+        assert_ne!(
+            reported,
+            CueStamp::default(),
+            "the worker must forward the cue stamp instead of the zero stamp"
+        );
+        native.backend.dispose(handle).unwrap();
+        drop(native);
+        assert_released(&book);
+    }
+
+    #[test]
+    fn viseme_weights_clamp_non_finite_and_negative() {
+        for (value, expect) in [
+            (f32::NAN, 0.0),
+            (f32::INFINITY, 1.0),
+            (f32::NEG_INFINITY, 0.0),
+            (-0.0, 0.0),
+            (-0.4, 0.0),
+            (-1.5, 0.0),
+            (0.0, 0.0),
+            (0.37, 0.37),
+            (1.0, 1.0),
+            (1.4, 1.0),
+        ] {
+            let clamped = clamp_viseme(value);
+            assert_eq!(
+                clamped, expect,
+                "{value:?} must clamp to {expect}, not reach the backend"
+            );
+            assert!(clamped.is_finite() && (0.0..=1.0).contains(&clamped));
+        }
     }
 
     #[test]

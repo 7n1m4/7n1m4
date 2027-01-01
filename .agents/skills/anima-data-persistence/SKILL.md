@@ -48,7 +48,7 @@ start another backend, RPC route or profile writer. Follow [AGENTS.md](../../../
 `crates/anima-runtime/src/profile.rs` validates paths and ownership, checks the
 source schema and snapshots SQLite plus `acp.json`, `composer_drafts.json` and
 `scenes.json` before migration. Check WAL recovery and missing-file records on
-disposable clones against the [adoption requirements](../../../ARCHITECTURE.md).
+disposable clones against the [adoption requirements](../../../AGENTS.md#14-profile-ownership-and-upgrade-safety).
 Distinguish interrupted first use from a lost database. A recorded absence
 before creation can permit retry. Once the rollback directory contains a
 published image of an existing database, losing both the database and its

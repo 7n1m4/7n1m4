@@ -15,7 +15,7 @@ or authorize a release.
 
 ## 1. Establish a behavior baseline
 
-Read [ARCHITECTURE.md](../../../ARCHITECTURE.md), the relevant
+Read [the migration contract](../../../AGENTS.md#12-repository-and-dependency-direction), the relevant
 [project skills](../../../docs/project-specialized-skills.md) and the
 [feature checklist](../../../docs/feature-parity-checklist.md). Start with a user
 action and observable result. Trace the old Flutter feature and the Rust code it
@@ -238,7 +238,7 @@ product checklist only for substantiated changes. State what was tested, what
 was blocked and which decisions remain. Do not schedule unattended work,
 publish, remove the legacy implementation or alter installed profiles as a side
 effect. The
-[cutover gates](../../../ARCHITECTURE.md#cutover-and-release-gates) govern full
+[cutover gates](../../../AGENTS.md#16-cutover-and-release-gates) govern full
 replacement.
 
 ## Evidence notes

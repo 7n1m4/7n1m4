@@ -70,7 +70,7 @@ The Dart codec is maintained by hand. A new topic requires a representative Rust
 
 ## Verification and CI ownership
 
-[Wire conformance CI](../.github/workflows/ci-wire-conformance.yml) runs both checks.
+There is no wire conformance CI workflow in this tree; run both checks locally, as scoped in [AGENTS.md §18](../AGENTS.md#18-legacy-clientserver-protocol-anima-channel).
 
 | Artifact | Command | Owner |
 |---|---|---|

@@ -83,8 +83,7 @@ clear, non-destructive user images and atomic persistence. Do not restore its
 client-only store or invent a daemon/IPC background verb. All new work should
 use the direct runtime methods above.
 
-Read [`../../../AGENTS.md`](../../../AGENTS.md) and
-[`../../../ARCHITECTURE.md`](../../../ARCHITECTURE.md) before changing profile
+Read [`../../../AGENTS.md`](../../../AGENTS.md#14-profile-ownership-and-upgrade-safety) before changing profile
 paths, persisted keys, image licensing or card document mirrors.
 
 ## Troubleshooting

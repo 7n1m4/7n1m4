@@ -35,10 +35,9 @@ API are retired. If a saved provider is unavailable,
 [choose a supported account and model](./docs/content/en/docs/manual/config/index.md#choose-a-chat-provider-in-the-rune-preview)
 for that task. You don't need to delete the old account.
 
-The [architecture](./ARCHITECTURE.md) defines the replacement and its release
+The [architecture](./AGENTS.md#12-repository-and-dependency-direction) defines the replacement and its release
 gates. The [feature checklist](./docs/feature-parity-checklist.md) distinguishes
-native evidence from earlier Flutter coverage. The existing Flutter/daemon build
-remains a regression reference until cutover, not a fallback in the Rust app.
+native evidence from earlier Flutter coverage.
 
 ## Legacy reference: Flutter and the Rust daemon
 

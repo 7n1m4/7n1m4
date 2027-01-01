@@ -8,7 +8,7 @@ description: >-
 
 # Open the local Anima app
 
-Follow the [agent protocol](../../../AGENTS.md) and [migration contract](../../../ARCHITECTURE.md). One Rune process owns one profile. The separately selectable preview must not auto-discover a daemon, open an installed profile, or substitute temporary storage on failure.
+Follow the [agent protocol](../../../AGENTS.md) and [migration contract](../../../AGENTS.md#13-product-boundaries-security-and-licensing). One Rune process owns one profile. The separately selectable preview must not auto-discover a daemon, open an installed profile, or substitute temporary storage on failure.
 
 ## Trace a failed launch
 

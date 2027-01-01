@@ -10,7 +10,7 @@ A comprehensive inventory of every persisted store, namespace, and key in the An
 
 ## Approved Rune migration storage contract — not yet shipped
 
-This is the step-1 contract, not a new store implementation or a successful-upgrade report. The shipped/coexistence inventory follows under **Storage Layer Architecture**; historical sections remain below it. Ownership moves to `anima-runtime` only with the corresponding implementation and parity evidence, tracked in [the feature checklist](./feature-parity-checklist.md) and [the architecture contract](../ARCHITECTURE.md). Preserve existing SQLite rows, identifiers, serialized formats, settings keys, user files and cache mappings; do not reseed or change schema solely for the UI port. There is no new RPC exposure, sync service or automatic device migration.
+This is the step-1 contract, not a new store implementation or a successful-upgrade report. The shipped/coexistence inventory follows under **Storage Layer Architecture**; historical sections remain below it. Ownership moves to `anima-runtime` only with the corresponding implementation and parity evidence, tracked in [the feature checklist](./feature-parity-checklist.md) and [the architecture contract](../AGENTS.md#14-profile-ownership-and-upgrade-safety). Preserve existing SQLite rows, identifiers, serialized formats, settings keys, user files and cache mappings; do not reseed or change schema solely for the UI port. There is no new RPC exposure, sync service or automatic device migration.
 
 ### Stage library and per-window overlays
 

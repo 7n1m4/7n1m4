@@ -8,7 +8,7 @@ description: >-
 
 # Migrate a gateway action without its transport
 
-Follow the [agent protocol](../../../AGENTS.md) and [architecture contract](../../../ARCHITECTURE.md). The Rust/Rune app has no Anima endpoint. `apps/anima/src/lib.rs` constructs the native app and executor. `apps/anima/src/shell.rs` opens a local `Runtime`, subscribes before the initial snapshot and uses shared handles. A missing desktop `--profile`, a busy lock or a corrupt database is a startup issue, not an unavailable gateway.
+Follow the [agent protocol](../../../AGENTS.md) and [architecture contract](../../../AGENTS.md#18-legacy-clientserver-protocol-anima-channel). The Rust/Rune app has no Anima endpoint. `apps/anima/src/lib.rs` constructs the native app and executor. `apps/anima/src/shell.rs` opens a local `Runtime`, subscribes before the initial snapshot and uses shared handles. A missing desktop `--profile`, a busy lock or a corrupt database is a startup issue, not an unavailable gateway.
 
 ## Classify the old symptom
 

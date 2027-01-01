@@ -52,7 +52,7 @@ an unresolved or hidden model, missing layout or absent coordinates leave the
 fixed anchor. Keep the overlay transparent to pointer input. Story subtitles
 belong to `story.rs`, not the caption buffer.
 
-See [AGENTS.md](../../../AGENTS.md) and [the architecture](../../../ARCHITECTURE.md).
+See [AGENTS.md](../../../AGENTS.md) and [the architecture](../../../AGENTS.md#12-repository-and-dependency-direction).
 The old Flutter overlay and tether are read-only comparisons, not runtime
 inputs. Do not reinstate a timer, daemon event or separate audio player.
 

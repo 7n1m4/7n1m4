@@ -6,7 +6,7 @@ description: >-
 
 # About, guides and distribution notices
 
-Start at `apps/anima/src/settings.rs`: `DESTINATIONS` → `Screen::About` → `about` → `AboutPage`. About is part of the Rune app, not a runtime setting or an embedded documentation site. Follow [AGENTS.md](../../../AGENTS.md) and [the migration contract](../../../ARCHITECTURE.md).
+Start at `apps/anima/src/settings.rs`: `DESTINATIONS` → `Screen::About` → `about` → `AboutPage`. About is part of the Rune app, not a runtime setting or an embedded documentation site. Follow [AGENTS.md](../../../AGENTS.md) and [the migration contract](../../../AGENTS.md#12-repository-and-dependency-direction).
 
 ## Trace a user action
 

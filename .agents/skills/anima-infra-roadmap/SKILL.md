@@ -6,7 +6,7 @@ description: >-
 
 # Dependencies of the local Rust app
 
-Follow [AGENTS.md](../../../AGENTS.md) and the [dependency direction](../../../ARCHITECTURE.md).
+Follow [AGENTS.md](../../../AGENTS.md) and the [dependency direction](../../../AGENTS.md#12-repository-and-dependency-direction).
 `apps/anima` owns Rune views and hosts. `crates/anima-runtime` uses `rune-audio`
 for media, not the Rune UI. Reuse existing core and store types or neutral
 `crates/anima-types` values. Workspace membership is **not** a dependency edge:
@@ -64,7 +64,9 @@ cargo test --locked -p anima-app --features ui-test --test data
 
 The last target exercises the Rune file-handle boundary; select an affected
 consumer instead for unrelated pins. A target-specific graph or build covers
-only that platform. Compare the actual [preview workflow](../../../.github/workflows/build-anima-native.yml)
+only that platform. Compare the actual local packaging recipe in
+[anima-release-packaging-deploy](../anima-release-packaging-deploy/SKILL.md)
+and [AGENTS.md §16](../../../AGENTS.md#16-cutover-and-release-gates)
 before claiming package support. Existing Flutter manifests describe the old
 renderer only; its libraries are not Rust replacement dependencies.
 
@@ -75,7 +77,7 @@ For wording and durable links use [the prose guide](references/prose.md).
 ## Research a capability, not a stack
 
 Start with `apps/anima` → `crates/anima-runtime` → existing core/store behavior.
-[ARCHITECTURE.md](../../../ARCHITECTURE.md) defines the local single-process goal;
+[AGENTS.md](../../../AGENTS.md#12-repository-and-dependency-direction) defines the local single-process goal;
 [AGENTS.md](../../../AGENTS.md) governs research, ownership and changes. Research
 does not itself authorize implementation, a dependency bump or a shared ledger edit.
 
@@ -152,7 +154,7 @@ It is not the approved comparison pin. Recheck these behaviors after an update.
 - **Voice:** narrow Hearing pointed to **Add → Voice call** instead of showing
   the desktop continuous-listening controls. Do not infer microphone consent,
   provider readiness or a two-way call from visible controls. Gemini Live is
-  retired by the [provider policy](../../../ARCHITECTURE.md), not a parity gap.
+  retired by the [provider policy](../../../AGENTS.md#13-product-boundaries-security-and-licensing), not a parity gap.
 - **Source-only differences:** the pinned [chat interruption logic](https://github.com/moeru-ai/airi/blob/e4874f8f8ac9860989603f1d9c50fb84931270bb/packages/stage-layouts/src/composables/use-chat-interruption.ts#L44-L80)
   can interrupt and send a replacement; [model selection](https://github.com/moeru-ai/airi/blob/e4874f8f8ac9860989603f1d9c50fb84931270bb/packages/stage-pages/src/pages/settings/modules/consciousness.vue#L44-L58)
   can trigger discovery. Keep native Stop separate from sending a draft and

@@ -66,8 +66,7 @@ Rune actions. Port each action to a typed Rune handler or classify it as an
 intentional gap. The old `stage_control_strip.dart` and
 `stage_control_strip_state.dart` are not implementation dependencies.
 
-Read [`../../../AGENTS.md`](../../../AGENTS.md) and
-[`../../../ARCHITECTURE.md`](../../../ARCHITECTURE.md): Rune has one local
+Read [`../../../AGENTS.md`](../../../AGENTS.md#12-repository-and-dependency-direction): Rune has one local
 runtime and no daemon, gateway, method channel or fallback client.
 
 ## Troubleshooting

@@ -1,7 +1,7 @@
 # Writing about the native app
 
 Use [AGENTS.md](../../../../AGENTS.md) for ownership and
-[ARCHITECTURE.md](../../../../ARCHITECTURE.md) for the migration contract. Verify
+[the migration contract](../../../../AGENTS.md#12-repository-and-dependency-direction). Verify
 present-tense claims against the current action, runtime method and actual result.
 An architecture requirement, a successful build and an observed experience are
 three different claims.

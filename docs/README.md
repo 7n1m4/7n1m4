@@ -5,7 +5,7 @@ the code wins and the doc gets fixed.
 
 ## Canonical documents
 
-- [Migration contract](../ARCHITECTURE.md) — the single-process Rust/Rune architecture and cutover gates.
+- [Migration contract](../AGENTS.md#12-repository-and-dependency-direction) — the single-process Rust/Rune architecture and cutover gates.
 - [Feature checklist](./feature-parity-checklist.md) — the behavior ledger; separates native evidence from the historical Flutter baseline.
 - [Data catalog](./data-catalog.md) — persisted storage keys and ownership.
 - [Rosetta Stone](./rosetta-stone.md) — concept-to-code map and known failure modes.
