@@ -220,6 +220,21 @@ mod tdd_w005_tests {
     fn default_degraded_reason_is_none() {
         let fake = HealthyFake::new("voicevox", vec![]);
         assert_eq!(fake.degraded_reason(), None);
+
+        // Real healthy synthesizers report no degradation.
+        let noop = crate::build_tts_client(crate::TtsProviderConfig {
+            id: "speech-noop".into(),
+            ..Default::default()
+        })
+        .expect("build noop");
+        assert_eq!(noop.degraded_reason(), None);
+        let openai = crate::build_tts_client(crate::TtsProviderConfig {
+            id: "openai-audio-speech".into(),
+            api_key: Some("test-key".into()),
+            ..Default::default()
+        })
+        .expect("build openai");
+        assert_eq!(openai.degraded_reason(), None);
     }
 
     #[test]
@@ -232,18 +247,64 @@ mod tdd_w005_tests {
             fake.degraded_reason(),
             Some("espeak-ng missing; degraded G2P")
         );
+
+        // Real degraded Kokoro reports the exact stable diagnostic the view renders.
+        #[cfg(feature = "kokoro")]
+        {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let model_path = dir.path().join("kokoro-v1.0.onnx");
+            std::fs::write(&model_path, b"placeholder").expect("write placeholder model");
+            let synth = crate::KokoroSynthesizer::with_config(crate::KokoroConfig {
+                model_path,
+                voices_dir: dir.path().join("voices"),
+                voice: "af_heart".to_string(),
+                auto_download: false,
+                espeak_path: None,
+                download_timeout_secs: 0,
+            })
+            .expect("build degraded kokoro");
+            assert_eq!(
+                synth.degraded_reason(),
+                Some("espeak-ng not found; degraded rule-based G2P in use")
+            );
+        }
     }
 
     #[test]
     fn id_returns_stored_registry_id() {
         let fake = HealthyFake::new("openai", vec![]);
         assert_eq!(fake.id(), "openai");
+
+        // Factory-built providers expose their configured registry ids.
+        for (id, api_key) in [
+            ("speech-noop", None),
+            ("openai-audio-speech", Some("test-key")),
+            ("voicevox", None),
+        ] {
+            let client = crate::build_tts_client(crate::TtsProviderConfig {
+                id: id.into(),
+                api_key: api_key.map(str::to_owned),
+                ..Default::default()
+            })
+            .unwrap_or_else(|e| panic!("{id}: {e:?}"));
+            assert_eq!(client.id(), id);
+        }
     }
 
     #[test]
     fn id_returns_empty_string_when_stored_empty() {
         let fake = HealthyFake::new("", vec![]);
         assert_eq!(fake.id(), "");
+
+        // A registered provider cannot be built with a missing identifier.
+        let err = match crate::build_tts_client(crate::TtsProviderConfig::default()) {
+            Err(err) => err,
+            Ok(_) => panic!("empty provider id must be rejected"),
+        };
+        assert_eq!(
+            err.to_string(),
+            "invalid config: unknown speech provider id: "
+        );
     }
 
     #[test]
@@ -256,6 +317,8 @@ mod tdd_w005_tests {
 
     #[tokio::test]
     async fn synthesize_yields_multiple_chunks_in_order() {
+        use crate::test_http::{MockHttpServer, MockResponse};
+
         let fake = HealthyFake::new(
             "multi",
             vec![
@@ -272,10 +335,42 @@ mod tdd_w005_tests {
         assert_eq!(chunks.len(), 3);
         let joined: Vec<u8> = chunks.iter().flat_map(|c| c.iter().copied()).collect();
         assert_eq!(joined, b"RIFF....data");
+
+        // The real byte_stream helper used by providers preserves ordered chunks.
+        let stream = crate::client_common::byte_stream(futures_util::stream::iter([
+            Ok::<_, reqwest::Error>(Bytes::from_static(b"RIFF")),
+            Ok(Bytes::from_static(b"....")),
+            Ok(Bytes::from_static(b"data")),
+        ]));
+        let chunks = collect_ok(stream).await;
+        assert_eq!(chunks.len(), 3);
+        assert_eq!(chunks.concat(), b"RIFF....data");
+
+        // A real provider returns the full ordered audio payload.
+        let server = MockHttpServer::start([MockResponse::bytes(
+            200,
+            "audio/mpeg",
+            b"RIFF....data".to_vec(),
+        )])
+        .await;
+        let client = crate::build_tts_client(crate::TtsProviderConfig {
+            id: "openai-audio-speech".into(),
+            api_key: Some("test-key".into()),
+            base_url: Some(server.base_url()),
+            ..Default::default()
+        })
+        .expect("build openai client");
+        let stream = client
+            .synthesize("hello world", "alloy", &default_options())
+            .await
+            .expect("synthesize should succeed");
+        assert_eq!(collect_ok(stream).await.concat(), b"RIFF....data");
     }
 
     #[tokio::test]
     async fn synthesize_empty_stream_yields_no_chunks() {
+        use crate::test_http::{MockHttpServer, MockResponse};
+
         let fake = DegradedFake {
             id: "empty".to_string(),
             reason: "unused",
@@ -284,6 +379,21 @@ mod tdd_w005_tests {
             .synthesize("hi", "", &default_options())
             .await
             .expect("synthesize should succeed");
+        assert!(collect_ok(stream).await.is_empty());
+
+        // A real provider with an empty audio response yields no chunks.
+        let server = MockHttpServer::start([MockResponse::empty(200)]).await;
+        let client = crate::build_tts_client(crate::TtsProviderConfig {
+            id: "openai-audio-speech".into(),
+            api_key: Some("test-key".into()),
+            base_url: Some(server.base_url()),
+            ..Default::default()
+        })
+        .expect("build openai client");
+        let stream = client
+            .synthesize("hi", "alloy", &default_options())
+            .await
+            .expect("empty 200 still returns a stream");
         assert!(collect_ok(stream).await.is_empty());
     }
 
@@ -297,6 +407,16 @@ mod tdd_w005_tests {
         let chunks = collect_ok(stream).await;
         assert_eq!(chunks.len(), 1);
         assert!(chunks[0].is_empty());
+
+        // Real streaming preserves an explicit zero-length boundary alongside data.
+        let stream = crate::client_common::byte_stream(futures_util::stream::iter([
+            Ok::<_, reqwest::Error>(Bytes::new()),
+            Ok(Bytes::from_static(b"x")),
+        ]));
+        let chunks = collect_ok(stream).await;
+        assert_eq!(chunks.len(), 2);
+        assert!(chunks[0].is_empty());
+        assert_eq!(chunks[1], Bytes::from_static(b"x"));
     }
 
     #[tokio::test]

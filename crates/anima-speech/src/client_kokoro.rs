@@ -308,11 +308,17 @@ pub struct KokoroSynthesizer {
 
 impl std::fmt::Debug for KokoroSynthesizer {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Diagnostics keep the file identity but never the cache directory.
+        let name = |path: &Path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .map(str::to_owned)
+        };
         f.debug_struct("KokoroSynthesizer")
-            .field("model_path", &self.config.model_path)
-            .field("voices_dir", &self.config.voices_dir)
+            .field("model_path", &name(&self.config.model_path))
+            .field("voices_dir", &name(&self.config.voices_dir))
             .field("voice", &self.config.voice)
-            .field("espeak", &self.config.espeak_path)
+            .field("espeak", &self.config.espeak_path.as_deref().and_then(name))
             .finish_non_exhaustive()
     }
 }
@@ -773,8 +779,9 @@ mod tests {
     #[test]
     fn degraded_g2p_maps_common_words() {
         let out = degraded_g2p("Hi");
-        assert!(!out.is_empty());
-        assert!(out.is_ascii() || out.chars().all(|c| phoneme_id(c).is_some() || c == ' '));
+        assert_eq!(out, "hɪ");
+        assert!(out.chars().all(|c| phoneme_id(c).is_some()));
+        assert_eq!(degraded_g2p("Ship it"), "ʃɪp ɪt");
     }
 
     #[test]
@@ -856,18 +863,26 @@ mod tests {
         assert_eq!(wav.len(), 44 + pcm.len());
     }
 
-    /// Live inference against real weights. Gated behind `KOKORO_TEST_MODEL=1`.
-    /// Requires `~/.local/share/airi-slint/models/kokoro/kokoro-v1.0.onnx` (or
-    /// `AIRI_QT_KOKORO_MODEL`) and `voices/af_heart.bin`.
+    /// Live inference against real weights, run explicitly with
+    /// `KOKORO_TEST_MODEL=1 cargo test -p anima-speech -- --ignored`. Requires
+    /// `~/.local/share/airi-slint/models/kokoro/kokoro-v1.0.onnx` (or
+    /// `AIRI_QT_KOKORO_MODEL`) and `voices/af_heart.bin`; missing weights fail
+    /// loudly instead of skipping.
     #[test]
+    #[ignore = "requires Kokoro weights and KOKORO_TEST_MODEL=1"]
     fn live_synthesize_af_heart() {
-        if std::env::var_os("KOKORO_TEST_MODEL").is_none() {
-            eprintln!("KOKORO_TEST_MODEL not set; skipping live synthesis");
-            return;
-        }
+        assert!(
+            std::env::var_os("KOKORO_TEST_MODEL").is_some(),
+            "set KOKORO_TEST_MODEL=1 and provision the Kokoro model before running this test"
+        );
+        let config = KokoroConfig::default();
+        assert!(
+            config.model_path.is_file(),
+            "missing Kokoro model at {}",
+            config.model_path.display()
+        );
         let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
         rt.block_on(async {
-            let config = KokoroConfig::default();
             let synth = KokoroSynthesizer::with_config(config).expect("kokoro must load");
             let output = synth
                 .synthesize(
@@ -887,6 +902,20 @@ mod tests {
             );
             assert_eq!(&bytes[0..4], b"RIFF");
             assert_eq!(&bytes[8..12], b"WAVE");
+            assert_eq!(&bytes[12..16], b"fmt ");
+            assert_eq!(u16::from_le_bytes([bytes[20], bytes[21]]), 1, "PCM");
+            assert_eq!(u16::from_le_bytes([bytes[22], bytes[23]]), 1, "mono");
+            assert_eq!(
+                u32::from_le_bytes([bytes[24], bytes[25], bytes[26], bytes[27]]),
+                SAMPLE_RATE,
+                "sample rate"
+            );
+            let data_len = u32::from_le_bytes([bytes[40], bytes[41], bytes[42], bytes[43]]) as usize;
+            assert_eq!(
+                bytes.len(),
+                44 + data_len,
+                "data chunk length must match the payload"
+            );
             // Non-silence: some PCM sample must be well above zero.
             let mut peak = 0i16;
             for chunk in bytes[44..].as_chunks::<2>().0 {
@@ -1096,8 +1125,8 @@ mod tdd_w009_tests {
 
     // --- config / construction paths ---
 
-    #[test]
-    fn with_config_existing_model_succeeds_and_creates_dirs() {
+    #[tokio::test]
+    async fn with_config_existing_model_succeeds_and_creates_dirs() {
         let dir = tempfile::tempdir().unwrap();
         let mut cfg = make_config(dir.path(), None);
         cfg.model_path = dir.path().join("deep/nested/model.onnx");
@@ -1115,6 +1144,14 @@ mod tdd_w009_tests {
         std::fs::write(dir.path().join("deep/nested/model.onnx"), b"garbage").unwrap();
         let synth = KokoroSynthesizer::with_config(cfg).unwrap();
         assert_eq!(synth.id(), "kokoro-local");
+        // Garbage weights construct but cannot load at inference, so synthesis fails loudly.
+        write_voice_bin(&synth.config.voices_dir, "af_heart");
+        let err = synth
+            .synthesize("hello.", "af_heart", &Default::default())
+            .await
+            .err()
+            .expect("garbage model bytes must not synthesize");
+        assert!(matches!(err, SpeechError::Provider(_)), "{err}");
     }
 
     #[test]
@@ -1261,6 +1298,9 @@ mod tdd_w009_tests {
         assert!(text.contains("kokoro-v1.0.onnx"), "{text}");
         assert!(text.contains("af_heart"), "{text}");
         assert!(text.contains("voices"), "{text}");
+        // Diagnostics keep the model identity but never expose the cache directory.
+        let dir_text = dir.path().display().to_string();
+        assert!(!text.contains(&dir_text), "path leaked: {text}");
     }
 
     #[test]
@@ -1268,6 +1308,7 @@ mod tdd_w009_tests {
         let dir = tempfile::tempdir().unwrap();
         let synth = synth_in(dir.path());
         let clone = synth.clone_handle();
+        assert!(Arc::ptr_eq(&clone.session, &synth.session), "session state shared");
         assert_eq!(clone.is_degraded(), synth.is_degraded());
         assert_eq!(clone.config.model_path, synth.config.model_path);
         assert_eq!(clone.config.voices_dir, synth.config.voices_dir);
@@ -1276,6 +1317,7 @@ mod tdd_w009_tests {
         // Voice resolution works identically through the clone.
         write_voice_bin(&clone.config.voices_dir, "af_heart");
         assert!(clone.ensure_voice("af_heart").is_ok());
+        assert!(synth.ensure_voice("af_heart").is_ok());
     }
 
     // --- synthesize_segment error ordering ---

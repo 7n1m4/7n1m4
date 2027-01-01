@@ -307,10 +307,7 @@ mod tdd_w016_tests {
     fn full_url_joins_without_trailing_slash() {
         let c = client("http://127.0.0.1:9/api/v1".to_string());
         assert_eq!(c.full_url(), "http://127.0.0.1:9/api/v1/chat/completions");
-    }
-
-    #[test]
-    fn full_url_joins_with_trailing_slash_without_double_slash() {
+        // A trailing slash on the base normalizes without a double separator.
         let c = client("http://127.0.0.1:9/api/v1/".to_string());
         assert_eq!(c.full_url(), "http://127.0.0.1:9/api/v1/chat/completions");
     }
@@ -334,6 +331,17 @@ mod tdd_w016_tests {
             matches!(&err, SpeechError::InvalidConfig(m) if m == "cannot synthesize empty text"),
             "{err:?}"
         );
+        for text in ["   ", "\t\n"] {
+            let err = c
+                .synthesize(text, "alloy", &opts())
+                .await
+                .err()
+                .expect("whitespace text must fail");
+            assert!(
+                matches!(&err, SpeechError::InvalidConfig(m) if m.contains("empty text")),
+                "{text:?} -> {err:?}"
+            );
+        }
         assert!(server.requests().is_empty());
     }
 
@@ -656,10 +664,7 @@ mod tdd_w016_tests {
             matches!(&err, SpeechError::Provider(m) if m.contains("openrouter-audio-speech") && m.contains("no audio deltas")),
             "{err:?}"
         );
-    }
-
-    #[tokio::test]
-    async fn empty_body_200_is_no_audio_provider_error() {
+        // An empty HTTP body is the same no-audio provider outcome.
         let server = MockHttpServer::start([MockResponse::empty(200)]).await;
         let c = client(server.base_url());
         let err = c

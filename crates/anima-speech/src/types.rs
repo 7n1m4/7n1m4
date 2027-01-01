@@ -183,8 +183,22 @@ mod tdd_w004_tests {
 
     #[test]
     fn as_str_parse_round_trip_for_every_variant() {
-        for (format, _) in ALL {
-            assert_eq!(AudioFormat::parse(format.as_str()), Some(format));
+        // Each canonical tag is the documented distinct serialized name, not an
+        // arbitrary re-parse of itself.
+        let tags: Vec<&str> = ALL.iter().map(|(_, tag)| *tag).collect();
+        let unique: HashSet<&str> = tags.iter().copied().collect();
+        assert_eq!(unique.len(), 6);
+        for (format, tag) in ALL {
+            assert_eq!(format.as_str(), tag);
+            assert_eq!(AudioFormat::parse(tag), Some(format));
+            assert_eq!(
+                serde_json::to_string(&format).unwrap(),
+                format!("\"{tag}\"")
+            );
+            assert_eq!(
+                serde_json::from_str::<AudioFormat>(&format!("\"{tag}\"")).unwrap(),
+                format
+            );
         }
     }
 
@@ -207,12 +221,28 @@ mod tdd_w004_tests {
 
     #[test]
     fn serde_round_trip_for_every_variant() {
-        for (format, _) in ALL {
+        // The JSON tag is the provider-facing name: each must independently match
+        // the documented external format, not merely survive a round trip.
+        let documented = [
+            (AudioFormat::Mp3, "\"mp3\""),
+            (AudioFormat::Opus, "\"opus\""),
+            (AudioFormat::Aac, "\"aac\""),
+            (AudioFormat::Flac, "\"flac\""),
+            (AudioFormat::Wav, "\"wav\""),
+            (AudioFormat::Pcm, "\"pcm\""),
+        ];
+        for (format, tag) in documented {
             let json = serde_json::to_string(&format).expect("serialize AudioFormat");
-            let back: AudioFormat = serde_json::from_str(&json).expect("deserialize AudioFormat");
+            assert_eq!(json, tag);
+            let back: AudioFormat = serde_json::from_str(tag).expect("deserialize AudioFormat");
             assert_eq!(back, format);
-            assert_eq!(json, format!("\"{}\"", format.as_str()));
+            assert_eq!(AudioFormat::parse(format.as_str()), Some(format));
         }
+        let values: HashSet<String> = documented
+            .iter()
+            .map(|(_, tag)| serde_json::from_str::<String>(tag).unwrap())
+            .collect();
+        assert_eq!(values.len(), 6, "every format keeps a distinct JSON tag");
     }
 
     #[test]
@@ -268,6 +298,15 @@ mod tdd_w004_tests {
         assert_eq!(format!("{:?}", AudioFormat::Flac), "Flac");
         assert_eq!(format!("{:?}", AudioFormat::Wav), "Wav");
         assert_eq!(format!("{:?}", AudioFormat::Pcm), "Pcm");
+
+        // Debug is incidental; callers depend on the lower-case wire tag.
+        for (format, tag) in ALL {
+            assert_eq!(format.as_str(), tag);
+            assert_eq!(
+                serde_json::to_value(format).unwrap(),
+                serde_json::Value::String(tag.to_owned())
+            );
+        }
     }
 
     #[test]
@@ -367,6 +406,44 @@ mod tdd_w004_tests {
         assert_eq!(chunks.len(), 3);
         let joined: Vec<u8> = chunks.iter().flat_map(|c| c.iter().copied()).collect();
         assert_eq!(joined, b"abcd");
+
+        // Real provider output keeps the announced order through the same type.
+        let server = crate::test_http::MockHttpServer::start([
+            crate::test_http::MockResponse::bytes(200, "audio/mpeg", [1, 2]),
+            crate::test_http::MockResponse::empty(200),
+        ])
+        .await;
+        let client = crate::build_tts_client(crate::TtsProviderConfig {
+            id: "openai-audio-speech".into(),
+            api_key: Some("test-key".into()),
+            base_url: Some(server.base_url()),
+            ..Default::default()
+        })
+        .expect("build loopback speech client");
+        let stream = client
+            .synthesize("spoken", "alloy", &SynthesizeOptions::default())
+            .await
+            .expect("loopback synthesize");
+        let chunks: Vec<Bytes> = stream
+            .collect::<Vec<_>>()
+            .await
+            .into_iter()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(chunks.concat(), vec![1, 2]);
+
+        // A provider that answers 200 with no bytes yields an empty AudioStream.
+        let stream = client
+            .synthesize("silent", "alloy", &SynthesizeOptions::default())
+            .await
+            .expect("empty 200 still yields a stream");
+        let chunks: Vec<Bytes> = stream
+            .collect::<Vec<_>>()
+            .await
+            .into_iter()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(chunks.concat(), Vec::<u8>::new());
     }
 
     #[tokio::test]

@@ -94,16 +94,72 @@ mod tdd_w001_tests {
 
     #[test]
     fn catalog_has_unique_ids() {
+        let expected_ids: HashSet<&str> = [
+            "speech-noop",
+            "virtual-audio-studio",
+            "kokoro-local",
+            "moss-nano-local",
+            "pocket-tts-local",
+            "ming3-local",
+            "airi-audio-server",
+            "chatterbox",
+            "openai-audio-speech",
+            "openai-compatible-audio-speech",
+            "comet-api-speech",
+            "xai-audio-speech",
+            "index-tts-vllm",
+            "voicevox",
+            "aivis-speech",
+            "player2-speech",
+            "openrouter-audio-speech",
+        ]
+        .into_iter()
+        .collect();
         assert_eq!(TTS_PROVIDER_DEFS.len(), 17);
-        let mut seen = HashSet::new();
-        for def in TTS_PROVIDER_DEFS {
-            assert!(seen.insert(def.id), "duplicate catalog id {}", def.id);
-        }
+        let seen: HashSet<&str> = TTS_PROVIDER_DEFS.iter().map(|d| d.id).collect();
         assert_eq!(seen.len(), TTS_PROVIDER_DEFS.len());
+        assert_eq!(seen, expected_ids);
+
+        let aliases: Vec<(&str, &str)> = TTS_PROVIDER_DEFS
+            .iter()
+            .filter_map(|d| d.alias_of.map(|target| (d.id, target)))
+            .collect();
+        assert_eq!(
+            aliases,
+            [
+                ("chatterbox", "airi-audio-server"),
+                ("openai-compatible-audio-speech", "openai-audio-speech"),
+                ("aivis-speech", "voicevox"),
+            ]
+        );
     }
 
     #[test]
     fn catalog_status_counts_match_documented_split() {
+        let expected_status = [
+            ("speech-noop", TtsStatus::Ported),
+            ("virtual-audio-studio", TtsStatus::Unsupported),
+            ("kokoro-local", TtsStatus::Partial),
+            ("moss-nano-local", TtsStatus::Unsupported),
+            ("pocket-tts-local", TtsStatus::Unsupported),
+            ("ming3-local", TtsStatus::Unsupported),
+            ("airi-audio-server", TtsStatus::Ported),
+            ("chatterbox", TtsStatus::Ported),
+            ("openai-audio-speech", TtsStatus::Ported),
+            ("openai-compatible-audio-speech", TtsStatus::Ported),
+            ("comet-api-speech", TtsStatus::Ported),
+            ("xai-audio-speech", TtsStatus::Ported),
+            ("index-tts-vllm", TtsStatus::Ported),
+            ("voicevox", TtsStatus::Ported),
+            ("aivis-speech", TtsStatus::Ported),
+            ("player2-speech", TtsStatus::Ported),
+            ("openrouter-audio-speech", TtsStatus::Ported),
+        ];
+        assert_eq!(expected_status.len(), TTS_PROVIDER_DEFS.len());
+        for (id, status) in expected_status {
+            let def = find_tts_provider(id).unwrap_or_else(|| panic!("{id} missing from catalog"));
+            assert_eq!(def.status, status, "{id}");
+        }
         let count = |status: TtsStatus| {
             TTS_PROVIDER_DEFS
                 .iter()
@@ -222,8 +278,8 @@ mod tdd_w001_tests {
         assert!(serde_json::from_str::<AudioFormat>("\"ogg\"").is_err());
     }
 
-    #[test]
-    fn tts_provider_config_default_is_empty_and_clone_preserves_fields() {
+    #[tokio::test]
+    async fn tts_provider_config_default_is_empty_and_clone_preserves_fields() {
         let cfg = TtsProviderConfig::default();
         assert!(cfg.id.is_empty());
         assert_eq!(cfg.kind, None);
@@ -252,6 +308,31 @@ mod tdd_w001_tests {
         assert_eq!(cloned.model.as_deref(), Some("tts-1"));
         assert_eq!(cloned.voice.as_deref(), Some("nova"));
         assert_eq!(cloned.extra["instructions"], serde_json::json!("softly"));
+
+        // The stored provider fields must survive into the outgoing request.
+        let server = MockHttpServer::start([MockResponse::bytes(200, "audio/mpeg", [7, 8])]).await;
+        let mut stored = cloned;
+        stored.api_key = Some("sk-test".to_owned());
+        stored.base_url = Some(server.base_url());
+        let client = build_tts_client(stored).expect("build configured provider");
+        let stream = client
+            .synthesize("hello", "", &SynthesizeOptions::default())
+            .await
+            .expect("synthesize");
+        assert_eq!(collect_bytes(stream).await, [7, 8]);
+        let requests = server.requests();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].path, "/audio/speech");
+        assert_eq!(requests[0].header("authorization"), Some("Bearer sk-test"));
+        assert_eq!(
+            requests[0].body_json(),
+            serde_json::json!({
+                "input": "hello",
+                "voice": "nova",
+                "model": "tts-1",
+                "instructions": "softly",
+            })
+        );
     }
 
     #[test]
@@ -466,8 +547,10 @@ mod tdd_w001_tests {
         );
     }
 
-    #[test]
-    fn factory_dispatches_every_catalog_id() {
+    #[tokio::test]
+    async fn factory_dispatches_every_catalog_id() {
+        use crate::wav::wav_from_pcm16;
+        let wav = wav_from_pcm16(&[1, 0, 255, 127], 24_000, 1);
         for def in TTS_PROVIDER_DEFS {
             // Kokoro needs an explicit on-disk config; covered separately below
             // with a tempdir so the factory loop never touches the real data dir.
@@ -476,12 +559,8 @@ mod tdd_w001_tests {
             }
             let mut cfg = cfg_for(def.id);
             cfg.api_key = Some("test-credential".to_owned());
-            if def.default_base_url.is_empty() && def.kind == TtsProviderKind::OpenAiCompatible {
-                cfg.base_url = Some("http://127.0.0.1:9/v1/".to_owned());
-            }
-            let result = build_tts_client(cfg);
             if def.status == TtsStatus::Unsupported {
-                match result {
+                match build_tts_client(cfg) {
                     Err(SpeechError::UnsupportedProvider(msg)) => {
                         assert!(msg.starts_with(def.id), "{msg}");
                         assert!(msg.contains(def.note), "{msg}");
@@ -491,11 +570,53 @@ mod tdd_w001_tests {
                     }
                     Ok(_) => panic!("{}: expected UnsupportedProvider, got Ok", def.id),
                 }
-            } else {
-                let client =
-                    result.unwrap_or_else(|e| panic!("{}: expected Ok build, got {e:?}", def.id));
-                assert_eq!(client.id(), def.id);
+                continue;
             }
+
+            // Operate each supported client against a scripted loopback server so
+            // the loop proves synthesis, not just construction.
+            let (responses, expected, voice) = match def.kind {
+                TtsProviderKind::Noop => (Vec::new(), wav_from_pcm16(&[], 24_000, 1), ""),
+                TtsProviderKind::OpenAiCompatible => (
+                    vec![MockResponse::bytes(200, "audio/mpeg", [1, 2])],
+                    vec![1, 2],
+                    "",
+                ),
+                TtsProviderKind::VoicevoxFamily => (
+                    vec![
+                        MockResponse::json(200, r#"{"kana":"テスト"}"#),
+                        MockResponse::bytes(200, "audio/wav", wav.as_slice()),
+                    ],
+                    wav.clone(),
+                    "37",
+                ),
+                TtsProviderKind::Player2 => (
+                    vec![MockResponse::json(200, r#"{"data":"AQID"}"#)],
+                    vec![1, 2, 3],
+                    "",
+                ),
+                TtsProviderKind::OpenRouterAudio => (
+                    vec![MockResponse::sse(concat!(
+                        r#"data: {"choices":[{"delta":{"audio":{"data":"AQIDBA=="}}}]}"#,
+                        "\n\ndata: [DONE]\n\n"
+                    ))],
+                    wav_from_pcm16(&[1, 2, 3, 4], 24_000, 1),
+                    "",
+                ),
+                kind => panic!("{}: unhandled catalog kind {kind:?}", def.id),
+            };
+            let server = MockHttpServer::start(responses).await;
+            if def.kind != TtsProviderKind::Noop {
+                cfg.base_url = Some(server.base_url());
+            }
+            let client = build_tts_client(cfg)
+                .unwrap_or_else(|e| panic!("{}: expected Ok build, got {e:?}", def.id));
+            assert_eq!(client.id(), def.id);
+            let stream = client
+                .synthesize("hello", voice, &SynthesizeOptions::default())
+                .await
+                .unwrap_or_else(|e| panic!("{}: synthesize failed: {e:?}", def.id));
+            assert_eq!(collect_bytes(stream).await, expected, "{}", def.id);
         }
     }
 

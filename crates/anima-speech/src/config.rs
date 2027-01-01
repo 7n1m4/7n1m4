@@ -404,6 +404,16 @@ mod tdd_w002_tests {
         }
     }
 
+    async fn collect_audio(stream: crate::types::AudioStream) -> Vec<u8> {
+        use futures_util::StreamExt as _;
+        let mut stream = stream;
+        let mut audio = Vec::new();
+        while let Some(chunk) = stream.next().await {
+            audio.extend_from_slice(&chunk.expect("audio chunk"));
+        }
+        audio
+    }
+
     // ---- catalog / find_tts_provider ----
 
     #[test]
@@ -420,6 +430,37 @@ mod tdd_w002_tests {
             assert!(!d.name.is_empty(), "empty name for {}", d.id);
             assert!(!d.default_model.is_empty(), "empty model for {}", d.id);
             assert!(!d.note.is_empty(), "empty note for {}", d.id);
+            if matches!(
+                d.kind,
+                TtsProviderKind::Noop
+                    | TtsProviderKind::KokoroLocal
+                    | TtsProviderKind::Unsupported
+                    | TtsProviderKind::VoicevoxFamily
+                    | TtsProviderKind::Player2
+            ) {
+                assert!(
+                    !d.requires_api_key,
+                    "local provider {} must not require a key",
+                    d.id
+                );
+            }
+            if d.kind == TtsProviderKind::OpenRouterAudio {
+                assert!(
+                    d.requires_api_key,
+                    "chat audio provider {} requires a key",
+                    d.id
+                );
+            }
+            if d.status == TtsStatus::Ported
+                && !matches!(d.kind, TtsProviderKind::Noop | TtsProviderKind::KokoroLocal)
+                && d.id != "openai-compatible-audio-speech"
+            {
+                assert!(
+                    !d.default_base_url.is_empty(),
+                    "missing default base URL for {}",
+                    d.id
+                );
+            }
         }
     }
 
@@ -478,6 +519,23 @@ mod tdd_w002_tests {
         assert_eq!(audio.kind, TtsProviderKind::OpenRouterAudio);
         assert_eq!(audio.default_model, "openai/gpt-audio-mini");
         assert!(audio.requires_api_key);
+
+        // The requirement metadata must drive the factory's actual validation.
+        assert_eq!(
+            invalid_msg(build_tts_client(cfg_with("openai-audio-speech", None))),
+            "API key required for speech provider openai-audio-speech"
+        );
+        assert_eq!(
+            invalid_msg(build_tts_client(cfg_with(
+                "openai-compatible-audio-speech",
+                None,
+            ))),
+            "base_url required for openai-compatible-audio-speech"
+        );
+        assert_eq!(
+            built_id(build_tts_client(cfg_with("speech-noop", None))),
+            "speech-noop"
+        );
     }
 
     #[test]
@@ -489,8 +547,8 @@ mod tdd_w002_tests {
         assert!(find_tts_provider("no-such-provider").is_none());
     }
 
-    #[test]
-    fn find_returns_reference_into_static_catalog() {
+    #[tokio::test]
+    async fn find_returns_reference_into_static_catalog() {
         let found: &'static TtsProviderDef = find_tts_provider("voicevox").expect("voicevox def");
         let expected = TTS_PROVIDER_DEFS
             .iter()
@@ -503,6 +561,29 @@ mod tdd_w002_tests {
         assert_eq!(found.default_base_url, "http://localhost:50021/");
         assert_eq!(found.default_model, expected.default_model);
         assert_eq!(found.default_voice, expected.default_voice);
+
+        // A blank base URL resolves to the voicevox catalog endpoint, and the
+        // resolved URL reaches the wire on a real client.
+        let cfg = cfg_with("voicevox", None);
+        assert_eq!(
+            merged_base_url(&cfg, Some(found)).as_deref(),
+            Some("http://localhost:50021/")
+        );
+        let server = crate::test_http::MockHttpServer::start([
+            crate::test_http::MockResponse::json(200, r#"{"kana":"テスト"}"#),
+            crate::test_http::MockResponse::bytes(200, "audio/wav", []),
+        ])
+        .await;
+        let mut cfg = cfg_with("voicevox", None);
+        cfg.base_url = Some(server.base_url());
+        let client = build_tts_client(cfg).expect("voicevox builds");
+        let _ = client
+            .synthesize("hello", "1", &crate::types::SynthesizeOptions::default())
+            .await
+            .expect("voicevox synthesize");
+        let requests = server.requests();
+        assert_eq!(requests[0].method, "POST");
+        assert_eq!(requests[0].path, "/audio_query?speaker=1&text=hello");
     }
 
     // ---- TtsProviderConfig basics ----
@@ -517,6 +598,10 @@ mod tdd_w002_tests {
         assert_eq!(cfg.model, None);
         assert_eq!(cfg.voice, None);
         assert!(cfg.extra.is_empty());
+        assert_eq!(
+            invalid_msg(build_tts_client(cfg)),
+            "unknown speech provider id: "
+        );
     }
 
     #[test]
@@ -635,6 +720,20 @@ mod tdd_w002_tests {
                 assert_eq!(i == j, a == b);
             }
         }
+        // Each status maps to distinct factory availability.
+        assert_eq!(
+            built_id(build_tts_client(cfg_with("speech-noop", None))),
+            "speech-noop"
+        );
+        assert_kokoro_factory(
+            "kokoro-local",
+            build_tts_client(cfg_with("kokoro-local", None)),
+        );
+        let unsupported = unsupported_msg(build_tts_client(cfg_with("moss-nano-local", None)));
+        assert!(
+            unsupported.starts_with("moss-nano-local: "),
+            "{unsupported}"
+        );
     }
 
     // ---- merged_base_url ----
@@ -1060,15 +1159,22 @@ mod tdd_w002_tests {
         assert_eq!(&bytes[8..12], b"WAVE");
     }
 
-    #[test]
-    fn noop_with_explicit_kind_and_unknown_id_builds() {
-        assert_eq!(
-            built_id(build_tts_client(cfg_with(
-                "my-silence",
-                Some(TtsProviderKind::Noop)
-            ))),
-            "my-silence"
-        );
+    #[tokio::test]
+    async fn noop_with_explicit_kind_and_unknown_id_builds() {
+        let client = build_tts_client(cfg_with("my-silence", Some(TtsProviderKind::Noop)))
+            .expect("explicit noop kind builds");
+        assert_eq!(client.id(), "my-silence");
+        let audio = collect_audio(
+            client
+                .synthesize("hello", "", &crate::types::SynthesizeOptions::default())
+                .await
+                .expect("noop synthesize"),
+        )
+        .await;
+        assert_eq!(audio.len(), 44, "empty WAV is header only");
+        assert_eq!(&audio[0..4], b"RIFF");
+        assert_eq!(&audio[8..12], b"WAVE");
+        assert_eq!(u32::from_le_bytes(audio[40..44].try_into().unwrap()), 0);
     }
 
     #[test]
@@ -1087,22 +1193,88 @@ mod tdd_w002_tests {
         assert_eq!(msg, "ghost-provider: no port exists");
     }
 
-    #[test]
-    fn explicit_remote_family_fallbacks_build_with_unknown_id() {
-        let kinds = [
-            TtsProviderKind::VoicevoxFamily,
-            TtsProviderKind::Player2,
-            TtsProviderKind::OpenRouterAudio,
-        ];
-        for kind in kinds {
-            let mut cfg = cfg_with("custom-remote", Some(kind));
-            cfg.api_key = Some("test-key".to_owned());
-            assert_eq!(
-                built_id(build_tts_client(cfg)),
-                "custom-remote",
-                "kind {kind:?}"
-            );
-        }
+    #[tokio::test]
+    async fn explicit_remote_family_fallbacks_build_with_unknown_id() {
+        use crate::test_http::{MockHttpServer, MockResponse};
+        use crate::types::SynthesizeOptions;
+        use crate::wav::wav_from_pcm16;
+
+        let wav = wav_from_pcm16(&[1, 0, 255, 127], 24_000, 1);
+
+        // VoicevoxFamily: audio_query then synthesis.
+        let vox = MockHttpServer::start([
+            MockResponse::json(200, r#"{"kana":"テスト"}"#),
+            MockResponse::bytes(200, "audio/wav", wav.as_slice()),
+        ])
+        .await;
+        let mut cfg = cfg_with("custom-remote", Some(TtsProviderKind::VoicevoxFamily));
+        cfg.base_url = Some(vox.base_url());
+        let client = build_tts_client(cfg).expect("voicevox family builds");
+        assert_eq!(client.id(), "custom-remote");
+        assert_eq!(
+            collect_audio(
+                client
+                    .synthesize("hello", "37", &SynthesizeOptions::default())
+                    .await
+                    .expect("voicevox synthesize"),
+            )
+            .await,
+            wav
+        );
+        let requests = vox.requests();
+        assert_eq!(requests.len(), 2);
+        assert_eq!(requests[0].path, "/audio_query?speaker=37&text=hello");
+        assert_eq!(requests[1].path, "/synthesis?speaker=37");
+        assert_eq!(requests[1].body_json()["kana"], "テスト");
+
+        // Player2: /tts/speak JSON base64 response.
+        let p2 = MockHttpServer::start([MockResponse::json(200, r#"{"data":"AQID"}"#)]).await;
+        let mut cfg = cfg_with("custom-remote", Some(TtsProviderKind::Player2));
+        cfg.base_url = Some(p2.base_url());
+        cfg.api_key = Some("test-key".to_owned());
+        let client = build_tts_client(cfg).expect("player2 builds");
+        assert_eq!(client.id(), "custom-remote");
+        assert_eq!(
+            collect_audio(
+                client
+                    .synthesize("hello", "voice", &SynthesizeOptions::default())
+                    .await
+                    .expect("player2 synthesize"),
+            )
+            .await,
+            [1, 2, 3]
+        );
+        let requests = p2.requests();
+        assert_eq!(requests[0].method, "POST");
+        assert_eq!(requests[0].path, "/tts/speak");
+        assert_eq!(requests[0].body_json()["text"], "hello");
+
+        // OpenRouterAudio: chat completions SSE audio delta wrapped to WAV.
+        let or = MockHttpServer::start([MockResponse::sse(concat!(
+            r#"data: {"choices":[{"delta":{"audio":{"data":"AQIDBA=="}}}]}"#,
+            "\n\ndata: [DONE]\n\n"
+        ))])
+        .await;
+        let mut cfg = cfg_with("custom-remote", Some(TtsProviderKind::OpenRouterAudio));
+        cfg.base_url = Some(or.base_url());
+        cfg.api_key = Some("test-key".to_owned());
+        let client = build_tts_client(cfg).expect("openrouter builds");
+        assert_eq!(client.id(), "custom-remote");
+        let audio = collect_audio(
+            client
+                .synthesize("hello", "", &SynthesizeOptions::default())
+                .await
+                .expect("openrouter synthesize"),
+        )
+        .await;
+        assert_eq!(&audio[..4], b"RIFF");
+        assert_eq!(&audio[8..12], b"WAVE");
+        assert_eq!(&audio[44..], &[1, 2, 3, 4]);
+        let requests = or.requests();
+        assert_eq!(requests[0].path, "/chat/completions");
+        let body = requests[0].body_json();
+        assert_eq!(body["stream"], true);
+        assert_eq!(body["modalities"][0], "text");
     }
 
     #[test]
@@ -1274,8 +1446,37 @@ mod tdd_w002_tests {
     #[cfg(feature = "kokoro")]
     #[test]
     fn kokoro_local_builds_or_reports_missing_model() {
-        let cfg = cfg_with("kokoro-local", None);
-        assert_kokoro_factory("kokoro-local", build_tts_client_with_voice(cfg, "af_heart"));
+        struct EnvGuard(Option<std::ffi::OsString>);
+        impl Drop for EnvGuard {
+            fn drop(&mut self) {
+                match &self.0 {
+                    Some(value) => std::env::set_var("AIRI_QT_KOKORO_MODEL", value),
+                    None => std::env::remove_var("AIRI_QT_KOKORO_MODEL"),
+                }
+            }
+        }
+        let dir = tempfile::tempdir().expect("tempdir");
+        let missing = dir.path().join("kokoro-v1.0.onnx");
+        let guard = EnvGuard(std::env::var_os("AIRI_QT_KOKORO_MODEL"));
+        std::env::set_var("AIRI_QT_KOKORO_MODEL", &missing);
+
+        let err = match build_tts_client_with_voice(cfg_with("kokoro-local", None), "af_heart") {
+            Err(SpeechError::Provider(message)) => message,
+            Err(other) => panic!("expected missing-model Provider error, got {other:?}"),
+            Ok(_) => panic!("missing Kokoro model must not build with auto-download disabled"),
+        };
+        assert_eq!(
+            err,
+            format!(
+                "kokoro model not found at {} and auto-download disabled",
+                missing.display()
+            )
+        );
+        std::fs::write(&missing, b"placeholder").expect("write placeholder model");
+        let client = build_tts_client_with_voice(cfg_with("kokoro-local", None), "af_heart")
+            .expect("seeded Kokoro builds once model file exists");
+        assert_eq!(client.id(), "kokoro-local");
+        drop(guard);
     }
 
     #[cfg(not(feature = "kokoro"))]
@@ -1426,8 +1627,9 @@ mod tdd_w002_tests {
 
     // ---- whole-catalog sweep ----
 
-    #[test]
-    fn every_catalog_entry_builds_or_reports_unsupported() {
+    #[tokio::test]
+    async fn every_catalog_entry_builds_or_reports_unsupported() {
+        use crate::types::SynthesizeOptions;
         for def in TTS_PROVIDER_DEFS {
             let cfg = TtsProviderConfig {
                 id: def.id.to_owned(),
@@ -1445,11 +1647,37 @@ mod tdd_w002_tests {
                     assert_eq!(msg, format!("{}: {}", def.id, def.note));
                 }
                 TtsProviderKind::KokoroLocal => assert_kokoro_factory(def.id, res),
+                TtsProviderKind::Noop => {
+                    let client = res.unwrap_or_else(|e| {
+                        panic!("{}: expected Ok, got {e:?}", def.id);
+                    });
+                    assert_eq!(client.id(), def.id);
+                    let audio = collect_audio(
+                        client
+                            .synthesize("hello", "", &SynthesizeOptions::default())
+                            .await
+                            .unwrap_or_else(|e| {
+                                panic!("{}: noop synthesize failed: {e:?}", def.id)
+                            }),
+                    )
+                    .await;
+                    assert_eq!(audio.len(), 44, "{}: empty WAV is header only", def.id);
+                }
                 _ => {
                     let client = res.unwrap_or_else(|e| {
                         panic!("{}: expected Ok, got {e:?}", def.id);
                     });
                     assert_eq!(client.id(), def.id);
+                    let err = client
+                        .synthesize("", "37", &SynthesizeOptions::default())
+                        .await
+                        .err()
+                        .unwrap_or_else(|| panic!("{}: empty text must be rejected", def.id));
+                    assert!(
+                        matches!(&err, SpeechError::InvalidConfig(m) if m == "cannot synthesize empty text"),
+                        "{}: unexpected error {err:?}",
+                        def.id
+                    );
                 }
             }
         }

@@ -153,10 +153,24 @@ mod tdd_w015_tests {
 
     // ---- id / full_url ----
 
-    #[test]
-    fn id_returns_configured_id() {
+    #[tokio::test]
+    async fn id_returns_configured_id() {
         let c = make_client("https://api.example.com/v1".into());
         assert_eq!(c.id(), "openai-test");
+        let server = MockHttpServer::start([MockResponse::text(503, "busy")]).await;
+        let c = make_client(server.base_url());
+        let err = c
+            .synthesize("hi", "v", &SynthesizeOptions::default())
+            .await
+            .err()
+            .expect("503 must not produce audio");
+        let SpeechError::Provider(message) = err else {
+            panic!("expected provider error");
+        };
+        assert!(
+            message.contains("openai-test answered 503 for audio/speech"),
+            "{message}"
+        );
     }
 
     #[test]

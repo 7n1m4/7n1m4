@@ -45,7 +45,7 @@ mod tdd_w008_tests {
     use futures_util::{StreamExt, TryStreamExt};
 
     async fn drain(
-        synth: &NoopSynthesizer,
+        synth: &dyn SpeechSynthesizer,
         text: &str,
         voice: &str,
         options: &SynthesizeOptions,
@@ -74,28 +74,75 @@ mod tdd_w008_tests {
         ])
     }
 
-    #[test]
-    fn new_preserves_nonempty_id() {
+    #[tokio::test]
+    async fn new_preserves_nonempty_id() {
+        let synth = crate::build_tts_client(crate::TtsProviderConfig {
+            id: "speech-noop".to_string(),
+            ..Default::default()
+        })
+        .expect("catalog speech-noop registers");
+        assert_eq!(synth.id(), "speech-noop");
+        let bytes = drain(synth.as_ref(), "hello", "", &SynthesizeOptions::default()).await;
+        assert_eq!(bytes.len(), 44);
+        assert_eq!(&bytes[0..4], b"RIFF");
+
         let synth = NoopSynthesizer::new("speech-noop".to_string());
         assert_eq!(synth.id(), "speech-noop");
     }
 
-    #[test]
-    fn new_preserves_empty_id() {
+    #[tokio::test]
+    async fn new_preserves_empty_id() {
+        // An empty id is only accepted when the family is stated explicitly.
+        let err = crate::build_tts_client(crate::TtsProviderConfig::default())
+            .err()
+            .expect("empty id without a kind is unknown");
+        assert!(
+            matches!(&err, crate::SpeechError::InvalidConfig(m) if m == "unknown speech provider id: "),
+            "{err:?}"
+        );
+        let synth = crate::build_tts_client(crate::TtsProviderConfig {
+            kind: Some(crate::TtsProviderKind::Noop),
+            ..Default::default()
+        })
+        .expect("explicit noop kind with empty id registers");
+        assert_eq!(synth.id(), "");
+        let bytes = drain(synth.as_ref(), "hello", "", &SynthesizeOptions::default()).await;
+        assert_eq!(bytes.len(), 44);
+
         let synth = NoopSynthesizer::new(String::new());
         assert_eq!(synth.id(), "");
     }
 
-    #[test]
-    fn new_preserves_arbitrary_id_verbatim() {
+    #[tokio::test]
+    async fn new_preserves_arbitrary_id_verbatim() {
         for id in ["x", "  padded  ", "Speech-Noop/V2", "noop-🎧"] {
+            let synth = crate::build_tts_client(crate::TtsProviderConfig {
+                id: id.to_string(),
+                kind: Some(crate::TtsProviderKind::Noop),
+                ..Default::default()
+            })
+            .expect("explicit noop kind selects any id verbatim");
+            assert_eq!(synth.id(), id);
+            let bytes = drain(synth.as_ref(), "hello", "", &SynthesizeOptions::default()).await;
+            assert_eq!(bytes.len(), 44, "noop synthesis for {id:?}");
+
             let synth = NoopSynthesizer::new(id.to_string());
             assert_eq!(synth.id(), id);
         }
     }
 
-    #[test]
-    fn degraded_reason_defaults_to_none() {
+    #[tokio::test]
+    async fn degraded_reason_defaults_to_none() {
+        let synth = crate::build_tts_client(crate::TtsProviderConfig {
+            id: "speech-noop".to_string(),
+            ..Default::default()
+        })
+        .expect("catalog speech-noop registers");
+        assert_eq!(synth.degraded_reason(), None);
+        let bytes = drain(synth.as_ref(), "hello", "", &SynthesizeOptions::default()).await;
+        assert_eq!(bytes.len(), 44);
+        assert_eq!(synth.degraded_reason(), None, "successful noop stays healthy");
+
         let synth = NoopSynthesizer::new("speech-noop".to_string());
         assert_eq!(synth.degraded_reason(), None);
     }
@@ -221,8 +268,7 @@ mod tdd_w008_tests {
 
     #[tokio::test]
     async fn synthesizes_through_trait_object() {
-        let synth: Box<dyn SpeechSynthesizer> =
-            Box::new(NoopSynthesizer::new("speech-noop".to_string()));
+        let synth: Box<dyn SpeechSynthesizer> = Box::new(NoopSynthesizer::new("speech-noop".to_string()));
         assert_eq!(synth.id(), "speech-noop");
         assert_eq!(synth.degraded_reason(), None);
         let stream = synth
@@ -234,7 +280,15 @@ mod tdd_w008_tests {
             .await
             .expect("noop stream must not error");
         assert_eq!(chunks.len(), 1);
-        assert_eq!(chunks[0].len(), 44);
-        assert_eq!(&chunks[0][0..4], b"RIFF");
+        let wav = &chunks[0];
+        assert_eq!(wav.len(), 44);
+        assert_eq!(&wav[0..4], b"RIFF");
+        assert_eq!(u32_at(wav, 4), 36, "RIFF size covers the header only");
+        assert_eq!(&wav[8..12], b"WAVE");
+        assert_eq!(&wav[12..16], b"fmt ");
+        assert_eq!(u16_at(wav, 22), 1, "mono");
+        assert_eq!(u32_at(wav, 24), 24_000, "sample rate");
+        assert_eq!(&wav[36..40], b"data");
+        assert_eq!(u32_at(wav, 40), 0, "no PCM payload");
     }
 }

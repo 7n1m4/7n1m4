@@ -256,10 +256,20 @@ mod tdd_w020_tests {
         );
     }
 
-    #[test]
-    fn id_returns_stored_id() {
+    #[tokio::test]
+    async fn id_returns_stored_id() {
         let c = client("http://x".to_string());
         assert_eq!(c.id(), "voicevox-test");
+        // The stored id picks the VOICEVOX family name used in provider errors.
+        let server = MockHttpServer::start([MockResponse::text(500, "engine down")]).await;
+        let c = client(server.base_url());
+        let err = c
+            .synthesize("hello", "3", &SynthesizeOptions::default())
+            .await
+            .err()
+            .expect("500 must error");
+        assert!(matches!(&err, SpeechError::Provider(m) if m.contains("VOICEVOX answered 500")), "{err:?}");
+        assert_eq!(server.requests().len(), 1, "synthesis stops after audio_query");
     }
 
     #[test]

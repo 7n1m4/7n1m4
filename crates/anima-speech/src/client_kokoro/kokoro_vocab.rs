@@ -344,13 +344,16 @@ mod tdd_w010_tests {
 
     #[test]
     fn binary_search_by_id_finds_every_entry() {
-        // Consumer-side invariant: table is sorted by id, so binary search works.
+        // Consumer-side invariant: table is sorted by id, so binary search works
+        // and decodes each id back to its glyph.
         for &(ch, id) in PHONEME_VOCAB {
             let idx = PHONEME_VOCAB
                 .binary_search_by_key(&id, |&(_, i)| i)
                 .expect("id must be binary-searchable");
             assert_eq!(PHONEME_VOCAB[idx], (ch, id));
+            assert_eq!(char_at_id(id), Some(ch), "id {id} decodes to its glyph");
         }
         assert!(PHONEME_VOCAB.binary_search_by_key(&174, |&(_, i)| i).is_err());
+        assert_eq!(char_at_id(174), None);
     }
 }

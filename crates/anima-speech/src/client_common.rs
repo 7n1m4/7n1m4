@@ -172,10 +172,11 @@ mod tdd_w007_tests {
             url_join("https://api.example.com", "v1/audio/speech"),
             "https://api.example.com/v1/audio/speech"
         );
-    }
-
-    #[test]
-    fn url_join_keeps_single_slash_when_base_ends_with_slash() {
+        assert_eq!(
+            url_join("http://127.0.0.1:9000", "health"),
+            "http://127.0.0.1:9000/health"
+        );
+        // A trailing slash on the base must not add a second separator.
         assert_eq!(
             url_join("https://api.example.com/api/", "v1/audio"),
             "https://api.example.com/api/v1/audio"
@@ -195,18 +196,6 @@ mod tdd_w007_tests {
             url_join("https://api.example.com/api/", "/v1/audio"),
             "https://api.example.com/api//v1/audio"
         );
-    }
-
-    #[test]
-    fn url_join_neither_slash_exactly_one_separator() {
-        assert_eq!(
-            url_join("http://127.0.0.1:9000", "health"),
-            "http://127.0.0.1:9000/health"
-        );
-    }
-
-    #[test]
-    fn url_join_both_slashes_join_without_triple_slash() {
         // Base already ends with '/' and path starts with '/' -> exactly two.
         assert_eq!(
             url_join("http://host/base/", "/path"),
@@ -254,15 +243,12 @@ mod tdd_w007_tests {
     // ---- truncate -------------------------------------------------------
 
     #[test]
-    fn truncate_shorter_than_max_is_unchanged() {
-        assert_eq!(truncate("hello", 10), "hello");
-        assert_eq!(truncate("hello", 5), "hello");
-    }
-
-    #[test]
     fn truncate_exact_max_is_unchanged_without_ellipsis() {
         assert_eq!(truncate("abcde", 5), "abcde");
         assert_eq!(truncate("ééé", 3), "ééé");
+        // Shorter-than-limit input stays unchanged without an ellipsis.
+        assert_eq!(truncate("hello", 10), "hello");
+        assert_eq!(truncate("hi", 5), "hi");
     }
 
     #[test]
@@ -281,10 +267,6 @@ mod tdd_w007_tests {
     #[test]
     fn truncate_max_zero_with_empty_text_is_empty() {
         assert_eq!(truncate("", 0), "");
-    }
-
-    #[test]
-    fn truncate_empty_text_with_positive_max_is_empty() {
         assert_eq!(truncate("", 5), "");
         assert_eq!(truncate("", 1), "");
     }

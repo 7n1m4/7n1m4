@@ -145,8 +145,8 @@ mod tdd_w003_tests {
         assert_ne!(format!("{io_err:?}"), format!("{provider_err:?}"));
     }
 
-    #[test]
-    fn debug_string_variants_name_the_variant_and_show_payload() {
+    #[tokio::test]
+    async fn debug_string_variants_name_the_variant_and_show_payload() {
         let cases: [(String, &str); 5] = [
             (
                 format!("{:?}", SpeechError::InvalidConfig("bad-voice".to_owned())),
@@ -172,6 +172,28 @@ mod tdd_w003_tests {
         for (debug, expected) in cases {
             assert_eq!(debug, expected);
         }
+
+        // A real provider failure logs useful variant context without leaking the key.
+        let server = MockHttpServer::start([MockResponse::text(401, "bad key")]).await;
+        let client = crate::build_tts_client(crate::TtsProviderConfig {
+            id: "openai-audio-speech".into(),
+            api_key: Some("sk-super-secret-key".into()),
+            base_url: Some(server.base_url()),
+            ..Default::default()
+        })
+        .expect("build loopback speech client");
+        let err = match client
+            .synthesize("hello", "alloy", &crate::SynthesizeOptions::default())
+            .await
+        {
+            Err(err) => err,
+            Ok(_) => panic!("401 must not yield an audio stream"),
+        };
+        let debug = format!("{err:?}");
+        assert!(debug.starts_with("Provider("), "{debug}");
+        assert!(debug.contains("401"), "{debug}");
+        assert!(!debug.contains("sk-super-secret-key"), "{debug}");
+        assert!(!err.to_string().contains("sk-super-secret-key"));
     }
 
     #[test]
@@ -183,8 +205,8 @@ mod tdd_w003_tests {
         assert_eq!(err.to_string(), "provider error: line one\nline \"two\"");
     }
 
-    #[test]
-    fn string_variants_have_no_error_source() {
+    #[tokio::test]
+    async fn string_variants_have_no_error_source() {
         let cases = [
             SpeechError::InvalidConfig("cfg".to_owned()),
             SpeechError::UnsupportedProvider("nope".to_owned()),
@@ -198,11 +220,39 @@ mod tdd_w003_tests {
                 std::error::Error::source(err).is_none(),
                 "string variant must not expose a source: {err:?}"
             );
+            assert!(
+                !err.to_string().is_empty(),
+                "string variant must still carry actionable text"
+            );
         }
+
+        // Local failures retain their OS cause in the displayed message even without a source.
+        let io_err = std::io::Error::new(std::io::ErrorKind::NotFound, "model.bin missing");
+        let local = SpeechError::from(io_err);
+        assert!(std::error::Error::source(&local).is_none());
+        assert!(
+            local.to_string().contains("model.bin missing"),
+            "display must retain the OS cause: {local}"
+        );
+
+        // Transport failures expose the underlying reqwest error for diagnostics.
+        let server = MockHttpServer::start([MockResponse::drop_connection()]).await;
+        let reqwest_err = reqwest::Client::new()
+            .get(server.url("/drop"))
+            .send()
+            .await
+            .expect_err("dropped connection must fail");
+        let transport = SpeechError::from(reqwest_err);
+        assert!(
+            std::error::Error::source(&transport)
+                .and_then(|source| source.downcast_ref::<reqwest::Error>())
+                .is_some(),
+            "transport must expose its reqwest cause: {transport:?}"
+        );
     }
 
-    #[test]
-    fn speech_error_is_usable_as_dyn_error_and_downcasts_back() {
+    #[tokio::test]
+    async fn speech_error_is_usable_as_dyn_error_and_downcasts_back() {
         fn assert_send_sync_static<T: Send + Sync + 'static>() {}
         assert_send_sync_static::<SpeechError>();
 
@@ -220,12 +270,59 @@ mod tdd_w003_tests {
             boxed_io.downcast_ref::<SpeechError>(),
             Some(SpeechError::Io(payload)) if payload == "io: disk full"
         ));
+
+        // The app boundary: a real provider rejection boxes into a typed error.
+        let server = MockHttpServer::start([MockResponse::text(500, "server down")]).await;
+        let client = crate::build_tts_client(crate::TtsProviderConfig {
+            id: "openai-audio-speech".into(),
+            api_key: Some("test-key".into()),
+            base_url: Some(server.base_url()),
+            ..Default::default()
+        })
+        .expect("build loopback speech client");
+        let boxed: Box<dyn std::error::Error> = match client
+            .synthesize("hello", "alloy", &crate::SynthesizeOptions::default())
+            .await
+        {
+            Err(err) => Box::new(err),
+            Ok(_) => panic!("500 must not yield an audio stream"),
+        };
+        assert!(
+            boxed
+                .to_string()
+                .starts_with("provider error: openai-audio-speech answered 500 for audio/speech: "),
+            "{boxed}"
+        );
+        assert!(boxed.downcast_ref::<SpeechError>().is_some());
     }
 
-    #[test]
-    fn question_mark_converts_speech_error_into_boxed_dyn_error() {
+    #[tokio::test]
+    async fn question_mark_converts_speech_error_into_boxed_dyn_error() {
         let err = boxed_provider_error().expect_err("helper must surface the provider error");
         assert_eq!(err.to_string(), "provider error: upstream exploded");
+        assert!(err.downcast_ref::<SpeechError>().is_some());
+
+        // A real provider failure through `?` reaches the UI with an intelligible message.
+        async fn synthesize(
+            client: std::sync::Arc<dyn crate::SpeechSynthesizer>,
+        ) -> Result<crate::types::AudioStream, Box<dyn std::error::Error>> {
+            Ok(client
+                .synthesize("hello", "alloy", &crate::SynthesizeOptions::default())
+                .await?)
+        }
+        let server = MockHttpServer::start([MockResponse::text(503, "busy")]).await;
+        let client = crate::build_tts_client(crate::TtsProviderConfig {
+            id: "openai-audio-speech".into(),
+            api_key: Some("test-key".into()),
+            base_url: Some(server.base_url()),
+            ..Default::default()
+        })
+        .expect("build loopback speech client");
+        let err = synthesize(client).await.err().expect("503 must surface");
+        assert_eq!(
+            err.to_string(),
+            "provider error: openai-audio-speech answered 503 for audio/speech: busy"
+        );
         assert!(err.downcast_ref::<SpeechError>().is_some());
     }
 
@@ -256,21 +353,33 @@ mod tdd_w003_tests {
 
     #[test]
     fn from_io_error_from_kind_uses_std_error_display_text() {
-        let io_err = io::Error::from(io::ErrorKind::NotFound);
-        let expected_io_display = io_err.to_string();
-        assert!(
-            !expected_io_display.is_empty(),
-            "std io::Error from a kind must have display text to embed"
-        );
-        let err = SpeechError::from(io_err);
-        assert_eq!(
-            io_payload(&err),
-            Some(format!("io: {expected_io_display}").as_str())
-        );
-        assert_eq!(
-            err.to_string(),
-            format!("io error: io: {expected_io_display}")
-        );
+        for kind in [
+            io::ErrorKind::NotFound,
+            io::ErrorKind::PermissionDenied,
+            io::ErrorKind::ConnectionRefused,
+        ] {
+            let io_err = io::Error::from(kind);
+            let expected_io_display = io_err.to_string();
+            assert!(
+                !expected_io_display.is_empty(),
+                "std io::Error from {kind:?} must have display text to embed"
+            );
+            let err = SpeechError::from(io_err);
+            let shown = err.to_string();
+            assert_eq!(
+                io_payload(&err),
+                Some(format!("io: {expected_io_display}").as_str())
+            );
+            assert_eq!(shown, format!("io error: io: {expected_io_display}"));
+            assert!(
+                !shown.starts_with("io error: io: io:"),
+                "kind-only error must not double the prefix: {shown}"
+            );
+            assert!(
+                shown.len() > "io error: io: ".len(),
+                "diagnostic must carry the OS text: {shown}"
+            );
+        }
     }
 
     #[test]
@@ -341,7 +450,27 @@ mod tdd_w003_tests {
 
     #[tokio::test]
     async fn from_reqwest_drop_connection_becomes_transport_with_source() {
-        let server = MockHttpServer::start([MockResponse::drop_connection()]).await;
+        // Merge of `question_mark_converts_reqwest_error_into_transport`:
+        // cover the async `?` conversion path in one witness.
+        async fn fetch(url: String) -> Result<reqwest::Response, SpeechError> {
+            let response = reqwest::Client::new().get(url).send().await?;
+            Ok(response)
+        }
+
+        let server = MockHttpServer::start([
+            MockResponse::drop_connection(),
+            MockResponse::drop_connection(),
+        ])
+        .await;
+        let q_err = fetch(server.url("/drop-me"))
+            .await
+            .expect_err("dropped connection must surface through `?`");
+        assert!(matches!(&q_err, SpeechError::Transport(_)));
+        assert!(q_err.to_string().starts_with("transport error: "));
+        assert!(std::error::Error::source(&q_err)
+            .and_then(|source| source.downcast_ref::<reqwest::Error>())
+            .is_some());
+
         let reqwest_err = reqwest::Client::new()
             .get(server.url("/audio/speech"))
             .send()
@@ -364,24 +493,6 @@ mod tdd_w003_tests {
         );
         assert_eq!(source.to_string(), expected_underlying);
         assert!(format!("{err:?}").starts_with("Transport("));
-    }
-
-    #[tokio::test]
-    async fn question_mark_converts_reqwest_error_into_transport() {
-        async fn fetch(url: String) -> Result<reqwest::Response, SpeechError> {
-            let response = reqwest::Client::new().get(url).send().await?;
-            Ok(response)
-        }
-
-        let server = MockHttpServer::start([MockResponse::drop_connection()]).await;
-        let err = fetch(server.url("/drop-me"))
-            .await
-            .expect_err("dropped connection must surface");
-        assert!(matches!(&err, SpeechError::Transport(_)));
-        assert!(err.to_string().starts_with("transport error: "));
-        assert!(std::error::Error::source(&err)
-            .and_then(|source| source.downcast_ref::<reqwest::Error>())
-            .is_some());
     }
 
     #[tokio::test]
