@@ -8,6 +8,8 @@ combines the interface and runtime in one Rust application using [Rune](https://
 
 ## Rust preview on Linux
 
+<img width="1493" height="640" alt="image" src="https://github.com/user-attachments/assets/543333c3-4a81-48e6-8cf9-063580cef1f0" />
+
 Use a native Wayland session and an isolated, disposable profile. From the
 workspace root, with Rust, the native build toolchain and audio libraries installed:
 
