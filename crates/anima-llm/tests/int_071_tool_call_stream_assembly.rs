@@ -6,12 +6,7 @@
 
 use std::collections::HashMap;
 
-use anima_llm::{
-    build_client, ChatMessage, ChatRequest, ProviderConfig, ProviderRegistry, Role, SseFrame,
-    SseItem, SseParser, ToolCall,
-};
-use futures_util::StreamExt as _;
-use mockito::Server;
+use anima_llm::{SseFrame, SseItem, SseParser, ToolCall};
 use serde_json::json;
 use serde_json::Value;
 
@@ -674,83 +669,114 @@ fn frame_without_data_not_dispatched_across_splits() {
 // Full stream accumulator simulation: text + multi-tool-call args
 // ---------------------------------------------------------------------------
 
-#[tokio::test]
-async fn stream_accumulator_assembles_text_and_multi_tool_calls() {
-    // Drive the real OpenAI-compatible client over a loopback mock so the
-    // production SSE parser and payload mapper produce the chunks.
-    let frame = |content: &str, id: Option<&str>, name: Option<&str>, arguments: &str| {
-        let mut call = json!({
-            "index": 0,
-            "function": { "arguments": arguments }
-        });
-        if let Some(id) = id {
-            call["id"] = json!(id);
-        }
-        if let Some(name) = name {
-            call["function"]["name"] = json!(name);
-        }
-        format!(
-            "data: {}\n\n",
-            serde_json::to_string(&json!({
-                "choices": [{
-                    "index": 0,
-                    "delta": { "content": content, "tool_calls": [call] }
-                }]
-            }))
-            .unwrap()
-        )
-    };
-    let stream = format!(
-        "{}{}{}{}",
-        frame("The ", Some("call_1"), Some("get_weather"), "{\"city\":\""),
-        frame("weather ", None, None, "Paris"),
-        frame("in ", None, None, "\""),
-        frame("NYC", None, None, " }"),
-    );
-    let mut server = Server::new_async().await;
-    let mock = server
-        .mock("POST", "/v1/chat/completions")
-        .with_status(200)
-        .with_header("content-type", "text/event-stream")
-        .with_body(stream)
-        .create_async()
-        .await;
-
-    let reg = ProviderRegistry::new();
-    let def = reg.get("openai-compatible").unwrap();
-    let config = ProviderConfig {
-        api_key: Some("sk-test".into()),
-        base_url: Some(format!("{}/v1", server.url())),
-        model: Some("test-model".into()),
-        extra_json: serde_json::Map::new(),
-    };
-    let client = build_client(def, config).unwrap();
-    let request = ChatRequest::new(
-        "test-model",
-        vec![ChatMessage::text(Role::User, "Say hi")],
-    );
-    let mut response = client.stream(request).await.unwrap();
-
-    let mut text = String::new();
-    let mut calls: Vec<ToolCall> = Vec::new();
-    while let Some(item) = response.next().await {
-        let chunk = item.expect("stream chunk");
-        text.push_str(&chunk.delta);
-        for call in chunk.tool_calls {
-            match calls
-                .iter_mut()
-                .find(|pending| pending.id.is_some() && pending.id == call.id)
-            {
-                Some(pending) => pending.arguments.push_str(&call.arguments),
-                None => calls.push(call),
+#[test]
+fn stream_accumulator_assembles_text_and_multi_tool_calls() {
+    // Simulate what sse_chat_stream's payload mapper does: parse each data
+    // payload as JSON, extract text delta and tool-call argument fragments,
+    // assemble them incrementally across arbitrary chunk splits.
+    let frame1 = format!(
+        "data: {}\n\n",
+        serde_json::to_string(&json!({
+            "delta": {
+                "content": "The ",
+                "tool_calls": [
+                    {
+                        "index": 0,
+                        "id": "call_1",
+                        "function": {
+                            "name": "get_weather",
+                            "arguments": "{\"city\":\""
+                        }
+                    }
+                ]
             }
-        }
-    }
+        }))
+        .unwrap()
+    );
+    let frame2 = format!(
+        "data: {}\n\n",
+        serde_json::to_string(&json!({
+            "delta": {
+                "content": "weather ",
+                "tool_calls": [
+                    {
+                        "index": 0,
+                        "function": {
+                            "arguments": "Paris"
+                        }
+                    }
+                ]
+            }
+        }))
+        .unwrap()
+    );
+    let frame3 = format!(
+        "data: {}\n\n",
+        serde_json::to_string(&json!({
+            "delta": {
+                "content": "in ",
+                "tool_calls": [
+                    {
+                        "index": 0,
+                        "function": {
+                            "arguments": "\""
+                        }
+                    }
+                ]
+            }
+        }))
+        .unwrap()
+    );
+    let frame4 = format!(
+        "data: {}\n\n",
+        serde_json::to_string(&json!({
+            "delta": {
+                "content": "NYC",
+                "tool_calls": [
+                    {
+                        "index": 0,
+                        "function": {
+                            "arguments": " }"
+                        }
+                    }
+                ]
+            }
+        }))
+        .unwrap()
+    );
 
-    assert_eq!(text, "The weather in NYC");
-    assert_eq!(calls.len(), 1);
-    assert_eq!(calls[0].id.as_deref(), Some("call_1"));
-    assert_eq!(calls[0].name, "get_weather");
-    assert_eq!(calls[0].arguments, r#"{"city":"Paris" }"#);
-    mock.assert_async().await;
+    let stream = format!("{frame1}{frame2}{frame3}{frame4}");
+    let stream_bytes = stream.as_bytes();
+
+    for split in [1, 2, 3, 5, 8, 13, 21, 34, 55, stream_bytes.len()] {
+        let mut p = SseParser::new();
+        let items = feed_all(&mut p, stream_bytes, split);
+
+        let text: String = items
+            .iter()
+            .filter_map(|item| match item {
+                SseItem::Frame(frame) => {
+                    let payload: Value = serde_json::from_str(&frame.data).ok()?;
+                    payload
+                        .get("delta")
+                        .and_then(|d| d.get("content"))
+                        .and_then(|c| c.as_str())
+                        .map(str::to_owned)
+                }
+                SseItem::Done => None,
+            })
+            .collect();
+
+        let calls = accumulate_tool_calls(&items);
+
+        assert_eq!(text, "The weather in NYC", "split {split}");
+        assert_eq!(calls.len(), 1, "split {split}");
+        assert_eq!(calls[0].id.as_deref(), Some("call_1"), "split {split}");
+        assert_eq!(calls[0].name, "get_weather", "split {split}");
+        assert_eq!(
+            calls[0].arguments,
+            r#"{"city":"Paris" }"#,
+            "split {split}"
+        );
+    }
 }

@@ -320,10 +320,6 @@ mod tests {
     fn handles_unclosed_quote_truncation_gracefully() {
         let args = parse_bridge_arguments("query=\"how to parse json in type");
         assert_eq!(args["query"].as_str(), Some("how to parse json in type"));
-
-        let args = parse_bridge_arguments("nickname='Ally");
-        assert_eq!(args["nickname"].as_str(), Some("Ally"));
-        assert_eq!(args.len(), 1);
     }
 
     #[test]
@@ -343,12 +339,8 @@ mod tests {
 
     #[test]
     fn returns_empty_object_when_arguments_cannot_be_parsed_or_are_empty() {
-        for input in ["", "   \n\t\r ", "{}", "{ }", "[]", "{invalid}", "hello world", "===="] {
-            assert!(
-                parse_bridge_arguments(input).is_empty(),
-                "expected empty object for {input:?}"
-            );
-        }
+        assert!(parse_bridge_arguments("").is_empty());
+        assert!(parse_bridge_arguments("   ").is_empty());
     }
 }
 
@@ -408,6 +400,16 @@ mod tdd_w085_tests {
     }
 
     #[test]
+    fn empty_and_unparseable_inputs_return_empty_object() {
+        for input in ["", "   \n\t\r ", "{}", "{ }", "[]", "{invalid}", "hello world", "===="] {
+            assert!(
+                parse_bridge_arguments(input).is_empty(),
+                "expected empty object for {input:?}"
+            );
+        }
+    }
+
+    #[test]
     fn leading_whitespace_json_fast_path_preserves_types_and_nesting() {
         let args = parse_bridge_arguments("  \n {\"count\": 3, \"nested\": {\"ok\": true}}");
         assert_eq!(
@@ -416,4 +418,10 @@ mod tdd_w085_tests {
         );
     }
 
+    #[test]
+    fn unclosed_single_quoted_value_runs_to_eof() {
+        let args = parse_bridge_arguments("nickname='Ally");
+        assert_eq!(args["nickname"].as_str(), Some("Ally"));
+        assert_eq!(args.len(), 1);
+    }
 }
