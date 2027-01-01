@@ -6,6 +6,8 @@
 
 <img width="1493" height="640" alt="image" src="https://github.com/user-attachments/assets/543333c3-4a81-48e6-8cf9-063580cef1f0" />
 
+<img width="1493" height="640" alt="image" src="https://github.com/user-attachments/assets/ded1590f-aad9-4ace-b3f2-42f8c517f29e" />
+
 Use a native Wayland session and an isolated, disposable profile. From the
 workspace root, with Rust, the native build toolchain and audio libraries installed:
 
