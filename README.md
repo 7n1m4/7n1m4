@@ -1,4 +1,4 @@
-> **Under construction.** Anima is experimental and is not a daily driver.
+> **Under construction.** AnimA is experimental and is not a daily driver.
 
 <img width="1493" height="640" alt="image" src="https://github.com/user-attachments/assets/d82c3798-639d-4b2c-a883-9f8da95c66e3" />
 
@@ -12,7 +12,7 @@
 
 <img width="1493" height="640" alt="image" src="https://github.com/user-attachments/assets/1587e0fb-b813-479a-9cb8-75f904826a2d" />
 
-## Project Anima is a cross-platform app for AI characters using [Rune](https://github.com/anomalyco/rune).
+## Project AnimA is a cross-platform app for AI characters using [Rune](https://github.com/anomalyco/rune).
 
 Use a native Wayland session and an isolated, disposable profile. From the
 workspace root, with Rust, the native build toolchain and audio libraries installed:
@@ -22,7 +22,7 @@ cargo run --locked -p anima-app --bin anima -- --profile "$(mktemp -d)"
 ```
 
 Keep the directory path if you want to reopen that preview. Do not point it at
-an installed profile. No Flutter client, Anima service, pairing or gateway is
+an installed profile. No Flutter client, AnimA service, pairing or gateway is
 needed. Rune views call typed runtime operations in the same process. For
 an offscreen preview without a live session, see [the wave cycle skill](./.agents/skills/anima-wave-parity/SKILL.md).
 
