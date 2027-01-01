@@ -263,6 +263,21 @@ mod tdd_w029_tests {
             }
             other => panic!("expected InvalidConfig, got {other:?}"),
         }
+        // The factory entry point propagates the same validation with a key
+        // supplied and no registry default endpoint.
+        let err = match crate::build_client(
+            &crate::ProviderRegistry::new()
+                .get("openai-compatible")
+                .unwrap(),
+            config(Some("sk-test"), None),
+        ) {
+            Ok(_) => panic!("build_client must fail without a base_url"),
+            Err(e) => e,
+        };
+        assert!(
+            matches!(&err, LlmError::InvalidConfig(m) if m == "openai-compatible: base_url is required"),
+            "{err:?}"
+        );
     }
 
     #[tokio::test]
@@ -295,6 +310,17 @@ mod tdd_w029_tests {
                 LlmError::InvalidConfig(msg) => assert_eq!(msg, "openai: api_key is required"),
                 other => panic!("expected InvalidConfig, got {other:?}"),
             }
+        }
+        // The factory entry point propagates the same validation.
+        for key in [None, Some(""), Some("   ")] {
+            let err = match crate::build_client(&def("openai"), config(key, None)) {
+                Ok(_) => panic!("build_client must reject a blank api_key"),
+                Err(e) => e,
+            };
+            assert!(
+                matches!(&err, LlmError::InvalidConfig(m) if m == "openai: api_key is required"),
+                "{err:?}"
+            );
         }
         // Blank key is dropped (not sent) for keyless providers.
         let client = OpenAiCompatibleClient::new(def("lm-studio"), config(Some("  "), None))

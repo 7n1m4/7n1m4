@@ -175,14 +175,7 @@ mod tests {
         assert_eq!(reg.all().len(), 41);
         let mut ids: Vec<&str> = reg.ids().collect();
         ids.sort_unstable();
-        ids.dedup();
-        assert_eq!(ids.len(), 41);
-    }
-
-    #[test]
-    fn registry_manifest_ids_present() {
-        let reg = ProviderRegistry::new();
-        for id in [
+        let mut expected = vec![
             "302-ai",
             "aihubmix",
             "alibaba-cloud",
@@ -224,36 +217,173 @@ mod tests {
             "volcengine-coding-plan",
             "xai",
             "zai",
-        ] {
-            assert!(reg.get(id).is_some(), "missing provider id: {id}");
-        }
+        ];
+        expected.sort_unstable();
+        assert_eq!(ids, expected, "registry ids drifted from the catalog");
     }
 
     #[test]
-    fn every_chat_provider_with_default_base_url_builds() {
+    fn registry_manifest_ids_present() {
         let reg = ProviderRegistry::new();
+        let stored = ProviderConfig {
+            api_key: Some("sk-test".into()),
+            base_url: Some("https://example.invalid/v1".into()),
+            model: Some("test-model".into()),
+            extra_json: serde_json::Map::new(),
+        };
         for def in reg.all() {
-            if !def.compat.chat || def.base_url.is_none() {
+            let found = reg
+                .get(def.id)
+                .unwrap_or_else(|| panic!("missing provider id: {}", def.id));
+            assert_eq!(found.id, def.id);
+            // A stored config must resolve to a client that keeps the row's
+            // identity; chat:false rows resolve to the refusal stub.
+            let client = build_client(def, stored.clone())
+                .unwrap_or_else(|e| panic!("{}: stored config must build: {e:?}", def.id));
+            assert_eq!(client.id(), def.id, "built client lost its id");
+            if !def.compat.chat {
+                assert!(
+                    matches!(def.kind, LlmProviderKind::LocalServer),
+                    "{}: non-chat row must be a local server",
+                    def.id
+                );
+                assert!(
+                    def.compat.note.is_some_and(|note| !note.trim().is_empty()),
+                    "{}: non-chat row lacks an actionable note",
+                    def.id
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn every_chat_provider_with_default_base_url_builds() {
+        use futures_util::StreamExt as _;
+        use mockito::{Matcher, Server};
+
+        let reg = ProviderRegistry::new();
+        let mut defaulted: Vec<&str> = Vec::new();
+        for def in reg.all() {
+            if !def.compat.chat {
                 continue;
             }
+            let Some(base_url) = def.base_url else {
+                continue;
+            };
+            assert!(
+                base_url.starts_with("http://") || base_url.starts_with("https://"),
+                "{}: default endpoint {base_url} is not an absolute URL",
+                def.id
+            );
+            assert!(
+                !base_url.ends_with('/'),
+                "{}: default endpoint {base_url} has a trailing slash",
+                def.id
+            );
             let cfg = ProviderConfig {
                 api_key: Some("sk-test".into()),
                 base_url: None,
                 model: Some("test-model".into()),
                 extra_json: serde_json::Map::new(),
             };
-            let client = build_client(def, cfg);
+            let client = build_client(def, cfg)
+                .unwrap_or_else(|e| panic!("build_client failed for {}: {e:?}", def.id));
+            assert_eq!(client.id(), def.id, "built client lost its registry id");
+            defaulted.push(def.id);
+        }
+        // 38 chat rows minus the five workspace/deployment-scoped rows that
+        // carry no default endpoint.
+        assert_eq!(defaulted.len(), 33, "defaulted rows: {defaulted:?}");
+        for id in [
+            "alibaba-cloud",
+            "azure-ai-foundry",
+            "azure-openai",
+            "cloudflare-workers-ai",
+            "openai-compatible",
+        ] {
             assert!(
-                client.is_ok(),
-                "build_client failed for {}: {:?}",
-                def.id,
-                client.err()
+                reg.get(id).unwrap().base_url.is_none(),
+                "{id} must not carry a default endpoint"
             );
         }
+
+        // Representative keyed and keyless rows: the configured endpoint,
+        // bearer credential and wire body must all reach the request.
+        let mut server = Server::new_async().await;
+        let keyed_mock = server
+            .mock("POST", "/keyed/v1/chat/completions")
+            .match_header("authorization", "Bearer sk-test")
+            .match_body(Matcher::PartialJson(serde_json::json!({
+                "model": "test-model",
+                "stream": true,
+            })))
+            .expect(1)
+            .with_header("content-type", "text/event-stream")
+            .with_body(concat!(
+                "data: {\"choices\":[{\"delta\":{\"content\":\"keyed\"}}]}\n\n",
+                "data: [DONE]\n\n",
+            ))
+            .create_async()
+            .await;
+        let keyless_mock = server
+            .mock("POST", "/keyless/v1/chat/completions")
+            .match_header("authorization", Matcher::Missing)
+            .match_body(Matcher::PartialJson(serde_json::json!({
+                "model": "test-model",
+                "stream": true,
+            })))
+            .expect(1)
+            .with_header("content-type", "text/event-stream")
+            .with_body(concat!(
+                "data: {\"choices\":[{\"delta\":{\"content\":\"keyless\"}}]}\n\n",
+                "data: [DONE]\n\n",
+            ))
+            .create_async()
+            .await;
+
+        let keyed = build_client(
+            reg.get("openai").unwrap(),
+            ProviderConfig {
+                api_key: Some("sk-test".into()),
+                base_url: Some(format!("{}/keyed/v1", server.url())),
+                model: Some("test-model".into()),
+                extra_json: serde_json::Map::new(),
+            },
+        )
+        .unwrap();
+        let keyless = build_client(
+            reg.get("pollinations").unwrap(),
+            ProviderConfig {
+                api_key: None,
+                base_url: Some(format!("{}/keyless/v1", server.url())),
+                model: Some("test-model".into()),
+                extra_json: serde_json::Map::new(),
+            },
+        )
+        .unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            for (client, expected) in [(&keyed, "keyed"), (&keyless, "keyless")] {
+                let req = ChatRequest::new(
+                    "test-model",
+                    vec![ChatMessage::text(Role::User, "ping")],
+                );
+                let mut stream = client.stream(req).await.unwrap();
+                let first = stream.next().await.expect("missing delta").unwrap();
+                assert_eq!(first.delta, expected);
+                assert!(stream.next().await.is_none());
+            }
+        })
+        .await
+        .expect("loopback streams must finish");
+        keyed_mock.assert_async().await;
+        keyless_mock.assert_async().await;
     }
 
-    #[test]
-    fn unknown_provider_with_explicit_configuration_builds() {
+    #[tokio::test]
+    async fn unknown_provider_with_explicit_configuration_builds() {
+        use futures_util::StreamExt as _;
+        use mockito::{Matcher, Server};
+
         let base = *ProviderRegistry::new().get("openai-compatible").unwrap();
         let def = ProviderDef {
             id: "unknown-custom-provider",
@@ -261,17 +391,50 @@ mod tests {
             ..base
         };
         assert!(ProviderRegistry::new().get(def.id).is_none());
+
+        let mut server = Server::new_async().await;
+        let mock = server
+            .mock("POST", "/scoped/v1/chat/completions")
+            .match_header("authorization", "Bearer sk-explicit")
+            .match_body(Matcher::Json(serde_json::json!({
+                "model": "explicit-model",
+                "messages": [{"role": "user", "content": "ping"}],
+                "stream": true,
+            })))
+            .expect(1)
+            .with_header("content-type", "text/event-stream")
+            .with_body(concat!(
+                "data: {\"choices\":[{\"delta\":{\"content\":\"explicit reply\"}}]}\n\n",
+                "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+                "data: [DONE]\n\n",
+            ))
+            .create_async()
+            .await;
         let client = build_client(
             &def,
             ProviderConfig {
                 api_key: Some("sk-explicit".into()),
-                base_url: Some("https://example.invalid/v1".into()),
+                base_url: Some(format!("{}/scoped/v1", server.url())),
                 model: Some("explicit-model".into()),
                 extra_json: serde_json::Map::new(),
             },
         )
         .unwrap();
         assert_eq!(client.id(), "unknown-custom-provider");
+        let req = ChatRequest::new("explicit-model", vec![ChatMessage::text(Role::User, "ping")]);
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            let mut stream = client.stream(req).await.unwrap();
+            let first = stream.next().await.expect("missing delta").unwrap();
+            assert_eq!(first.delta, "explicit reply");
+            assert_eq!(first.finish_reason, None);
+            let terminal = stream.next().await.expect("missing terminal").unwrap();
+            assert!(terminal.delta.is_empty());
+            assert_eq!(terminal.finish_reason.as_deref(), Some("stop"));
+            assert!(stream.next().await.is_none());
+        })
+        .await
+        .expect("loopback stream must finish");
+        mock.assert_async().await;
     }
 
     #[test]
@@ -353,25 +516,28 @@ mod tests {
         chat.assert();
     }
 
-    #[test]
-    fn missing_api_key_is_invalid_config() {
-        let reg = ProviderRegistry::new();
-        let def = reg.get("openai").unwrap();
-        let err = match build_client(def, ProviderConfig::default()) {
-            Ok(_) => panic!("expected InvalidConfig for missing api_key"),
-            Err(e) => e,
-        };
-        assert!(matches!(err, LlmError::InvalidConfig(_)));
-    }
-
-    #[test]
-    fn non_chat_providers_build_a_stub() {
+    #[tokio::test]
+    async fn non_chat_providers_build_a_stub() {
         let reg = ProviderRegistry::new();
         for id in ["laya-local", "openjev-local", "llama-cpp-local"] {
             let def = reg.get(id).unwrap();
             // Stub builds fine; failures surface at call time.
             let client = build_client(def, ProviderConfig::default()).unwrap();
             assert_eq!(client.id(), id);
+            let note = def
+                .compat
+                .note
+                .expect("chat:false rows carry an actionable note");
+            let expected = format!("{id}: {note}");
+            let Err(LlmError::UnsupportedProvider(reason)) = client.models().await else {
+                panic!("{id}: models must refuse an unsupported provider");
+            };
+            assert_eq!(reason, expected);
+            let req = ChatRequest::new("test-model", vec![ChatMessage::text(Role::User, "hello")]);
+            let Err(LlmError::UnsupportedProvider(reason)) = client.stream(req).await else {
+                panic!("{id}: stream must refuse an unsupported provider");
+            };
+            assert_eq!(reason, expected);
         }
     }
 
@@ -526,28 +692,6 @@ mod tdd_w021_tests {
                 "{id}: {err:?}"
             );
         }
-    }
-
-    #[test]
-    fn build_client_blank_api_key_counts_as_missing() {
-        let err = match build_client(&def("openai"), cfg(Some("   "), None)) {
-            Ok(_) => panic!("expected InvalidConfig"),
-            Err(e) => e,
-        };
-        assert!(matches!(&err, LlmError::InvalidConfig(m) if m == "openai: api_key is required"));
-    }
-
-    #[test]
-    fn build_client_openai_compatible_without_base_url_is_invalid_config() {
-        let d = def("openai-compatible");
-        assert_eq!(d.base_url, None);
-        let err = match build_client(&d, cfg(Some("sk-test"), None)) {
-            Ok(_) => panic!("expected InvalidConfig"),
-            Err(e) => e,
-        };
-        assert!(
-            matches!(&err, LlmError::InvalidConfig(m) if m == "openai-compatible: base_url is required")
-        );
     }
 
     #[tokio::test]
