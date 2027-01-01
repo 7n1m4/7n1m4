@@ -29,7 +29,7 @@ Files: `crates/anima-store` pending rows
 ## Execution Strategy
 - Launch per-cluster reconciliation workers
 - Each worker: read the pending rows for their file(s), map to existing tests or identify gaps, strengthen/merge as appropriate
-- Target: reduce 4427 → ≤ 4200 pending (move ~200+ rows)
+- Target: reduce 4430 → ≤ 4200 pending (move ~200+ rows)
 
 ## Acceptance Criteria
 - [ ] All test suites remain green
