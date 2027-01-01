@@ -169,24 +169,8 @@ third checks the Dart codec.
 
 ## Contributing and security
 
-- Read [AGENTS.md](./AGENTS.md) and the relevant guides in the
-  [skill catalog](./docs/project-specialized-skills.md). Trace changes from a Rune
-  action to its runtime owner and back. Update the checklist with actual evidence.
-- Preserve local-first ownership. Route shared changes through the runtime.
-  A hosted provider can receive request data, so review its terms before use.
-- For the legacy build, keep the [gateway trust gates](./.agents/skills/anima-gateway-websocket-protocol/SKILL.md).
-  Authenticate even on loopback. Beyond loopback, use `wss://` and verify the daemon's
-  CA certificate. Keep the gateway off the public internet.
-- Gated operations require explicit `allowActions` permission. A non-loopback bind
-  also requires `allowRemoteActions` for those operations. Do not restore remote sync.
-- Keep gateway tokens, provider keys, private keys and personal data out of source
-  control, logs, screenshots and issue reports.
-
-## Licensing
-
-Anima's Rust workspace, Flutter client and native rendering plugin are licensed
-under the [MIT License](./LICENSE). Include the copyright and permission notices
+- Project AnimA is an open source R&D prototype, no contrubutions/PRs/issues/bugreports accepted by 7n1m4 labs! Use it at your own risk!
+- Code is licensed under MIT unless stated otherwise, so feel free to tinker in your fork! But do include copyright and permission notices
 with copies or substantial portions of the software.
 
-Third-party dependencies, fonts and assets have their own terms. Review the
-[distribution notices](./THIRD_PARTY_NOTICES.md) before redistributing a build.
+Third-party dependencies, fonts and assets have their own terms. Review the ToS before redistributing a build.
