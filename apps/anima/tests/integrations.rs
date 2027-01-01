@@ -43,6 +43,50 @@ fn until(rt: &mut Runtime<State>, predicate: impl Fn(&Runtime<State>) -> bool) {
     }
 }
 
+/// Wait for a child-owned lock file to be released.
+///
+/// A stop publishes UI state before the child process finishes exiting, so an
+/// immediate `try_lock` can still see its OS lock.
+fn released(path: &std::path::Path) {
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        let lock = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(path)
+            .unwrap();
+        match lock.try_lock() {
+            Ok(()) => return,
+            Err(std::fs::TryLockError::WouldBlock) if Instant::now() < deadline => {
+                std::thread::yield_now();
+            }
+            Err(std::fs::TryLockError::WouldBlock) => {
+                panic!("child retained its owned lock at {path:?}")
+            }
+            Err(error) => panic!("could not observe {path:?} release: {error:?}"),
+        }
+    }
+}
+
+/// Drop the probe and reopen the profile, retrying until its owner releases it.
+///
+/// The UI drops its profile guard on a worker thread, so observing the lock
+/// free does not prove `Profile::open` succeeds: its own open can still race
+/// the release and report `InUse`.
+fn reopen_profile(paths: &ProfilePaths, ownership: std::fs::File) -> Profile {
+    drop(ownership);
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        match Profile::open(paths.clone()) {
+            Ok(profile) => return profile,
+            Err(anima_runtime::OpenError::InUse) if Instant::now() < deadline => {
+                std::thread::yield_now();
+            }
+            Err(error) => panic!("profile did not reopen after shutdown: {error:?}"),
+        }
+    }
+}
+
 fn app() -> Runtime<State> {
     let mut rt =
         test_app("integrations", SIZE).headless_runtime_with_on_ready(SIZE, Env::new(true, 1.0));
@@ -579,8 +623,7 @@ fn mcp_registry_search_is_explicit_and_does_not_grant_peer_authority() {
     });
     assert_eq!(server.count(), 3);
     assert_eq!(&*server.requests.lock().unwrap(), &records);
-    drop(ownership);
-    let reopened = Profile::open(paths).expect("registry-recovery test retained profile ownership");
+    let reopened = reopen_profile(&paths, ownership);
     drop(rt);
     let reopened_handle = reopened.handle();
     let peers = run(reopened_handle.mcp_peers());
@@ -891,8 +934,7 @@ fn mcp_registry_failure_is_safe_and_empty_requires_an_explicit_retry() {
     });
     assert_eq!(server.count(), 2);
     assert_eq!(&*server.requests.lock().unwrap(), &records);
-    drop(ownership);
-    let reopened = Profile::open(paths).expect("empty-registry test retained profile ownership");
+    let reopened = reopen_profile(&paths, ownership);
     drop(rt);
     let handle = reopened.handle();
     let peers = run(handle.mcp_peers());
@@ -2204,8 +2246,7 @@ fn mcp_test_zero_failures_and_retry_keep_private_details_and_authority_out_of_vi
         });
         assert_eq!(&*requests.lock().unwrap(), &request_records);
         assert_eq!(&*rpc.lock().unwrap(), &rpc_records);
-        drop(ownership);
-        let reopened = Profile::open(paths).expect("HTTP test retained profile ownership");
+        let reopened = reopen_profile(&paths, ownership);
         drop(http_rt);
         let reopened_handle = reopened.handle();
         let peers = run(reopened_handle.mcp_peers());
@@ -3424,9 +3465,7 @@ fn acp_new_agent_whitespace_command_is_rejected_before_saving_or_launching() {
             );
         }
     }));
-    drop(ownership);
-    let reopened =
-        Profile::open(paths).expect("whitespace-command test retained profile ownership");
+    let reopened = reopen_profile(&paths, ownership);
     let reopened_registry = registry_snapshot(&registry);
     drop(rt);
     let reopened_handle = reopened.handle();
@@ -3960,8 +3999,7 @@ fn acp_start_failure_is_safe_and_retry_requires_fresh_confirmation() {
                 Err(error) => panic!("Start test could not observe profile release: {error:?}"),
             }
         });
-        drop(ownership);
-        let reopened = Profile::open(paths).expect("Start test retained profile ownership");
+        let reopened = reopen_profile(&paths, ownership);
         drop(rt);
         assert!(run(reopened.handle().acp_sessions()).unwrap().is_empty());
         assert!(run(reopened.handle().acp_permissions()).unwrap().is_empty());
@@ -4982,8 +5020,7 @@ exec "$ANIMA_RUNE_TC75_PROGRAM" --exact session_selection_agent --nocapture --qu
             Err(error) => panic!("Run-contract test could not observe profile release: {error:?}"),
         }
     });
-    drop(ownership);
-    let reopened = Profile::open(paths).expect("Run-contract test retained profile ownership");
+    let reopened = reopen_profile(&paths, ownership);
     drop(rt);
     let reopened_handle = reopened.handle();
     let sessions = run(reopened_handle.acp_sessions());
@@ -5439,8 +5476,7 @@ fn acp_selected_live_session_blank_prompt_is_local_and_correctable_on_desktop_an
                 }
             }
         });
-        drop(ownership);
-        let reopened = Profile::open(paths).expect("blank-prompt test retained profile ownership");
+        let reopened = reopen_profile(&paths, ownership);
         drop(rt);
         let reopened_handle = reopened.handle();
         let sessions = run(reopened_handle.acp_sessions());
@@ -6477,13 +6513,7 @@ fn acp_close_pending_force_stop_remains_live_and_cannot_publish_closed() {
     );
     assert!(node(&rt.accessibility_json(), "acp-close-result").is_none());
     assert!(rt.find(&format!("acp-select-{}", ids[1])).is_some());
-    let alive = std::fs::OpenOptions::new()
-        .write(true)
-        .open(root.path().join("first.alive"))
-        .unwrap();
-    alive
-        .try_lock()
-        .expect("Force stop did not release the pending-close child");
+    released(&root.path().join("first.alive"));
     run(handle.acp_stop(&ids[1])).unwrap();
 }
 
@@ -6794,8 +6824,7 @@ fn agent_start_and_manual_selection_never_relabel_another_sessions_reply() {
             Err(error) => panic!("cancellation test could not observe profile release: {error:?}"),
         }
     });
-    drop(ownership);
-    let reopened = Profile::open(paths).expect("cancellation test retained profile ownership");
+    let reopened = reopen_profile(&paths, ownership);
     drop(rt);
     assert!(run(reopened.handle().acp_sessions()).unwrap().is_empty());
     assert!(run(reopened.handle().acp_permissions()).unwrap().is_empty());
@@ -8221,8 +8250,7 @@ fn acp_imported_auto_all_policy_still_requires_explicit_permission() {
         }
     }));
     let closed_registry = std::fs::read(&registry);
-    drop(ownership);
-    let reopened = Profile::open(paths).expect("imported-policy test retained profile ownership");
+    let reopened = reopen_profile(&paths, ownership);
     let reopened_registry = std::fs::read(&registry);
     drop(rt);
     let reopened_handle = reopened.handle();
@@ -8668,8 +8696,7 @@ fn acp_allow_once_does_not_authorize_a_fresh_request_in_the_same_session() {
             );
         }
     }));
-    drop(ownership);
-    let reopened = Profile::open(paths).expect("re-ask test retained profile ownership");
+    let reopened = reopen_profile(&paths, ownership);
     drop(rt);
     let reopened_handle = reopened.handle();
     let sessions = run(reopened_handle.acp_sessions());
@@ -9118,8 +9145,7 @@ fn acp_null_and_empty_wire_permission_ids_keep_distinct_owned_requests() {
             );
         }
     }));
-    drop(ownership);
-    let reopened = Profile::open(paths).expect("wire-id test retained profile ownership");
+    let reopened = reopen_profile(&paths, ownership);
     drop(rt);
     let reopened_handle = reopened.handle();
     let sessions = run(reopened_handle.acp_sessions());
@@ -9412,8 +9438,7 @@ fn acp_two_pending_permissions_keep_independent_cards_and_route_each_decision() 
         .try_lock()
         .expect("Quit retained two-permission child");
     assert!(!std::path::Path::new(&format!("/proc/{pid}")).exists());
-    drop(ownership);
-    let reopened = Profile::open(paths).unwrap();
+    let reopened = reopen_profile(&paths, ownership);
     drop(rt);
     assert!(run(reopened.handle().acp_sessions()).unwrap().is_empty());
     assert!(run(reopened.handle().acp_permissions()).unwrap().is_empty());
@@ -9852,8 +9877,7 @@ fn permission_fallback(case: PermissionFallbackCase) {
             );
         }
     }));
-    drop(ownership);
-    let reopened = Profile::open(paths).expect("permission test retained profile ownership");
+    let reopened = reopen_profile(&paths, ownership);
     drop(rt);
     let reopened_handle = reopened.handle();
     let sessions = run(reopened_handle.acp_sessions());
@@ -10849,13 +10873,7 @@ fn finish_mode_test(
     assert!(run(handle.acp_permissions()).unwrap().is_empty());
     for name in names {
         let path = root.path().join(name);
-        let alive = std::fs::OpenOptions::new()
-            .write(true)
-            .open(path.with_extension("alive"))
-            .unwrap();
-        alive
-            .try_lock()
-            .expect("mode test retained an owned agent child");
+        released(&path.with_extension("alive"));
         let pid = std::fs::read_to_string(path.with_extension("alive")).unwrap();
         assert!(!std::path::Path::new(&format!("/proc/{}", pid.trim())).exists());
         if let Some(directory) = std::env::var_os("ANIMA_TC39_CAPTURE_DIR")
@@ -11588,8 +11606,7 @@ fn finish_config_test(
             Err(error) => panic!("config test could not observe profile release: {error:?}"),
         }
     });
-    drop(ownership);
-    let reopened = Profile::open(paths).expect("config test retained profile ownership");
+    let reopened = reopen_profile(&paths, ownership);
     drop(rt);
     assert!(run(reopened.handle().acp_sessions()).unwrap().is_empty());
     run(reopened.shutdown()).unwrap();
