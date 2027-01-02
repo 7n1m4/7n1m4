@@ -81,6 +81,8 @@ cargo test --locked -p anima-app --features ui-test --test chat
 
 <img width="1493" height="640" alt="image" src="https://github.com/user-attachments/assets/543333c3-4a81-48e6-8cf9-063580cef1f0" />
 
+**Master ETA ~40% into ERA 4.**  Most things are broken as of now :c 
+
 - Project AnimA is an open source R&D prototype, no contributions/PRs/issues/bugreports accepted by 7n1m4 labs! Use it at your own risk!
 - Code is licensed under MIT unless stated otherwise, so feel free to tinker in your fork! But do include copyright and permission notices
 with copies or substantial portions of the software.
