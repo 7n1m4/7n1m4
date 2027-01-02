@@ -1,14 +1,14 @@
 > **Under construction.** AnimA is experimental and is not a daily driver.
 
-<img width="1493" height="640" alt="image" src="https://github.com/user-attachments/assets/d82c3798-639d-4b2c-a883-9f8da95c66e3" />
-
-<img width="1493" height="640" alt="image" src="https://github.com/user-attachments/assets/543333c3-4a81-48e6-8cf9-063580cef1f0" />
+<img width="1344" height="756" alt="image" src="https://github.com/user-attachments/assets/7d219692-05f3-4042-88d5-41dad4790f78" />
 
 <img width="1493" height="640" alt="image" src="https://github.com/user-attachments/assets/ded1590f-aad9-4ace-b3f2-42f8c517f29e" />
 
 <img width="1493" height="640" alt="image" src="https://github.com/user-attachments/assets/1bcc3281-86c2-4cd1-abdb-cb87e4147887" />
 
 <img width="1344" height="756" alt="image" src="https://github.com/user-attachments/assets/7e57d953-ad8e-42c8-b1dc-f9d02220a5ca" />
+
+<img width="1493" height="640" alt="image" src="https://github.com/user-attachments/assets/543333c3-4a81-48e6-8cf9-063580cef1f0" />
 
 <img width="1496" height="640" alt="image" src="https://github.com/user-attachments/assets/6426f2a0-eafa-4e9e-9851-8509b35b9401" />
 
