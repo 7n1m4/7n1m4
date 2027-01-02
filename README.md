@@ -6,7 +6,7 @@
 
 <img width="1671" height="941" alt="image" src="https://github.com/user-attachments/assets/0c8c6aa6-a5a2-4526-8c03-156e06738a17" />
 
-## Quickstart
+## Quick Start
 
 <!-- TODO: interactive video demo -->
 
@@ -29,7 +29,7 @@ API are retired. If a saved provider is unavailable,
 [choose a supported account and model](./docs/content/en/docs/manual/config/index.md#choose-a-chat-provider-in-the-rune-preview)
 for that task. You don't need to delete the old account.
 
-## Avatar formats
+## Avatar Formats
 
 <img width="1672" height="941" alt="image" src="https://github.com/user-attachments/assets/7add503e-8017-457e-bbd4-83cef626a2a0" />
 
@@ -44,7 +44,7 @@ The [architecture](./AGENTS.md#12-repository-and-dependency-direction) defines t
 gates. The [feature checklist](./docs/feature-parity-checklist.md) distinguishes
 native evidence from earlier Flutter coverage.
 
-## Repository map
+## Repository Map
 
 <img width="1703" height="924" alt="image" src="https://github.com/user-attachments/assets/2a86597a-d002-443a-88a7-28efae8b4939" />
 
@@ -62,7 +62,7 @@ native evidence from earlier Flutter coverage.
 | [crates/anima-render](./crates/anima-render/) and [flutter_anima_render](./packages/flutter_anima_render/) | Native rendering library and Flutter plugin |
 | [docs](./docs/README.md) | Architecture, engineering guides and decision history |
 
-## Development and testing
+## Development and Testing
 
 <img width="1915" height="821" alt="image" src="https://github.com/user-attachments/assets/c5731ce3-41a4-4a3f-a6bf-5205997e5f65" />
 
@@ -77,11 +77,11 @@ cargo test --locked -p anima-runtime --test chat
 cargo test --locked -p anima-app --features ui-test --test chat
 ```
 
-## Code of Conduct
+## Git Odyssey: From Electroslave to Rustamaster
 
 <img width="1914" height="822" alt="image" src="https://github.com/user-attachments/assets/de3320a9-c809-4989-bae6-c60cf0078af9" />
 
-**Master ETA ~40% into ERA 4.**  Most things are broken as of now :c 
+**Master ETA ~40% into ERA 4.**  Most things are broken as of now :c At least this repo provides some historic value as of one of least efficient way to burn tokens?
 
 - Project AnimA is an open source R&D prototype, no contributions/PRs/issues/bugreports accepted by 7n1m4 labs! Use it at your own risk!
 - Code is licensed under MIT unless stated otherwise, so feel free to tinker in your fork! But do include copyright and permission notices
@@ -96,4 +96,4 @@ Third-party dependencies, fonts and assets have their own terms. Review the ToS 
 
 ##  Key Performance Indicators
 
-<img width="1344" height="756" alt="image" src="https://github.com/user-attachments/assets/7e57d953-ad8e-42c8-b1dc-f9d02220a5ca" />
+<img width="1672" height="941" alt="image" src="https://github.com/user-attachments/assets/ba09e4e2-5689-4261-9db7-a3968a8785b5" />
