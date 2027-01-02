@@ -77,9 +77,9 @@ cargo test --locked -p anima-runtime --test chat
 cargo test --locked -p anima-app --features ui-test --test chat
 ```
 
-## Contributing and security
+## Code of Conduct
 
-<img width="1493" height="640" alt="image" src="https://github.com/user-attachments/assets/543333c3-4a81-48e6-8cf9-063580cef1f0" />
+<img width="1914" height="822" alt="image" src="https://github.com/user-attachments/assets/de3320a9-c809-4989-bae6-c60cf0078af9" />
 
 **Master ETA ~40% into ERA 4.**  Most things are broken as of now :c 
 
