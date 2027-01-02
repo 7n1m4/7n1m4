@@ -7,13 +7,17 @@ import 'package:flutter_anima_render/flutter_anima_render.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  const kinds = <String>['vrm', 'spine', 'mmd', 'live2d'];
+  const kinds = <String>['vrm'];
 
   test('channel prefix is the exact frozen native prefix', () {
     expect(kAnimaRenderChannelPrefix, 'org.moeru.airi/anima/model/');
     expect(kAnimaRenderChannelPrefix.endsWith('/'), isTrue);
-    expect(kAnimaRenderChannelPrefix.split('/'),
-        <dynamic>['org.moeru.airi', 'anima', 'model', '']);
+    expect(kAnimaRenderChannelPrefix.split('/'), <dynamic>[
+      'org.moeru.airi',
+      'anima',
+      'model',
+      '',
+    ]);
   });
 
   test('no-texture sentinel is exactly UINT32_MAX', () {
@@ -32,12 +36,7 @@ void main() {
   });
 
   test('each kind forms its exact full channel name from the prefix', () {
-    const expected = <String, String>{
-      'vrm': 'org.moeru.airi/anima/model/vrm',
-      'spine': 'org.moeru.airi/anima/model/spine',
-      'mmd': 'org.moeru.airi/anima/model/mmd',
-      'live2d': 'org.moeru.airi/anima/model/live2d',
-    };
+    const expected = <String, String>{'vrm': 'org.moeru.airi/anima/model/vrm'};
     expected.forEach((kind, channel) {
       expect('$kAnimaRenderChannelPrefix$kind', channel);
     });
@@ -45,25 +44,25 @@ void main() {
 
   test('full channel names are pairwise distinct per kind', () {
     final channels = kinds.map((k) => '$kAnimaRenderChannelPrefix$k').toSet();
-    expect(channels.length, 4);
+    expect(channels.length, kinds.length);
     expect(kAnimaRenderChannelPrefix, isNot(channels.first));
   });
 
-  test(
-      'MethodChannel built from prefix+kind delivers exact load invocation '
+  test('MethodChannel built from prefix+kind delivers exact load invocation '
       'and decodes a texture-id reply', () async {
     const channel = MethodChannel('${kAnimaRenderChannelPrefix}vrm');
     String? seenChannel;
     MethodCall? seenCall;
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(channel, (call) async {
-      seenChannel = channel.name;
-      seenCall = call;
-      return 7;
-    });
-    addTearDown(() => TestDefaultBinaryMessengerBinding
-        .instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(channel, null));
+          seenChannel = channel.name;
+          seenCall = call;
+          return 7;
+        });
+    addTearDown(
+      () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, null),
+    );
 
     final result = await channel.invokeMethod<int>('load', <String, Object?>{
       'path': '/models/avatar.vrm',
@@ -82,59 +81,70 @@ void main() {
     expect(result, isNot(kAnimaRenderNoTexture));
   });
 
-  test('no-texture reply is decodable and equals the sentinel exactly',
-      () async {
-    const channel = MethodChannel('${kAnimaRenderChannelPrefix}live2d');
-    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(channel, (call) async {
-      expect(call.method, 'load');
-      expect(call.arguments, <String, Object?>{'path': '/models/x.model3.json'});
-      return kAnimaRenderNoTexture;
-    });
-    addTearDown(() => TestDefaultBinaryMessengerBinding
-        .instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(channel, null));
-
-    final result = await channel.invokeMethod<int>(
-        'load', <String, Object?>{'path': '/models/x.model3.json'});
-    expect(result, kAnimaRenderNoTexture);
-    expect(result, 4294967295);
-  });
-
-  test('PlatformException from a kind channel propagates code/message intact',
-      () async {
-    const channel = MethodChannel('${kAnimaRenderChannelPrefix}live2d');
-    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(channel, (call) async {
-      throw PlatformException(
-        code: 'AIRI_LIVE2D_NO_CORE',
-        message: 'Cubism Core not present',
+  test(
+    'no-texture reply is decodable and equals the sentinel exactly',
+    () async {
+      const channel = MethodChannel('${kAnimaRenderChannelPrefix}vrm');
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+            expect(call.method, 'load');
+            expect(call.arguments, <String, Object?>{'path': '/models/x.vrm'});
+            return kAnimaRenderNoTexture;
+          });
+      addTearDown(
+        () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(channel, null),
       );
-    });
-    addTearDown(() => TestDefaultBinaryMessengerBinding
-        .instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(channel, null));
 
-    await expectLater(
-      channel.invokeMethod<int>(
-          'load', <String, Object?>{'path': '/models/x.model3.json'}),
-      throwsA(isA<PlatformException>()
-          .having((e) => e.code, 'code', 'AIRI_LIVE2D_NO_CORE')
-          .having((e) => e.message, 'message', 'Cubism Core not present')),
-    );
-  });
+      final result = await channel.invokeMethod<int>('load', <String, Object?>{
+        'path': '/models/x.vrm',
+      });
+      expect(result, kAnimaRenderNoTexture);
+      expect(result, 4294967295);
+    },
+  );
 
-  test('isAvailable-style boolean reply decodes on a spine channel', () async {
-    const channel = MethodChannel('${kAnimaRenderChannelPrefix}spine');
+  test(
+    'PlatformException from a kind channel propagates code/message intact',
+    () async {
+      const channel = MethodChannel('${kAnimaRenderChannelPrefix}vrm');
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+            throw PlatformException(
+              code: 'load-failed',
+              message: 'airi_render_load failed',
+            );
+          });
+      addTearDown(
+        () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(channel, null),
+      );
+
+      await expectLater(
+        channel.invokeMethod<int>('load', <String, Object?>{
+          'path': '/models/x.vrm',
+        }),
+        throwsA(
+          isA<PlatformException>()
+              .having((e) => e.code, 'code', 'load-failed')
+              .having((e) => e.message, 'message', 'airi_render_load failed'),
+        ),
+      );
+    },
+  );
+
+  test('isAvailable-style boolean reply decodes on the vrm channel', () async {
+    const channel = MethodChannel('${kAnimaRenderChannelPrefix}vrm');
     MethodCall? seen;
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(channel, (call) async {
-      seen = call;
-      return true;
-    });
-    addTearDown(() => TestDefaultBinaryMessengerBinding
-        .instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(channel, null));
+          seen = call;
+          return true;
+        });
+    addTearDown(
+      () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, null),
+    );
 
     final available = await channel.invokeMethod<bool>('isAvailable');
     expect(seen!.method, 'isAvailable');

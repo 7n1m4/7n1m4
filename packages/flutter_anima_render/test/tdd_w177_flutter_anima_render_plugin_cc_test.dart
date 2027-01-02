@@ -21,25 +21,40 @@ class Native {
   Object? parseHandle(Object? args) {
     final v = (args as Map<Object?, Object?>?)?['handle'];
     if (v is! String) {
-      throw PlatformException(code: 'invalid-handle', message: 'missing or malformed model handle');
+      throw PlatformException(
+        code: 'invalid-handle',
+        message: 'missing or malformed model handle',
+      );
     }
     // strtoull(text, &end, 10): rejects if no digits consumed or id==0.
     final m = RegExp(r'^\s*[+-]?(\d+)').firstMatch(v);
     if (m == null) {
-      throw PlatformException(code: 'invalid-handle', message: 'missing or malformed model handle');
+      throw PlatformException(
+        code: 'invalid-handle',
+        message: 'missing or malformed model handle',
+      );
     }
     final id = int.parse(m.group(1)!);
     if (id == 0) {
-      throw PlatformException(code: 'invalid-handle', message: 'missing or malformed model handle');
+      throw PlatformException(
+        code: 'invalid-handle',
+        message: 'missing or malformed model handle',
+      );
     }
     if (!known.contains(id)) {
-      throw PlatformException(code: 'invalid-handle', message: 'unknown model handle');
+      throw PlatformException(
+        code: 'invalid-handle',
+        message: 'unknown model handle',
+      );
     }
     return id;
   }
 
-  static String argString(Map a, String k) => a[k] is String ? a[k] as String : '';
-  static int argInt(Map a, String k) => a[k] is int ? a[k] as int : (a[k] is double ? (a[k] as double).toInt() : 0);
+  static String argString(Map a, String k) =>
+      a[k] is String ? a[k] as String : '';
+  static int argInt(Map a, String k) => a[k] is int
+      ? a[k] as int
+      : (a[k] is double ? (a[k] as double).toInt() : 0);
   static double argDouble(Map a, String k) {
     final v = a[k];
     if (v is int) return v.toDouble();
@@ -49,16 +64,24 @@ class Native {
 
   Future<Object?> handle(MethodCall call) async {
     calls.add(call);
-    final a = (call.arguments as Map<Object?, Object?>?)?.cast<String, Object?>() ?? <String, Object?>{};
+    final a =
+        (call.arguments as Map<Object?, Object?>?)?.cast<String, Object?>() ??
+        <String, Object?>{};
     switch (call.method) {
       case 'isAvailable':
         return true;
       case 'load':
         if (argString(a, 'path').isEmpty) {
-          throw PlatformException(code: 'invalid-argument', message: 'load requires a path');
+          throw PlatformException(
+            code: 'invalid-argument',
+            message: 'load requires a path',
+          );
         }
         if (!loadSucceeds) {
-          throw PlatformException(code: 'load-failed', message: 'airi_render_load failed');
+          throw PlatformException(
+            code: 'load-failed',
+            message: 'airi_render_load failed',
+          );
         }
         final id = known.isEmpty ? 42 : known.first;
         return <String, Object?>{'handle': '$id', 'textureId': nextTextureId};
@@ -80,18 +103,24 @@ class Native {
         return null;
       case 'setOptions':
         parseHandle(a);
-        captured['maxFps'] = a.containsKey('maxFps') ? argInt(a, 'maxFps').clamp(0, 120) : null;
+        captured['maxFps'] = a.containsKey('maxFps')
+            ? argInt(a, 'maxFps').clamp(0, 120)
+            : null;
         captured['optionsJson'] = argString(a, 'optionsJson');
         return null;
       default:
         parseHandle(a);
-        throw PlatformException(code: 'not-implemented', message: 'unknown method');
+        throw PlatformException(
+          code: 'not-implemented',
+          message: 'unknown method',
+        );
     }
   }
 
   final Map<String, Object?> captured = <String, Object?>{};
   Map<String, Object?> get cap => captured;
 }
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   late Native native;
@@ -117,31 +146,46 @@ void main() {
     fail('expected PlatformException');
   }
 
-  test('exact channel names for all four registered kinds reach native', () async {
-    for (final kind in ['vrm', 'spine', 'mmd', 'live2d']) {
+  test('the registered VRM channel reaches native', () async {
+    for (final kind in ['vrm']) {
       final name = '$kAnimaRenderChannelPrefix$kind';
       final ch = MethodChannel(name);
       final seen = <String>[];
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-          .setMockMethodCallHandler(ch, (c) async { seen.add(c.method); return c.method == 'isAvailable' ? true : null; });
+          .setMockMethodCallHandler(ch, (c) async {
+            seen.add(c.method);
+            return c.method == 'isAvailable' ? true : null;
+          });
       expect(await ch.invokeMethod<bool>('isAvailable'), isTrue);
       expect(name, 'org.moeru.airi/anima/model/$kind');
       expect(seen, ['isAvailable']);
-      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(ch, null);
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(ch, null);
     }
   });
 
-  test('load success: string handle and textureId round-trip exactly', () async {
-    final r = await channel.invokeMapMethod<String, Object>('load', {'path': '/m.vrm', 'source': '/root', 'maxFps': 60});
-    expect(r, {'handle': '42', 'textureId': 7});
-    expect(r!['handle'], isA<String>());
-    expect(int.parse(r['handle']! as String), 42);
-    expect(native.calls.single.method, 'load');
-    expect((native.calls.single.arguments as Map)['maxFps'], 60);
-  });
+  test(
+    'load success: string handle and textureId round-trip exactly',
+    () async {
+      final r = await channel.invokeMapMethod<String, Object>('load', {
+        'path': '/m.vrm',
+        'source': '/root',
+        'maxFps': 60,
+      });
+      expect(r, {'handle': '42', 'textureId': 7});
+      expect(r!['handle'], isA<String>());
+      expect(int.parse(r['handle']! as String), 42);
+      expect(native.calls.single.method, 'load');
+      expect((native.calls.single.arguments as Map)['maxFps'], 60);
+    },
+  );
 
   test('load empty/missing path -> invalid-argument, exact message', () async {
-    for (final args in [{'path': ''}, <String, Object?>{}, {'path': 3}]) {
+    for (final args in [
+      {'path': ''},
+      <String, Object?>{},
+      {'path': 3},
+    ]) {
       final e = await err(channel.invokeMethod('load', args));
       expect(e.code, 'invalid-argument');
       expect(e.message, 'load requires a path');
@@ -155,7 +199,9 @@ void main() {
     expect(kAnimaRenderNoTexture, 4294967295);
     native.loadSucceeds = true;
     native.nextTextureId = kAnimaRenderNoTexture;
-    final r = await channel.invokeMapMethod<String, Object>('load', {'path': '/x'});
+    final r = await channel.invokeMapMethod<String, Object>('load', {
+      'path': '/x',
+    });
     expect(r!['textureId'], kAnimaRenderNoTexture);
   });
 
@@ -175,22 +221,34 @@ void main() {
     expect(native.known, {42}); // nothing disposed
   });
 
-  test('well-formed but unknown handle -> invalid-handle/unknown model handle', () async {
-    final e = await err(channel.invokeMethod('dispose', {'handle': '999'}));
-    expect(e.code, 'invalid-handle');
-    expect(e.message, 'unknown model handle');
-  });
+  test(
+    'well-formed but unknown handle -> invalid-handle/unknown model handle',
+    () async {
+      final e = await err(channel.invokeMethod('dispose', {'handle': '999'}));
+      expect(e.code, 'invalid-handle');
+      expect(e.message, 'unknown model handle');
+    },
+  );
 
   test('missing optional args default: strings "", int64 0, double 0.0, int->double coercion; maxFps clamped 0..120', () async {
     await channel.invokeMethod('setEmotion', {'handle': '42'});
-    expect(native.cap, {'tag': '', 'kind': '', 'intensity': 0.0, 'seq': 0, 'tsMs': 0});
+    expect(native.cap, {
+      'tag': '',
+      'kind': '',
+      'intensity': 0.0,
+      'seq': 0,
+      'tsMs': 0,
+    });
     await channel.invokeMethod('setLipSync', {'handle': '42', 'weight': 1});
     expect(native.cap['weight'], 1.0);
     expect(native.cap['weight'], isA<double>());
     await channel.invokeMethod('setOptions', {'handle': '42', 'maxFps': 999});
     expect(native.cap['maxFps'], 120);
     await channel.invokeMethod('setOptions', {'handle': '42'});
-    expect(native.cap['maxFps'], isNull); // .cc only touches max_fps when key present
+    expect(
+      native.cap['maxFps'],
+      isNull,
+    ); // .cc only touches max_fps when key present
     expect(native.cap['optionsJson'], '');
   });
 
@@ -201,7 +259,11 @@ void main() {
     final e = await err(channel.invokeMethod('dispose', {'handle': '42'}));
     expect(e.code, 'invalid-handle');
     expect(e.message, 'unknown model handle');
-    expect(native.calls.map((c) => c.method), ['setLipSync', 'dispose', 'dispose']);
+    expect(native.calls.map((c) => c.method), [
+      'setLipSync',
+      'dispose',
+      'dispose',
+    ]);
   });
 
   test('unknown method still parses handle first, then not-implemented/unknown method', () async {

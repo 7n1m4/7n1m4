@@ -10,46 +10,41 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:anima_control/features/stage/model_runtime.dart';
 import 'package:anima_control/ui/model_stage.dart';
 
-/// The four kinds with a native runtime entry, in registry order.
-const List<ModelKind> kNativeKinds = <ModelKind>[
-  ModelKind.vrm,
-  ModelKind.spine,
-  ModelKind.mmd,
-  ModelKind.live2d,
-];
+/// The one kind with a native runtime entry.
+const List<ModelKind> kNativeKinds = <ModelKind>[ModelKind.vrm];
 
 void main() {
   group('platform availability (supportedModelKinds defaults)', () {
-    test('only linux registers a native renderer; every other platform is empty',
-        () {
-      for (final platform in TargetPlatform.values) {
-        final kinds = supportedModelKinds(platform);
-        if (platform == TargetPlatform.linux) {
-          expect(
-            kinds,
-            kNativeKinds,
-            reason: 'linux default surface',
-          );
-        } else {
-          expect(
-            kinds,
-            isEmpty,
-            reason: '${platform.name} registers no native renderer',
-          );
+    test(
+      'only linux registers a native renderer; every other platform is empty',
+      () {
+        for (final platform in TargetPlatform.values) {
+          final kinds = supportedModelKinds(platform);
+          if (platform == TargetPlatform.linux) {
+            expect(kinds, kNativeKinds, reason: 'linux default surface');
+          } else {
+            expect(
+              kinds,
+              isEmpty,
+              reason: '${platform.name} registers no native renderer',
+            );
+          }
         }
-      }
-    });
+      },
+    );
   });
 
   group('renderer capability gating (non-native kinds)', () {
-    test('tachie and none never appear on the native renderer surface',
-        () {
+    test('tachie and none never appear on the native renderer surface', () {
       for (final platform in TargetPlatform.values) {
         for (final registered in <Set<ModelKind>>[
           const <ModelKind>{},
           ModelKind.values.toSet(),
         ]) {
-          final kinds = supportedModelKinds(platform, registeredKinds: registered);
+          final kinds = supportedModelKinds(
+            platform,
+            registeredKinds: registered,
+          );
           expect(
             kinds,
             isNot(contains(ModelKind.none)),
@@ -71,22 +66,20 @@ void main() {
       expect(
         supportedModelKinds(
           TargetPlatform.android,
-          registeredKinds: const <ModelKind>{ModelKind.mmd},
+          registeredKinds: const <ModelKind>{ModelKind.vrm},
         ),
-        <ModelKind>[ModelKind.mmd],
-        reason: 'an explicit override decides even where the platform default '
+        <ModelKind>[ModelKind.vrm],
+        reason:
+            'an explicit override decides even where the platform default '
             'is empty',
       );
       expect(
         supportedModelKinds(
           TargetPlatform.linux,
-          registeredKinds: const <ModelKind>{
-            ModelKind.live2d,
-            ModelKind.vrm,
-          },
+          registeredKinds: const <ModelKind>{ModelKind.tachie, ModelKind.vrm},
         ),
-        <ModelKind>[ModelKind.vrm, ModelKind.live2d],
-        reason: 'output order follows the registry, not the override set',
+        <ModelKind>[ModelKind.vrm],
+        reason: 'kinds with no runtime entry are dropped',
       );
       expect(
         supportedModelKinds(
@@ -139,8 +132,7 @@ void main() {
 
   group('runtimeFor failure reasons', () {
     test('returns the identical registry entry when a runtime exists and '
-        'throws StateError for display-model kinds with no runtime entry',
-        () {
+        'throws StateError for display-model kinds with no runtime entry', () {
       for (final info in kModelRuntimes) {
         expect(runtimeFor(info.kind), same(info), reason: info.kind.name);
         expect(info.isAvailable, isTrue, reason: info.kind.name);
@@ -177,7 +169,8 @@ void main() {
             expect(
               available.contains(kind),
               isTrue,
-              reason: '${platform.name}/${kind.name} must not advertise a '
+              reason:
+                  '${platform.name}/${kind.name} must not advertise a '
                   'blocked runtime',
             );
           }

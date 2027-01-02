@@ -211,7 +211,7 @@ def _feature(file: str, name: str) -> str:
         ("transport", ("daemon_client", "transport", "gateway", "rpc", "protocol", "reconnect", "connection")),
         ("voice", ("speech", "tts", "stt", "voice", "audio", "pcm", "lip_sync", "lipsync", "viseme", "vad", "mic_", "amplitude", "wav_")),
         ("chat", ("chat", "composer", "genui", "act_marker", "act_token", "pacing", "producer")),
-        ("rendering", ("render", "model_", "vrm", "spine", "live2d", "tachie", "motion_")),
+        ("rendering", ("render", "model_", "vrm", "inochi2d", "tachie", "motion_")),
         ("settings", ("settings", "theme", "l10n", "locale", "captions_values")),
         ("stage", ("stage", "sticker", "caption", "presence", "resource_status", "status_bits", "navigation", "home_")),
         ("lifecycle", ("lifecycle", "bootstrap", "latest_operation", "loading_placeholder", "snackbar")),

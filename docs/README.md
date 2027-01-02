@@ -11,7 +11,7 @@ the code wins and the doc gets fixed.
 - [Rosetta Stone](./rosetta-stone.md) — concept-to-code map and known failure modes.
 - [Skill catalog](./project-specialized-skills.md) — domain skills under `.agents/skills/`.
 - [Operator guidelines](../AGENTS.md) — operating rules, validation and direct delegation.
-- [Third-party notices](../THIRD_PARTY_NOTICES.md) and [Live2D legal gate](./design-live2d-legal-gate.md).
+- [Open Avatar Stage](./design-vrm-only-build.md) — the VRM, Inochi2D and Tachie formats and their attribution.
 
 ## Rules for contributors
 

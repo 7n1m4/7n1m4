@@ -38,8 +38,8 @@ pub struct TexturePayload {
 
 /// How a draw command composites with the framebuffer.
 ///
-/// The numeric values are the frozen wire values (`blend_mode` in the spine
-/// shell and the native contract); do not reorder.
+/// The numeric values are the frozen wire values (`blend_mode` in the native
+/// contract); do not reorder.
 #[repr(i32)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum BlendMode {
@@ -73,9 +73,8 @@ impl BlendMode {
     }
 }
 
-/// One textured vertex. Positions are in the model's world space (y-up for 2D
-/// spine scenes, meters for 3D glTF/VRM scenes); `uv` is normalized `[0,1]`
-/// into the draw's page.
+/// One textured vertex. Positions are in the model's world space (meters for
+/// 3D glTF/VRM scenes); `uv` is normalized `[0,1]` into the draw's page.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Vertex {

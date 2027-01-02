@@ -117,45 +117,19 @@ class _NativeModelSurfaceState extends State<NativeModelSurface>
     }
   }
 
-  ModelRenderConfig _configFor(
-    ModelKind kind,
-    Map<String, dynamic>? kindJson,
-    Map<String, dynamic>? positioningJson,
-  ) {
-    final modelKey = _modelKey;
-    return switch (kind) {
-      ModelKind.spine => parseSpineOptions(
-        kindJson,
-        positioningJson,
-        modelKey: modelKey,
-      ),
-      ModelKind.mmd => parseMmdOptions(
-        kindJson,
-        positioningJson,
-        modelKey: modelKey,
-      ),
-      ModelKind.live2d => parseLive2dOptions(
-        kindJson,
-        positioningJson,
-        modelKey: modelKey,
-      ),
-      _ => ModelRenderConfig(
-        nativeOptions: const <String, dynamic>{},
-        placement: parseVrmPlacement(positioningJson, modelKey: modelKey),
-        maxFps: 0,
-      ),
-    };
+  ModelRenderConfig _configFor(Map<String, dynamic>? positioningJson) {
+    return ModelRenderConfig(
+      nativeOptions: const <String, dynamic>{},
+      placement: parseVrmPlacement(positioningJson, modelKey: _modelKey),
+      maxFps: 0,
+    );
   }
 
   Future<void> _loadWithOptions(DisplayModel model) async {
     final generation = ++_loadGeneration;
-    final section = settingsSectionForKind(model.kind);
-    final positioningFuture = _getSection('positioning');
-    final kindFuture = section == null ? null : _getSection(section);
-    final positioningJson = await positioningFuture;
-    final kindJson = kindFuture == null ? null : await kindFuture;
+    final positioningJson = await _getSection('positioning');
     if (!mounted || generation != _loadGeneration) return;
-    final config = _configFor(model.kind, kindJson, positioningJson);
+    final config = _configFor(positioningJson);
     if (mounted && generation == _loadGeneration) {
       setState(() => _placement = config.placement);
     }
@@ -167,14 +141,9 @@ class _NativeModelSurfaceState extends State<NativeModelSurface>
 
   Future<void> _refreshOptionsFromSettings() async {
     final generation = _loadGeneration;
-    final kind = widget.model.kind;
-    final section = settingsSectionForKind(kind);
-    final positioningFuture = _getSection('positioning');
-    final kindFuture = section == null ? null : _getSection(section);
-    final positioningJson = await positioningFuture;
-    final kindJson = kindFuture == null ? null : await kindFuture;
+    final positioningJson = await _getSection('positioning');
     if (!mounted || generation != _loadGeneration) return;
-    final config = _configFor(kind, kindJson, positioningJson);
+    final config = _configFor(positioningJson);
     setState(() => _placement = config.placement);
     try {
       await _runtime.setOptions(config.nativeOptions);
@@ -187,11 +156,12 @@ class _NativeModelSurfaceState extends State<NativeModelSurface>
     _runtimeElapsed = _elapsedAtStart + elapsed;
     _render.tickAmbient(_runtimeElapsed);
     unawaited(
-      _runtime
-          .ambient(_render.idlePhase, elapsed: _runtimeElapsed)
-          .catchError((Object error, StackTrace stack) {
-            debugPrint('NativeModelSurface ambient error: $error');
-          }),
+      _runtime.ambient(_render.idlePhase, elapsed: _runtimeElapsed).catchError((
+        Object error,
+        StackTrace stack,
+      ) {
+        debugPrint('NativeModelSurface ambient error: $error');
+      }),
     );
   }
 
@@ -267,20 +237,18 @@ class _NativeModelSurfaceState extends State<NativeModelSurface>
   void _onFrame(LipSyncRmsData frame) {
     _render.applyFrame(frame);
     unawaited(
-      _runtime
-          .lipSync(frame, actorId: widget.actorId)
-          .catchError((Object error, StackTrace stack) {
-            debugPrint('NativeModelSurface lipSync error: $error');
-          }),
+      _runtime.lipSync(frame, actorId: widget.actorId).catchError((
+        Object error,
+        StackTrace stack,
+      ) {
+        debugPrint('NativeModelSurface lipSync error: $error');
+      }),
     );
   }
 
   void _onEvent(GatewayEventFrame event) {
     if (event.topic == EventTopic.settingsChanged) {
-      final section = event.data['section'];
-      final kindSection = settingsSectionForKind(widget.model.kind);
-      if (section == 'positioning' ||
-          (kindSection != null && section == kindSection)) {
+      if (event.data['section'] == 'positioning') {
         unawaited(_refreshOptionsFromSettings());
       }
       return;
@@ -365,16 +333,10 @@ class _Failure extends StatelessWidget {
   final ModelStageSnapshot snapshot;
 
   String _message(Object? error) {
-    final base = error is ModelFailure
+    return error is ModelFailure
         ? error.message
         : 'The native model could not be loaded '
               '(${error?.runtimeType ?? 'unknown error'}).';
-    if (base.contains('Cubism Core not present')) {
-      return '$base Download the Live2D Cubism SDK for Native after '
-          'accepting Live2D terms and set AIRI_CUBISM_NATIVE_DIR or '
-          'AIRI_CUBISM_CORE_LIB.';
-    }
-    return base;
   }
 
   @override

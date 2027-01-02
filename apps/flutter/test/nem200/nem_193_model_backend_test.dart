@@ -31,15 +31,14 @@ StageExpressionCue _cue({
   String actorId = 'actor-1',
   int seq = 3,
   int tsMs = 1000,
-}) =>
-    StageExpressionCue(
-      tag: tag,
-      kind: kind,
-      intensity: intensity,
-      actorId: actorId,
-      seq: seq,
-      tsMs: tsMs,
-    );
+}) => StageExpressionCue(
+  tag: tag,
+  kind: kind,
+  intensity: intensity,
+  actorId: actorId,
+  seq: seq,
+  tsMs: tsMs,
+);
 
 void main() {
   group('NativeModelHandle', () {
@@ -99,11 +98,13 @@ void main() {
       final backend = _StubBackend();
       await expectLater(
         backend.loadMotion(const NativeModelHandle('h'), 'wave', 'wave.asset'),
-        throwsA(isA<ModelBackendException>().having(
-          (e) => e.code,
-          'code',
-          'motion-unsupported',
-        )),
+        throwsA(
+          isA<ModelBackendException>().having(
+            (e) => e.code,
+            'code',
+            'motion-unsupported',
+          ),
+        ),
       );
     });
 
@@ -111,11 +112,13 @@ void main() {
       final backend = _StubBackend();
       await expectLater(
         backend.playMotion(const NativeModelHandle('h'), 'wave'),
-        throwsA(isA<ModelBackendException>().having(
-          (e) => e.code,
-          'code',
-          'motion-unsupported',
-        )),
+        throwsA(
+          isA<ModelBackendException>().having(
+            (e) => e.code,
+            'code',
+            'motion-unsupported',
+          ),
+        ),
       );
     });
 
@@ -123,19 +126,22 @@ void main() {
       final backend = _StubBackend();
       await expectLater(
         backend.stopMotion(const NativeModelHandle('h')),
-        throwsA(isA<ModelBackendException>().having(
-          (e) => e.code,
-          'code',
-          'motion-unsupported',
-        )),
+        throwsA(
+          isA<ModelBackendException>().having(
+            (e) => e.code,
+            'code',
+            'motion-unsupported',
+          ),
+        ),
       );
     });
 
     test('setVisemes delegates to setLipSync via maxWeight', () async {
       final weights = <double>[];
-      final backend = _StubBackend()..lipSync = (_, w) async {
-        weights.add(w);
-      };
+      final backend = _StubBackend()
+        ..lipSync = (_, w) async {
+          weights.add(w);
+        };
       await backend.setVisemes(
         const NativeModelHandle('h'),
         VisemeWeights(aa: 0.2, ou: 0.8),
@@ -145,9 +151,10 @@ void main() {
 
     test('setVisemes with all-zero weights delegates maxWeight 0', () async {
       final weights = <double>[];
-      final backend = _StubBackend()..lipSync = (_, w) async {
-        weights.add(w);
-      };
+      final backend = _StubBackend()
+        ..lipSync = (_, w) async {
+          weights.add(w);
+        };
       await backend.setVisemes(
         const NativeModelHandle('h'),
         VisemeWeights.zero,
@@ -164,58 +171,42 @@ void main() {
   });
 
   group('UnavailableModelBackend', () {
-    test('load throws runtime-unavailable with cubism license message', () async {
-      const backend = UnavailableModelBackend(
-        ModelKind.live2d,
-        ModelRuntimeBlocker.cubismLicense,
-      );
-      await expectLater(
-        backend.load(_asset('model.moc3')),
-        throwsA(
-          isA<ModelBackendException>().having(
-            (e) => e.message,
-            'message',
-            startsWith('Live2D needs a user-fetched Cubism Core'),
+    test(
+      'load throws runtime-unavailable with missing runtime message',
+      () async {
+        const backend = UnavailableModelBackend(
+          ModelKind.vrm,
+          ModelRuntimeBlocker.missingRuntime,
+        );
+        await expectLater(
+          backend.load(_asset('character.vrm')),
+          throwsA(
+            isA<ModelBackendException>()
+                .having((e) => e.code, 'code', 'runtime-unavailable')
+                .having(
+                  (e) => e.message,
+                  'message',
+                  'The native renderer for vrm is not available in this build.',
+                ),
           ),
-        ),
-      );
-    });
+        );
+      },
+    );
 
-    test('load throws runtime-unavailable with missing runtime message', () async {
+    test('kind and blocker are stored exactly', () {
       const backend = UnavailableModelBackend(
         ModelKind.vrm,
         ModelRuntimeBlocker.missingRuntime,
       );
-      await expectLater(
-        backend.load(_asset('character.vrm')),
-        throwsA(
-          isA<ModelBackendException>().having(
-            (e) => e.code,
-            'code',
-            'runtime-unavailable',
-          ).having(
-            (e) => e.message,
-            'message',
-            'The native renderer for vrm is not available in this build.',
-          ),
-        ),
-      );
-    });
-
-    test('kind and blocker are stored exactly', () {
-      const backend = UnavailableModelBackend(
-        ModelKind.mmd,
-        ModelRuntimeBlocker.missingRuntime,
-      );
-      expect(backend.kind, ModelKind.mmd);
+      expect(backend.kind, ModelKind.vrm);
       expect(backend.blocker, ModelRuntimeBlocker.missingRuntime);
     });
 
     test('setOptions, setLipSync, setVisemes, setEmotion, setAmbientPhase, '
         'dispose are no-ops', () async {
       const backend = UnavailableModelBackend(
-        ModelKind.spine,
-        ModelRuntimeBlocker.cubismLicense,
+        ModelKind.vrm,
+        ModelRuntimeBlocker.missingRuntime,
       );
       const handle = NativeModelHandle('h');
       await backend.setOptions(handle, {'a': 1});
@@ -228,8 +219,8 @@ void main() {
 
     test('loadProgress is the empty stream', () async {
       const backend = UnavailableModelBackend(
-        ModelKind.live2d,
-        ModelRuntimeBlocker.cubismLicense,
+        ModelKind.vrm,
+        ModelRuntimeBlocker.missingRuntime,
       );
       await expectLater(backend.loadProgress, emitsDone);
     });
@@ -240,11 +231,17 @@ void main() {
       const error = ModelBackendException('runtime-unavailable', 'boom');
       expect(error.code, 'runtime-unavailable');
       expect(error.message, 'boom');
-      expect(error.toString(), 'ModelBackendException(runtime-unavailable): boom');
+      expect(
+        error.toString(),
+        'ModelBackendException(runtime-unavailable): boom',
+      );
     });
 
     test('is a ModelBackendException with exact code/message', () {
-      const error = ModelBackendException('unknown-kind', 'No native renderer.');
+      const error = ModelBackendException(
+        'unknown-kind',
+        'No native renderer.',
+      );
       expect(error.runtimeType, ModelBackendException);
       expect(error.code, 'unknown-kind');
       expect(error.message, 'No native renderer.');
@@ -256,9 +253,7 @@ void main() {
 
     test('fromRuntimes registers every kind from kModelRuntimes', () {
       expect(defaultRegistry.backendFor(ModelKind.vrm), isA<ModelBackend>());
-      expect(defaultRegistry.backendFor(ModelKind.spine), isA<ModelBackend>());
-      expect(defaultRegistry.backendFor(ModelKind.mmd), isA<ModelBackend>());
-      expect(defaultRegistry.backendFor(ModelKind.live2d), isA<ModelBackend>());
+      expect(kModelRuntimes, hasLength(1));
     });
 
     test('backendFor throws unknown-kind for an unregistered kind', () {
@@ -274,29 +269,32 @@ void main() {
       );
       expect(
         () => defaultRegistry.backendFor(ModelKind.tachie),
-        throwsA(isA<ModelBackendException>().having(
-          (e) => e.code,
-          'code',
-          'unknown-kind',
-        )),
+        throwsA(
+          isA<ModelBackendException>().having(
+            (e) => e.code,
+            'code',
+            'unknown-kind',
+          ),
+        ),
       );
     });
 
-    test('fromRuntimes with create builds live backends for unblocked kinds', () {
-      final registry = ModelBackendRegistry.fromRuntimes(
-        create: (info) => _LiveStub(info.kind),
-      );
-      expect(registry.backendFor(ModelKind.vrm), isA<_LiveStub>());
-      expect(registry.backendFor(ModelKind.live2d), isA<_LiveStub>());
-    });
+    test(
+      'fromRuntimes with create builds live backends for unblocked kinds',
+      () {
+        final registry = ModelBackendRegistry.fromRuntimes(
+          create: (info) => _LiveStub(info.kind),
+        );
+        expect(registry.backendFor(ModelKind.vrm), isA<_LiveStub>());
+      },
+    );
 
     test('fromRuntimes with supportedKinds blocks unsupported kinds', () {
       final registry = ModelBackendRegistry.fromRuntimes(
-        supportedKinds: <ModelKind>{ModelKind.vrm},
+        supportedKinds: const <ModelKind>{},
       );
-      expect(registry.backendFor(ModelKind.vrm), isA<UnavailableModelBackend>());
       expect(
-        registry.backendFor(ModelKind.spine),
+        registry.backendFor(ModelKind.vrm),
         isA<UnavailableModelBackend>(),
       );
     });
@@ -314,39 +312,44 @@ void main() {
   });
 
   group('RecordingModelBackend', () {
-    test('load records the asset and options and returns an incrementing handle',
-        () async {
-      final backend = RecordingModelBackend(ModelKind.vrm);
-      final asset = _asset('character.vrm');
-      final handle = await backend.load(asset, options: {'quality': 'high'});
-      expect(backend.loaded, [asset]);
-      expect(backend.lastLoadOptions, {'quality': 'high'});
-      expect(handle.id, 'recording-vrm-0');
-      expect(handle.textureId, 1);
+    test(
+      'load records the asset and options and returns an incrementing handle',
+      () async {
+        final backend = RecordingModelBackend(ModelKind.vrm);
+        final asset = _asset('character.vrm');
+        final handle = await backend.load(asset, options: {'quality': 'high'});
+        expect(backend.loaded, [asset]);
+        expect(backend.lastLoadOptions, {'quality': 'high'});
+        expect(handle.id, 'recording-vrm-0');
+        expect(handle.textureId, 1);
 
-      final handle2 = await backend.load(asset);
-      expect(handle2.id, 'recording-vrm-1');
-      expect(handle2.textureId, 2);
-      expect(backend.lastLoadOptions, isNull);
-    });
+        final handle2 = await backend.load(asset);
+        expect(handle2.id, 'recording-vrm-1');
+        expect(handle2.textureId, 2);
+        expect(backend.lastLoadOptions, isNull);
+      },
+    );
 
     test('load invokes the onLoad hook with the asset', () async {
-      final backend = RecordingModelBackend(ModelKind.spine);
+      final backend = RecordingModelBackend(ModelKind.vrm);
       final received = <ResolvedModelAsset>[];
       backend.onLoad = (asset) async {
         received.add(asset);
       };
-      await backend.load(_asset('skeleton.skel'));
+      await backend.load(_asset('character.vrm'));
       expect(received.length, 1);
-      expect(received.first.path, 'skeleton.skel');
+      expect(received.first.path, 'character.vrm');
     });
 
     test('setOptions records options maps in call order', () async {
-      final backend = RecordingModelBackend(ModelKind.mmd);
+      final backend = RecordingModelBackend(ModelKind.vrm);
       const handle = NativeModelHandle('h');
       await backend.setOptions(handle, {'a': 1});
       await backend.setOptions(handle, {'b': 2});
-      expect(backend.optionsUpdates, [{'a': 1}, {'b': 2}]);
+      expect(backend.optionsUpdates, [
+        {'a': 1},
+        {'b': 2},
+      ]);
     });
 
     test('setLipSync records weights', () async {
@@ -376,28 +379,31 @@ void main() {
       expect(backend.loadedMotions, [('wave', 'wave.asset')]);
     });
 
-    test('playMotion records name, loop, crossfadeSeconds, timeScale', () async {
-      final backend = RecordingModelBackend(ModelKind.vrm);
-      const handle = NativeModelHandle('h');
-      await backend.playMotion(
-        handle,
-        'idle',
-        loop: true,
-        crossfadeSeconds: 0.5,
-        timeScale: 1.2,
-      );
-      expect(backend.motions, [
-        ('idle', true, 0.5, 1.2),
-      ]);
-    });
+    test(
+      'playMotion records name, loop, crossfadeSeconds, timeScale',
+      () async {
+        final backend = RecordingModelBackend(ModelKind.vrm);
+        const handle = NativeModelHandle('h');
+        await backend.playMotion(
+          handle,
+          'idle',
+          loop: true,
+          crossfadeSeconds: 0.5,
+          timeScale: 1.2,
+        );
+        expect(backend.motions, [('idle', true, 0.5, 1.2)]);
+      },
+    );
 
-    test('playMotion defaults loop/crossfadeSeconds to null and timeScale to 1.0',
-        () async {
-      final backend = RecordingModelBackend(ModelKind.vrm);
-      const handle = NativeModelHandle('h');
-      await backend.playMotion(handle, 'idle');
-      expect(backend.motions, [('idle', null, null, 1.0)]);
-    });
+    test(
+      'playMotion defaults loop/crossfadeSeconds to null and timeScale to 1.0',
+      () async {
+        final backend = RecordingModelBackend(ModelKind.vrm);
+        const handle = NativeModelHandle('h');
+        await backend.playMotion(handle, 'idle');
+        expect(backend.motions, [('idle', null, null, 1.0)]);
+      },
+    );
 
     test('stopMotion records fadeSeconds with the default', () async {
       final backend = RecordingModelBackend(ModelKind.vrm);
@@ -434,8 +440,8 @@ void main() {
     });
 
     test('loadProgress emits events pushed via emitProgress', () async {
-      final backend = RecordingModelBackend(ModelKind.live2d);
-      const event = ModelLoadProgress(path: 'm.moc3', stage: 'loaded');
+      final backend = RecordingModelBackend(ModelKind.vrm);
+      const event = ModelLoadProgress(path: 'm.vrm', stage: 'loaded');
       final received = backend.loadProgress.first;
       backend.emitProgress(event);
       expect(await received, event);
@@ -450,16 +456,15 @@ class _StubBackend extends ModelBackend {
   Future<void> Function(NativeModelHandle, double)? lipSync;
 
   @override
-  Future<NativeModelHandle> load(ResolvedModelAsset asset,
-      {Map<String, dynamic>? options}) async {
+  Future<NativeModelHandle> load(
+    ResolvedModelAsset asset, {
+    Map<String, dynamic>? options,
+  }) async {
     return const NativeModelHandle('stub-0');
   }
 
   @override
-  Future<void> setLipSync(
-    NativeModelHandle handle,
-    double weight,
-  ) async {
+  Future<void> setLipSync(NativeModelHandle handle, double weight) async {
     await lipSync?.call(handle, weight);
   }
 
@@ -474,10 +479,7 @@ class _StubBackend extends ModelBackend {
   ) async {}
 
   @override
-  Future<void> setAmbientPhase(
-    NativeModelHandle handle,
-    double phase,
-  ) async {}
+  Future<void> setAmbientPhase(NativeModelHandle handle, double phase) async {}
 
   @override
   Future<void> dispose(NativeModelHandle handle) async {}
@@ -490,8 +492,10 @@ class _LiveStub extends ModelBackend {
   final ModelKind kind;
 
   @override
-  Future<NativeModelHandle> load(ResolvedModelAsset asset,
-      {Map<String, dynamic>? options}) async {
+  Future<NativeModelHandle> load(
+    ResolvedModelAsset asset, {
+    Map<String, dynamic>? options,
+  }) async {
     return NativeModelHandle('stub-${kind.name}');
   }
 
@@ -509,10 +513,7 @@ class _LiveStub extends ModelBackend {
   ) async {}
 
   @override
-  Future<void> setAmbientPhase(
-    NativeModelHandle handle,
-    double phase,
-  ) async {}
+  Future<void> setAmbientPhase(NativeModelHandle handle, double phase) async {}
 
   @override
   Future<void> dispose(NativeModelHandle handle) async {}

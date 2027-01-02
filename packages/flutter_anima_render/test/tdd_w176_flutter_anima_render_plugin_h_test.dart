@@ -63,15 +63,12 @@ class _FakeNative {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  const kinds = <String>['vrm', 'spine', 'mmd', 'live2d'];
+  const kinds = <String>['vrm'];
 
   _FakeNative install(String kind) {
     final fake = _FakeNative('$kAnimaRenderChannelPrefix$kind');
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(
-      MethodChannel(fake.channelName),
-      fake.handle,
-    );
+        .setMockMethodCallHandler(MethodChannel(fake.channelName), fake.handle);
     addTearDown(() {
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
           .setMockMethodCallHandler(MethodChannel(fake.channelName), null);
@@ -80,8 +77,8 @@ void main() {
   }
 
   test('channel names are exactly org.moeru.airi/anima/model/<kind>', () async {
-    // The registrar in the .cc hard-codes these four strings; a handler on
-    // any other name must never receive the call (MissingPluginException).
+    // The registrar in the .cc hard-codes only the VRM channel; a retired
+    // kind or any other name must never receive the call.
     expect(kAnimaRenderChannelPrefix, 'org.moeru.airi/anima/model/');
     for (final kind in kinds) {
       final fake = install(kind);
@@ -90,17 +87,19 @@ void main() {
       expect(fake.calls, hasLength(1));
       expect(fake.calls.single.method, 'isAvailable');
       expect(fake.calls.single.arguments, isNull);
-      // A wrong-kind channel has no handler registered.
-      final wrong = MethodChannel(
-        '$kAnimaRenderChannelPrefix${kind == 'vrm' ? 'spine' : 'vrm'}',
-      );
-      // Only vrm<->spine are both polluted here; assert via fresh name:
+      for (final retired in <String>['spine', 'mmd', 'live2d']) {
+        final wrong = MethodChannel('$kAnimaRenderChannelPrefix$retired');
+        await expectLater(
+          wrong.invokeMethod<dynamic>('isAvailable'),
+          throwsA(isA<MissingPluginException>()),
+        );
+        expect(wrong.name, isNot(fake.channelName));
+      }
       await expectLater(
         const MethodChannel('org.moeru.airi/anima/model/nope')
             .invokeMethod<dynamic>('isAvailable'),
         throwsA(isA<MissingPluginException>()),
       );
-      expect(wrong.name, isNot(fake.channelName));
     }
   });
 
@@ -125,14 +124,14 @@ void main() {
   });
 
   test('load reply carrying the no-texture sentinel is detectable', () async {
-    final fake = install('live2d');
+    final fake = install('vrm');
     fake.onCall = (call) => <String, dynamic>{
       'handle': '9',
       'textureId': kAnimaRenderNoTexture,
     };
-    const channel = MethodChannel('org.moeru.airi/anima/model/live2d');
+    const channel = MethodChannel('org.moeru.airi/anima/model/vrm');
     final reply = await channel.invokeMapMethod<dynamic, dynamic>('load', {
-      'path': '/models/a.model3.json',
+      'path': '/models/a.vrm',
       'source': 'pack://models',
     });
     expect(reply!['textureId'], 4294967295);
@@ -140,36 +139,45 @@ void main() {
     expect(reply['textureId'], 0xFFFFFFFF);
   });
 
-  test('load without path propagates invalid-argument PlatformException', () async {
-    install('spine');
-    const channel = MethodChannel('org.moeru.airi/anima/model/spine');
-    await expectLater(
-      channel.invokeMapMethod<dynamic, dynamic>('load', {
-        'source': 'pack://models',
-      }),
-      throwsA(
-        isA<PlatformException>()
-            .having((e) => e.code, 'code', 'invalid-argument')
-            .having((e) => e.message, 'message', 'load requires a path'),
-      ),
-    );
-    await expectLater(
-      channel.invokeMapMethod<dynamic, dynamic>('load', {
-        'path': '',
-        'source': 'pack://models',
-      }),
-      throwsA(
-        isA<PlatformException>()
-            .having((e) => e.code, 'code', 'invalid-argument'),
-      ),
-    );
-  });
+  test(
+    'load without path propagates invalid-argument PlatformException',
+    () async {
+      install('vrm');
+      const channel = MethodChannel('org.moeru.airi/anima/model/vrm');
+      await expectLater(
+        channel.invokeMapMethod<dynamic, dynamic>('load', {
+          'source': 'pack://models',
+        }),
+        throwsA(
+          isA<PlatformException>()
+              .having((e) => e.code, 'code', 'invalid-argument')
+              .having((e) => e.message, 'message', 'load requires a path'),
+        ),
+      );
+      await expectLater(
+        channel.invokeMapMethod<dynamic, dynamic>('load', {
+          'path': '',
+          'source': 'pack://models',
+        }),
+        throwsA(
+          isA<PlatformException>().having(
+            (e) => e.code,
+            'code',
+            'invalid-argument',
+          ),
+        ),
+      );
+    },
+  );
 
   test('handle methods send exact arg shapes to the right channel', () async {
-    final fake = install('mmd');
-    const channel = MethodChannel('org.moeru.airi/anima/model/mmd');
+    final fake = install('vrm');
+    const channel = MethodChannel('org.moeru.airi/anima/model/vrm');
 
-    await channel.invokeMethod<void>('setLipSync', {'handle': '42', 'weight': 0.5});
+    await channel.invokeMethod<void>('setLipSync', {
+      'handle': '42',
+      'weight': 0.5,
+    });
     await channel.invokeMethod<void>('setEmotion', {
       'handle': '42',
       'tag': 'happy',
@@ -189,10 +197,13 @@ void main() {
     });
     await channel.invokeMethod<void>('dispose', {'handle': '42'});
 
-    expect(
-      fake.calls.map((c) => c.method),
-      ['setLipSync', 'setEmotion', 'setAmbientPhase', 'setOptions', 'dispose'],
-    );
+    expect(fake.calls.map((c) => c.method), [
+      'setLipSync',
+      'setEmotion',
+      'setAmbientPhase',
+      'setOptions',
+      'dispose',
+    ]);
     expect(fake.calls[0].arguments, {'handle': '42', 'weight': 0.5});
     expect(fake.calls[1].arguments, {
       'handle': '42',
@@ -242,37 +253,43 @@ void main() {
     );
   });
 
-  test('unknown method propagates not-implemented; isAvailable returns bool', () async {
-    install('live2d');
-    const channel = MethodChannel('org.moeru.airi/anima/model/live2d');
-    expect(await channel.invokeMethod<bool>('isAvailable'), isTrue);
-    await expectLater(
-      channel.invokeMethod<void>('bogusMethod', {'handle': '42'}),
-      throwsA(
-        isA<PlatformException>()
-            .having((e) => e.code, 'code', 'not-implemented')
-            .having((e) => e.message, 'message', 'unknown method'),
-      ),
-    );
-  });
+  test(
+    'unknown method propagates not-implemented; isAvailable returns bool',
+    () async {
+      install('vrm');
+      const channel = MethodChannel('org.moeru.airi/anima/model/vrm');
+      expect(await channel.invokeMethod<bool>('isAvailable'), isTrue);
+      await expectLater(
+        channel.invokeMethod<void>('bogusMethod', {'handle': '42'}),
+        throwsA(
+          isA<PlatformException>()
+              .having((e) => e.code, 'code', 'not-implemented')
+              .having((e) => e.message, 'message', 'unknown method'),
+        ),
+      );
+    },
+  );
 
-  test('native load failure fields survive intact (load-failed code)', () async {
-    final fake = install('live2d');
-    fake.onCall = (call) => throw PlatformException(
-      code: 'load-failed',
-      message: 'Cubism Core not present',
-    );
-    const channel = MethodChannel('org.moeru.airi/anima/model/live2d');
-    await expectLater(
-      channel.invokeMapMethod<dynamic, dynamic>('load', {
-        'path': '/models/a.model3.json',
-        'source': 'pack://models',
-      }),
-      throwsA(
-        isA<PlatformException>()
-            .having((e) => e.code, 'code', 'load-failed')
-            .having((e) => e.message, 'message', 'Cubism Core not present'),
-      ),
-    );
-  });
+  test(
+    'native load failure fields survive intact (load-failed code)',
+    () async {
+      final fake = install('vrm');
+      fake.onCall = (call) => throw PlatformException(
+        code: 'load-failed',
+        message: 'airi_render_load failed',
+      );
+      const channel = MethodChannel('org.moeru.airi/anima/model/vrm');
+      await expectLater(
+        channel.invokeMapMethod<dynamic, dynamic>('load', {
+          'path': '/models/a.vrm',
+          'source': 'pack://models',
+        }),
+        throwsA(
+          isA<PlatformException>()
+              .having((e) => e.code, 'code', 'load-failed')
+              .having((e) => e.message, 'message', 'airi_render_load failed'),
+        ),
+      );
+    },
+  );
 }

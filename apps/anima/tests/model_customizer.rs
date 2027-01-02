@@ -37,7 +37,7 @@ fn named(id: &str, format: &str, name: &str) -> Value {
 fn saved_vrm() -> Value {
     json!({"modelId":"preset-vrm-1", "catalog":[
         named("preset-vrm-1", "vrm", "VRM preset 1"),
-        named("preset-live2d-1", "live2d-zip", "Live2D preset 1")
+        named("inochi-preset-1", "inochi2d", "Inochi2D preset 1")
     ], "vendor":{"keep":true}})
 }
 
@@ -327,7 +327,7 @@ fn display_distinguishes_empty_local_catalog_from_load_failure_and_filtered_resu
     let mut p = Panel::hub(json!({"catalog":[]}));
     p.display();
     assert!(p.has("display-models-empty") && !p.has("display-models-error"));
-    p.press("display-models-filter-spine");
+    p.press("display-models-filter-vrm");
     assert!(p.has("display-models-no-match") && !p.has("display-models-empty"));
     p.press("display-models-reset");
     assert!(p.has("display-models-empty"));
@@ -340,7 +340,7 @@ fn display_distinguishes_empty_local_catalog_from_load_failure_and_filtered_resu
     p.replace_section(section.clone());
     p.press("display-models-reload");
     p.wait("display-model-select-0");
-    p.press("display-models-filter-mmd");
+    p.press("display-models-filter-inochi2d");
     assert!(p.has("display-models-no-match") && !p.has("display-models-empty"));
     p.press("display-models-reset");
     p.press("display-model-select-1");
@@ -354,15 +354,12 @@ fn display_distinguishes_empty_local_catalog_from_load_failure_and_filtered_resu
 fn display_search_intersects_format_and_preserves_the_original_row_identity() {
     let section = json!({"catalog":[
         named("vrm-default", "vrm", "Default VRM"),
-        named("preset-live2d-1", "live2d-zip", "Live2D preset 1"),
+        named("inochi-preset-1", "inochi2d", "Inochi2D preset 1"),
         named("preset-vrm-1", "vrm", "VRM preset 1"),
         named("preset-vrm-2", "vrm", "VRM preset 2"),
-        named("preset-live2d-2", "live2d-directory", "Live2D preset 2"),
+        named("inochi-preset-2", "inochi2d", "Inochi2D preset 2"),
         named("d-vrm", "vrm", "Alpha Vrm"),
-        named("d-live", "live2d-zip", "Beta Live"),
-        named("d-spine", "spine-zip", "Gamma Spine"),
-        named("d-pmx", "pmx-zip", "Delta PMX"),
-        named("d-pmd", "pmd", "Echo PMD")
+        named("d-inochi", "inochi2d", "Beta Inochi")
     ]});
     let mut p = Panel::hub(section.clone());
     p.display();
@@ -385,14 +382,14 @@ fn display_search_intersects_format_and_preserves_the_original_row_identity() {
     rows(&p, &[0]);
     p.input("display-model-search", "ALPHA");
     rows(&p, &[5]);
-    p.input("display-model-search", "  d-spine  ");
-    rows(&p, &[7]);
+    p.input("display-model-search", "  d-inochi  ");
+    rows(&p, &[6]);
     p.input("display-model-search", "preset 2");
     rows(&p, &[3, 4]);
     p.input("display-model-search", "no such avatar");
     assert!(p.has("display-models-no-match"));
     p.input("display-model-search", "");
-    rows(&p, &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    rows(&p, &[0, 1, 2, 3, 4, 5, 6]);
     p.press("display-models-filter-vrm");
     assert!(
         p.state("display-models-filter-vrm", "checked")
@@ -401,24 +398,19 @@ fn display_search_intersects_format_and_preserves_the_original_row_identity() {
     rows(&p, &[0, 2, 3, 5]);
     p.input("display-model-search", "beta");
     rows(&p, &[]);
-    assert!(p.has("display-models-no-match") && !p.visible("Beta Live") && !p.visible("Alpha Vrm"));
+    assert!(p.has("display-models-no-match") && !p.visible("Beta Inochi") && !p.visible("Alpha Vrm"));
     p.input("display-model-search", "");
-    p.press("display-models-filter-live2d");
+    p.press("display-models-filter-inochi2d");
     rows(&p, &[1, 4, 6]);
-    p.press("display-models-filter-spine");
-    rows(&p, &[7]);
-    p.press("display-models-filter-mmd");
-    rows(&p, &[8, 9]);
-    assert!(p.visible("MMD · PMX ZIP") && p.visible("MMD · PMD"));
     p.press("display-models-filter-all");
-    rows(&p, &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    rows(&p, &[0, 1, 2, 3, 4, 5, 6]);
     assert_eq!(p.raw(), (section.clone(), 0));
     let mut unsupported = section;
-    unsupported["catalog"][9]["format"] = json!("fbx");
+    unsupported["catalog"][6]["format"] = json!("fbx");
     p.replace_section(unsupported.clone());
     p.refresh_display();
-    assert!(p.has("display-models-error") && p.state("display-model-select-9", "disabled"));
-    assert!(p.visible("FBX is not supported") && p.visible("VRM, Live2D, Spine or MMD"));
+    assert!(p.has("display-models-error") && p.state("display-model-select-6", "disabled"));
+    assert!(p.visible("FBX is not supported") && p.visible("VRM or Inochi2D"));
     assert_eq!(p.raw(), (unsupported, 0));
 }
 
@@ -426,13 +418,10 @@ fn display_search_intersects_format_and_preserves_the_original_row_identity() {
 fn display_distinguishes_supported_families_by_painted_shape_and_accessible_format() {
     let formats = [
         ("d-vrm", "vrm", "VRM"),
-        ("d-live", "live2d-zip", "Live2D ZIP"),
-        ("d-spine", "spine-zip", "Spine ZIP"),
-        ("d-pmx", "pmx-zip", "MMD · PMX ZIP"),
-        ("d-pmd", "pmd", "MMD · PMD"),
+        ("d-inochi", "inochi2d", "Inochi2D"),
     ];
     let section =
-        json!({"modelId":"d-live", "catalog":formats.map(|(id, kind, _)| entry(id, kind))});
+        json!({"modelId":"d-inochi", "catalog":formats.map(|(id, kind, _)| entry(id, kind))});
     let mut p = Panel::hub(section.clone());
     p.display();
     let tree = p.ui.accessibility_json();
@@ -445,7 +434,7 @@ fn display_distinguishes_supported_families_by_painted_shape_and_accessible_form
             Some(format!("Choose Aria · {label} · {id}").as_str())
         );
         assert!(radio.to_string().contains("Not available locally"));
-        assert_eq!(p.state(&key, "checked"), id == "d-live");
+        assert_eq!(p.state(&key, "checked"), id == "d-inochi");
         // Transparent subtree capture compares silhouettes, not theme colors or icon keys.
         let shape =
             p.ui.capture_subtree_pixels(&format!("display-model-icon-{index}"))
@@ -460,12 +449,8 @@ fn display_distinguishes_supported_families_by_painted_shape_and_accessible_form
                 })
                 .unwrap();
         assert!(shape.contains(&true) && shape.contains(&false), "{label}");
-        if id == "d-pmd" {
-            assert_eq!(shapes.last(), Some(&shape), "PMD and PMX share MMD's cue");
-        } else {
-            assert!(!shapes.contains(&shape), "reused silhouette for {label}");
-            shapes.push(shape);
-        }
+        assert!(!shapes.contains(&shape), "reused silhouette for {label}");
+        shapes.push(shape);
     }
     assert_eq!(p.raw(), (section, 0));
 }
@@ -502,8 +487,8 @@ fn display_does_not_infer_a_selection_for_missing_blank_unknown_or_malformed_ids
 
 #[test]
 fn failed_display_reload_preserves_only_a_read_only_snapshot_and_retry_replaces_it() {
-    let mut section = json!({"modelId":"preset-live2d-2", "catalog":[
-        named("preset-live2d-2", "live2d-zip", "Live2D preset 2"),
+    let mut section = json!({"modelId":"preset-vrm-2", "catalog":[
+        named("preset-vrm-2", "vrm", "VRM preset 2"),
         named("vrm-default", "vrm", "Default VRM")
     ]});
     let mut p = Panel::hub(section.clone());
@@ -514,7 +499,7 @@ fn failed_display_reload_preserves_only_a_read_only_snapshot_and_retry_replaces_
     assert!(
         p.has("display-models-error") && p.has("display-models-stale") && !p.visible("hunter2")
     );
-    assert!(p.visible("Live2D preset 2") && p.state("display-model-select-0", "checked"));
+    assert!(p.visible("VRM preset 2") && p.state("display-model-select-0", "checked"));
     assert!(!p.state("display-model-select-1", "checked") && p.visible("Review: Default VRM"));
     for key in [
         "display-models-save",
@@ -527,7 +512,7 @@ fn failed_display_reload_preserves_only_a_read_only_snapshot_and_retry_replaces_
     section["catalog"][0]["name"] = json!("Fresh Model");
     p.replace_section(section.clone());
     p.refresh_display();
-    assert!(p.visible("Fresh Model") && !p.visible("Live2D preset 2"));
+    assert!(p.visible("Fresh Model") && !p.visible("VRM preset 2"));
     assert!(!p.has("display-models-error") && !p.has("display-models-stale"));
     assert!(
         p.state("display-model-select-1", "checked") && !p.state("display-models-save", "disabled")
@@ -567,7 +552,7 @@ fn display_refused_throwing_and_unreadable_writes_keep_the_committed_choice_and_
                 "ABORT,'hunter2'"
             };
             p.db.execute_batch(&format!("CREATE TRIGGER reject_default BEFORE UPDATE ON settings
-                WHEN NEW.key='settings/stage-model' AND json_extract(NEW.value, '$.modelId')='preset-live2d-1'
+                WHEN NEW.key='settings/stage-model' AND json_extract(NEW.value, '$.modelId')='inochi-preset-1'
                 BEGIN SELECT RAISE({reject}); END;")).unwrap();
         }
         p.press("display-models-save");
@@ -576,7 +561,7 @@ fn display_refused_throwing_and_unreadable_writes_keep_the_committed_choice_and_
             p.state("display-model-select-0", "checked")
                 && !p.state("display-model-select-1", "checked")
         );
-        assert!(p.visible("Review: Live2D preset 1") && !p.visible("hunter2"));
+        assert!(p.visible("Review: Inochi2D preset 1") && !p.visible("hunter2"));
         assert!(!p.has("display-models-saved") && !p.state("display-models-reload", "disabled"));
         assert_eq!(p.raw(), (section.clone(), 0));
         match failure {
@@ -588,7 +573,7 @@ fn display_refused_throwing_and_unreadable_writes_keep_the_committed_choice_and_
                 p.db.execute_batch("DROP TRIGGER reject_default").unwrap();
                 p.press("display-models-save");
                 p.wait("display-models-saved");
-                assert_eq!(p.raw().0["modelId"], "preset-live2d-1");
+                assert_eq!(p.raw().0["modelId"], "inochi-preset-1");
             }
             "lost_target" => {
                 // The save must locate the reviewed row before it can decode
@@ -599,7 +584,7 @@ fn display_refused_throwing_and_unreadable_writes_keep_the_committed_choice_and_
                 p.refresh_display();
                 assert!(p.visible("malformed") && p.has("display-models-stale"));
                 assert!(p.state("display-model-select-0", "checked"));
-                assert!(p.visible("Review: Live2D preset 1") && !p.visible("hunter2"));
+                assert!(p.visible("Review: Inochi2D preset 1") && !p.visible("hunter2"));
                 assert!(p.state("display-models-save", "disabled"));
                 assert!(!p.has("display-models-saved"));
                 assert_eq!(p.raw(), (section, 0));
@@ -629,13 +614,13 @@ fn pending_display_save_locks_the_review_until_its_exact_model_is_acknowledged()
     }
     p.press("display-model-select-0");
     p.press("display-models-reload");
-    assert!(p.visible("Review: Live2D preset 1") && !p.has("display-models-saved"));
+    assert!(p.visible("Review: Inochi2D preset 1") && !p.has("display-models-saved"));
     assert_eq!(p.raw(), (section.clone(), 0));
     p.db.execute_batch("COMMIT").unwrap();
     p.until(|p| p.has("display-models-saved") && !p.has("display-models-busy"));
-    assert!(p.visible("Selected Live2D preset 1") && p.state("display-model-select-1", "checked"));
+    assert!(p.visible("Selected Inochi2D preset 1") && p.state("display-model-select-1", "checked"));
     assert!(!p.state("display-models-reload", "disabled") && !p.has("display-models-review"));
-    section["modelId"] = json!("preset-live2d-1");
+    section["modelId"] = json!("inochi-preset-1");
     assert_eq!(p.raw().0, section);
 }
 
@@ -678,14 +663,14 @@ fn display_customizes_exact_filtered_rows_without_switching_the_profile_or_an_ex
     p.until(|p| p.ui.presented_focus_key() == Some("display-model-customize-2"));
     assert_eq!(p.field("display-model-search"), "Alpha");
     assert!(
-        p.state("display-models-filter-vrm", "checked") && p.visible("Review: Live2D preset 1")
+        p.state("display-models-filter-vrm", "checked") && p.visible("Review: Inochi2D preset 1")
     );
     assert!(!p.has("model-customizer") && p.visible("Alpha VRM"));
     p.press("display-models-reset");
     p.press("display-model-customize-1");
     p.settle();
     assert!(
-        p.visible("Live2D preset 1 · preset-live2d-1")
+        p.visible("Inochi2D preset 1 · inochi-preset-1")
             && p.visible("Live Wink")
             && !p.visible("Alpha Bow")
     );
@@ -703,7 +688,7 @@ fn display_customizes_exact_filtered_rows_without_switching_the_profile_or_an_ex
     assert!(p.visible("Default VRM · vrm-default") && p.visible("Emotions (0/2)"));
     p.press("settings-back");
     p.until(|p| p.ui.presented_focus_key() == Some("display-model-customize-3"));
-    assert!(p.visible("Review: Live2D preset 1") && !p.state("display-models-save", "disabled"));
+    assert!(p.visible("Review: Inochi2D preset 1") && !p.state("display-models-save", "disabled"));
     assert_eq!(p.raw().0, section);
 }
 
@@ -978,10 +963,10 @@ fn making_default_vrm_the_stage_default_requires_an_explicit_save_and_survives_r
 }
 
 #[test]
-fn choosing_live2d_moves_only_the_saved_default_and_preserves_intervening_settings() {
-    let mut live = entry("preset-live2d-1", "live2d-zip");
-    live["name"] = json!("Live2D preset 1");
-    live["file"] = json!("private.zip");
+fn choosing_inochi2d_moves_only_the_saved_default_and_preserves_intervening_settings() {
+    let mut live = entry("inochi-preset-1", "inochi2d");
+    live["name"] = json!("Inochi2D preset 1");
+    live["file"] = json!("private.inp");
     let mut section =
         json!({"modelId":"preset-vrm-1", "catalog":[entry("preset-vrm-1", "vrm"),live]});
     let mut p = Panel::new(section.clone());
@@ -995,13 +980,13 @@ fn choosing_live2d_moves_only_the_saved_default_and_preserves_intervening_settin
     section["catalog"][0]["rowExtra"]["newer"] = json!(true);
     p.replace_section(section.clone());
     p.save("model-stage-default");
-    section["modelId"] = json!("preset-live2d-1");
+    section["modelId"] = json!("inochi-preset-1");
     assert_eq!(p.raw().0, section);
-    assert!(p.visible("Selected Live2D preset 1 as the stage default."));
+    assert!(p.visible("Selected Inochi2D preset 1 as the stage default."));
     assert!(p.state("model-stage-default", "selected") && !p.has("model-customizer-error"));
     p.press("model-choose");
     assert!(p.has("model-default-indicator-1") && !p.has("model-default-indicator-0"));
-    assert!(!p.visible("private.zip"));
+    assert!(!p.visible("private.inp"));
 }
 
 #[test]
@@ -1033,11 +1018,11 @@ fn customizer_rejects_unknown_formats_before_selection_and_recovers_on_reload() 
     assert!(!p.has("model-stage-default") && !p.has("model-emotions"));
     assert_eq!(p.raw(), (section.clone(), 0));
 
-    section["catalog"][1] = named("second", "spine-zip", "Aria");
+    section["catalog"][1] = named("second", "inochi2d", "Aria");
     p.replace_section(section.clone());
     p.reload();
     assert!(p.has("model-select-0") && p.has("model-select-1"));
-    assert!(p.visible("VRM") && p.visible("Spine ZIP"));
+    assert!(p.visible("VRM") && p.visible("Inochi2D"));
     assert!(!p.state("model-select-0", "selected") && !p.state("model-select-1", "selected"));
     p.press("model-select-1");
     p.wait("model-emotions");
@@ -1458,15 +1443,7 @@ fn absent_and_sparse_effect_maps_are_distinct_and_only_successful_binds_clear_th
 #[test]
 fn format_specific_tabs_follow_the_typed_stage_schema_without_writes() {
     let mut p = Panel::new(catalog());
-    for (format, outfits, effects) in [
-        ("vrm", true, true),
-        ("live2d-zip", false, false),
-        ("live2d-directory", false, false),
-        ("spine-zip", false, false),
-        ("pmx-zip", false, true),
-        ("pmx-directory", false, true),
-        ("pmd", false, true),
-    ] {
+    for (format, outfits, effects) in [("vrm", true, true), ("inochi2d", false, true)] {
         let mut model = entry("vrm-1", format);
         model["outfits"] = json!([{"name":"Casual"}]);
         model["vfxMappings"] = json!({"fire":["rage"]});

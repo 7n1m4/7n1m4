@@ -4,12 +4,15 @@
 // checks, no daemon state: the facts below are properties of the shipped
 // artifact, so they live in the client rather than in daemon-owned settings.
 //
-// The authoritative notice set is `THIRD_PARTY_NOTICES.md` plus the verbatim
-// texts in `LICENSES/` at the repository root. Both are declared as bundled
-// assets of this client (`apps/flutter/pubspec.yaml`), so an AAB or IPA built
-// by `.github/workflows/release-flutter-mobile.yml` carries them inside the
-// app bundle and [thirdPartyNoticesAssetPath] / [licenseTextAssetPath] resolve
-// on device with no network and no repository checkout.
+// The shipped notice set is the bundled copy under `apps/flutter/assets/
+// notices/`: `THIRD_PARTY_NOTICES.md` plus the verbatim texts in `LICENSES/`,
+// declared as assets of this client (`apps/flutter/pubspec.yaml`). An AAB or
+// IPA built by `.github/workflows/release-flutter-mobile.yml` carries them
+// inside the app bundle, so [thirdPartyNoticesAssetPath] /
+// [licenseTextAssetPath] resolve on device with no network and no repository
+// checkout. There is no repository-root copy: the root `THIRD_PARTY_NOTICES.md`
+// and `LICENSES/` were deleted with the Live2D/Cubism, Spine and MMD toolkit
+// purge and must not be recreated.
 
 /// Bundled path of the distribution notice set.
 const String thirdPartyNoticesAssetPath =
@@ -81,13 +84,14 @@ const List<BundledLicenseNotice> bundledLicenseNotices = <BundledLicenseNotice>[
 
 /// Facts the notice set records that a user of a build must be told.
 const List<String> distributionNoticeFacts = <String>[
-  'Every user of a build that embeds the Spine Runtimes must hold their own '
-      'Spine Editor license; redistribution must carry the copyright notice '
-      'and the full agreement text.',
-  'No character model is bundled. VRM, PMX/PMD, VMD and Spine skeleton sets are '
+  'The bundled notice copies still include the historical Spine Runtimes '
+      'License Agreements; the Spine Runtimes are retired from the active Open '
+      'Avatar Stage, so no current build embeds them and no Spine Editor '
+      'license applies.',
+  'No character model is bundled. VRM, Inochi2D and Tachie portraits are '
       'user-supplied, and the user is responsible for the license of every '
       'asset they load.',
-  'Live2D / Cubism notices and binaries are deliberately not shipped; the model '
-      'kind stays blocked until the maintainer records the legal review as '
-      'resolved (docs/design-live2d-legal-gate.md).',
+  'Live2D/Cubism, Spine and MMD are retired and purged from this app: no '
+      'Live2D/Cubism notices or binaries are shipped, there is no model-kind '
+      'gate, and no legal review is pending.',
 ];

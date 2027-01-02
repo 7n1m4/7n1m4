@@ -3,9 +3,9 @@
 use anima_core::settings::{
     AudioDeviceSettings, CaptionsSettings, CardsSettings, ChatProviderSettings, ChatSettings,
     ConsciousnessSettings, ControlStripSettings, DatingSimSettings, FactorioSettings,
-    GeneralSettings, HearingSettings, Live2dSettings, MmdSettings, OnboardingSettings,
-    PositioningSettings, SettingsSection, SpeechSettings, SpineSettings, StageModelSettings,
-    StageWindowSettings, ThemeSettings, UserProfileSettings, VisionSettings,
+    GeneralSettings, HearingSettings, OnboardingSettings, PositioningSettings, SettingsSection,
+    SpeechSettings, StageModelSettings, StageWindowSettings, ThemeSettings, UserProfileSettings,
+    VisionSettings,
 };
 use anima_core::CoreEvent;
 use anima_runtime::settings::{
@@ -169,9 +169,6 @@ async fn registered_public_sections_are_unique_and_each_round_trips() {
     assert_public::<CaptionsSettings>();
     assert_public::<StageWindowSettings>();
     assert_public::<PositioningSettings>();
-    assert_public::<SpineSettings>();
-    assert_public::<MmdSettings>();
-    assert_public::<Live2dSettings>();
     assert_public::<AudioDeviceSettings>();
     assert_public::<UserProfileSettings>();
     assert_public::<ConsciousnessSettings>();
@@ -196,9 +193,6 @@ async fn registered_public_sections_are_unique_and_each_round_trips() {
         CaptionsSettings::KEY,
         StageWindowSettings::KEY,
         PositioningSettings::KEY,
-        SpineSettings::KEY,
-        MmdSettings::KEY,
-        Live2dSettings::KEY,
         AudioDeviceSettings::KEY,
         UserProfileSettings::KEY,
         ConsciousnessSettings::KEY,
@@ -267,9 +261,6 @@ async fn registered_public_sections_are_unique_and_each_round_trips() {
     assert_public_round_trip::<CaptionsSettings>(&handle).await;
     assert_public_round_trip::<StageWindowSettings>(&handle).await;
     assert_public_round_trip::<PositioningSettings>(&handle).await;
-    assert_public_round_trip::<SpineSettings>(&handle).await;
-    assert_public_round_trip::<MmdSettings>(&handle).await;
-    assert_public_round_trip::<Live2dSettings>(&handle).await;
     assert_public_round_trip::<AudioDeviceSettings>(&handle).await;
     assert_public_round_trip::<UserProfileSettings>(&handle).await;
     assert_public_round_trip::<ConsciousnessSettings>(&handle).await;

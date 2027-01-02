@@ -6,7 +6,7 @@
 //! decay (~120 ms), clamped [0,1]. The `aa` weight is fed into the expression
 //! engine as an unmanaged preset (see [`super::expression`]).
 
-/// Native mouth weights in VRM/MMD order: aa, ih, ou, ee, oh.
+/// Native mouth weights in VRM order: aa, ih, ou, ee, oh.
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub struct VisemeWeights(pub(crate) [f32; 5]);
 

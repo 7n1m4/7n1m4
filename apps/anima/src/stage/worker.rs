@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: MIT
 
-mod spine_motion;
-
 use anima_render::contract::{
-    BackendKind, CueStamp, RenderBackend, TextureRegistry, airi_render_handle,
+    BackendKind, CueStamp, RenderBackend, RendererBackend, TextureRegistry, airi_render_handle,
 };
+use anima_render::inochi2d_native::Inochi2dNativeRenderer;
 use anima_runtime::voice::MouthPose;
 use std::collections::HashSet;
 use std::ffi::c_void;
@@ -20,7 +19,6 @@ const INVALID_MODEL: &str = "This model could not be loaded. Choose another file
 const INVALID_OPTIONS: &str = "The model settings could not be applied. Check them and try again.";
 const RENDER_FAILED: &str = "The model could not be rendered. Try again or choose another model.";
 const UNAVAILABLE: &str = "This model renderer is not available in this build.";
-const CUBISM_REQUIRED: &str = "Live2D needs a user-fetched Cubism Core.";
 const THREAD_FAILED: &str = "The model renderer could not start. Try again.";
 
 type Notify = Arc<dyn Fn(Notice) + Send + Sync>;
@@ -48,12 +46,11 @@ struct Load {
 struct Cues {
     emotion: Option<(String, f32, CueStamp)>,
     lip_sync: Option<MouthPose>,
-    motion: spine_motion::Motions,
 }
 
 impl Cues {
     fn is_empty(&self) -> bool {
-        self.emotion.is_none() && self.lip_sync.is_none() && self.motion.is_empty()
+        self.emotion.is_none() && self.lip_sync.is_none()
     }
 }
 
@@ -545,7 +542,6 @@ fn run(shared: Arc<Shared>, mut make_textures: impl FnMut() -> Arc<TextureBook>)
                         previous.native.options(&load.model.options)
                     };
                     result.and_then(|()| {
-                        previous.native.reset_spine_motion()?;
                         previous.native.mouth(MouthPose::default())?;
                         previous.generation = generation;
                         previous.visibility = visibility;
@@ -645,7 +641,7 @@ fn run(shared: Arc<Shared>, mut make_textures: impl FnMut() -> Arc<TextureBook>)
                     current
                         .native
                         .handle
-                        .and_then(|handle| current.native.backend.head_uv(handle)),
+                        .and_then(|handle| current.native.driver.head_uv(handle)),
                     &mut rgba,
                 ) {
                     (current.notify)(Notice::Frame);
@@ -752,11 +748,155 @@ unsafe extern "C" fn release_texture(ctx: *mut c_void, id: u32) {
     state.released.push(id);
 }
 
+/// Which native renderer owns the loaded model.
+enum Driver {
+    Ffi(RenderBackend),
+    Inochi2d(Inochi2dNativeRenderer),
+}
+
+impl Driver {
+    fn is_available(&self) -> bool {
+        match self {
+            Self::Ffi(backend) => backend.is_available(),
+            Self::Inochi2d(renderer) => RendererBackend::is_available(renderer),
+        }
+    }
+
+    fn load_with_options_in_cache(
+        &mut self,
+        path: &str,
+        options: Option<&str>,
+        cache_root: &std::path::Path,
+    ) -> anyhow::Result<airi_render_handle> {
+        match self {
+            Self::Ffi(backend) => backend.load_with_options_in_cache(path, options, cache_root),
+            Self::Inochi2d(renderer) => {
+                renderer.load_with_options_in_cache(path, options, cache_root)
+            }
+        }
+    }
+
+    fn set_options(
+        &mut self,
+        handle: airi_render_handle,
+        options: &str,
+    ) -> anyhow::Result<()> {
+        match self {
+            Self::Ffi(backend) => backend.set_options(handle, options),
+            Self::Inochi2d(renderer) => {
+                RendererBackend::set_options(renderer, handle, options)
+            }
+        }
+    }
+
+    fn set_visemes(
+        &mut self,
+        handle: airi_render_handle,
+        weights: [f32; 5],
+    ) -> anyhow::Result<()> {
+        match self {
+            Self::Ffi(backend) => backend.set_visemes(handle, weights),
+            Self::Inochi2d(renderer) => renderer.set_visemes(handle, weights),
+        }
+    }
+
+    fn set_lip_sync(
+        &mut self,
+        handle: airi_render_handle,
+        weight: f32,
+    ) -> anyhow::Result<()> {
+        match self {
+            Self::Ffi(backend) => backend.set_lip_sync(handle, weight),
+            Self::Inochi2d(renderer) => {
+                RendererBackend::set_lip_sync(renderer, handle, weight)
+            }
+        }
+    }
+
+    fn set_emotion(
+        &mut self,
+        handle: airi_render_handle,
+        tag: &str,
+        kind: &str,
+        intensity: f32,
+        stamp: CueStamp,
+    ) -> anyhow::Result<()> {
+        match self {
+            Self::Ffi(backend) => backend.set_emotion(handle, tag, kind, intensity, stamp),
+            Self::Inochi2d(renderer) => RendererBackend::set_emotion(
+                renderer, handle, tag, kind, intensity, stamp,
+            ),
+        }
+    }
+
+    #[cfg(all(test, feature = "ui-test"))]
+    fn get_emotion(
+        &mut self,
+        handle: airi_render_handle,
+    ) -> anyhow::Result<(String, String, f32, CueStamp)> {
+        match self {
+            Self::Ffi(backend) => backend.get_emotion(handle),
+            Self::Inochi2d(renderer) => {
+                RendererBackend::get_emotion(renderer, handle)
+            }
+        }
+    }
+
+    #[cfg(all(test, feature = "ui-test"))]
+    fn get_lip_sync(&mut self, handle: airi_render_handle) -> anyhow::Result<f32> {
+        match self {
+            Self::Ffi(backend) => backend.get_lip_sync(handle),
+            Self::Inochi2d(_) => Ok(0.0),
+        }
+    }
+
+    fn set_ambient_phase(
+        &mut self,
+        handle: airi_render_handle,
+        phase: f32,
+    ) -> anyhow::Result<()> {
+        match self {
+            Self::Ffi(backend) => backend.set_ambient_phase(handle, phase),
+            Self::Inochi2d(renderer) => {
+                RendererBackend::set_ambient_phase(renderer, handle, phase)
+            }
+        }
+    }
+
+    fn render_rgba_into(
+        &mut self,
+        handle: airi_render_handle,
+        dt: f32,
+        rgba: &mut Vec<u8>,
+    ) -> anyhow::Result<(u32, u32)> {
+        match self {
+            Self::Ffi(backend) => backend.render_rgba_into(handle, dt, rgba),
+            Self::Inochi2d(renderer) => renderer.render_rgba_into(handle, dt, rgba),
+        }
+    }
+
+    fn head_uv(&self, handle: airi_render_handle) -> Option<[f32; 2]> {
+        match self {
+            Self::Ffi(backend) => backend.head_uv(handle),
+            Self::Inochi2d(_) => None,
+        }
+    }
+
+    fn dispose(&mut self, handle: airi_render_handle) -> anyhow::Result<()> {
+        match self {
+            Self::Ffi(backend) => backend.dispose(handle),
+            Self::Inochi2d(renderer) => {
+                RendererBackend::dispose(renderer, handle)
+            }
+        }
+    }
+}
+
 /// Field order is intentional: the backend (including any load rollback)
 /// must finish calling release_texture before its callback context is freed.
 struct Native {
     kind: BackendKind,
-    backend: RenderBackend,
+    driver: Driver,
     handle: Option<airi_render_handle>,
     textures: Arc<TextureBook>,
 }
@@ -809,16 +949,17 @@ impl Native {
             release_texture,
             Arc::as_ptr(&textures).cast_mut().cast(),
         );
-        let mut backend =
-            RenderBackend::try_create(model.kind.to_wire(), registry).map_err(|_| UNAVAILABLE)?;
-        if !backend.is_available() {
-            return Err(if model.kind == BackendKind::Live2d {
-                CUBISM_REQUIRED
-            } else {
-                UNAVAILABLE
-            });
+        let mut driver = match model.kind {
+            BackendKind::Vrm => Driver::Ffi(
+                RenderBackend::try_create(model.kind.to_wire(), registry)
+                    .map_err(|_| UNAVAILABLE)?,
+            ),
+            BackendKind::Inochi2D => Driver::Inochi2d(Inochi2dNativeRenderer::new(registry)),
+        };
+        if !driver.is_available() {
+            return Err(UNAVAILABLE);
         }
-        let handle = backend
+        let handle = driver
             .load_with_options_in_cache(
                 path,
                 (!model.options.is_empty()).then_some(model.options.as_str()),
@@ -827,7 +968,7 @@ impl Native {
             .map_err(|_| INVALID_MODEL)?;
         let native = Self {
             kind: model.kind,
-            backend,
+            driver,
             handle: Some(handle),
             textures,
         };
@@ -839,7 +980,7 @@ impl Native {
 
     fn options(&mut self, options: &str) -> Result<(), &'static str> {
         validate_options(options)?;
-        self.backend
+        self.driver
             .set_options(
                 self.handle.ok_or(RENDER_FAILED)?,
                 if options.is_empty() { "{}" } else { options },
@@ -850,11 +991,10 @@ impl Native {
     fn controls(&mut self, cues: Cues) -> Result<(), &'static str> {
         let handle = self.handle.ok_or(RENDER_FAILED)?;
         if let Some((tag, weight, stamp)) = cues.emotion {
-            self.backend
+            self.driver
                 .set_emotion(handle, &tag, "emotion", weight, stamp)
                 .map_err(|_| RENDER_FAILED)?;
         }
-        self.apply_motion(cues.motion)?;
         if let Some(pose) = cues.lip_sync {
             self.mouth(pose)?;
         }
@@ -863,26 +1003,25 @@ impl Native {
 
     fn mouth(&mut self, pose: MouthPose) -> Result<(), &'static str> {
         let handle = self.handle.ok_or(RENDER_FAILED)?;
-        if matches!(self.kind, BackendKind::Vrm | BackendKind::Mmd) {
-            let weights = if pose.level <= 0. {
-                Some([0.; 5])
-            } else {
-                pose.vowels
-            };
-            if let Some(weights) = weights {
-                return self
-                    .backend
-                    .set_visemes(handle, weights.map(clamp_viseme))
-                    .map_err(|_| RENDER_FAILED);
-            }
+        if matches!(self.kind, BackendKind::Vrm) && pose.level <= 0. {
+            return self
+                .driver
+                .set_visemes(handle, [0.; 5])
+                .map_err(|_| RENDER_FAILED);
         }
-        self.backend
+        if let Some(weights) = pose.vowels {
+            return self
+                .driver
+                .set_visemes(handle, weights.map(clamp_viseme))
+                .map_err(|_| RENDER_FAILED);
+        }
+        self.driver
             .set_lip_sync(handle, pose.level.clamp(0., 1.))
             .map_err(|_| RENDER_FAILED)
     }
 
     fn ambient(&mut self, phase: f32) -> Result<(), &'static str> {
-        self.backend
+        self.driver
             .set_ambient_phase(self.handle.ok_or(RENDER_FAILED)?, phase)
             .map_err(|_| RENDER_FAILED)
     }
@@ -893,7 +1032,7 @@ impl Native {
             rgba.clear();
             return Err(RENDER_FAILED);
         }
-        self.backend
+        self.driver
             .render_rgba_into(handle, dt, rgba)
             .map_err(|_| RENDER_FAILED)
     }
@@ -906,7 +1045,7 @@ impl Drop for Native {
             if let Some(attempts) = &self.textures.attempts {
                 attempts.disposals.fetch_add(1, Ordering::Relaxed);
             }
-            let _ = self.backend.dispose(handle);
+            let _ = self.driver.dispose(handle);
         }
     }
 }
@@ -1177,14 +1316,14 @@ mod tests {
             })
             .unwrap();
         let handle = native.handle.unwrap();
-        assert_eq!(native.backend.get_lip_sync(handle).unwrap(), 0.6);
-        let (tag, kind, weight, _) = native.backend.get_emotion(handle).unwrap();
+        assert_eq!(native.driver.get_lip_sync(handle).unwrap(), 0.6);
+        let (tag, kind, weight, _) = native.driver.get_emotion(handle).unwrap();
         assert_eq!(
             (tag.as_str(), kind.as_str(), weight),
             ("happy", "emotion", 0.8)
         );
-        native.backend.dispose(handle).unwrap();
-        native.backend.dispose(handle).unwrap();
+        native.driver.dispose(handle).unwrap();
+        native.driver.dispose(handle).unwrap();
         assert_eq!(
             native.frame(1.0 / 30.0, &mut rgba).err(),
             Some(RENDER_FAILED)
@@ -1546,7 +1685,7 @@ mod tests {
             })
             .unwrap();
         let handle = native.handle.unwrap();
-        let (tag, kind, weight, reported) = native.backend.get_emotion(handle).unwrap();
+        let (tag, kind, weight, reported) = native.driver.get_emotion(handle).unwrap();
         assert_eq!(
             (tag.as_str(), kind.as_str(), weight, reported),
             ("happy", "emotion", 0.8, stamp)
@@ -1556,7 +1695,7 @@ mod tests {
             CueStamp::default(),
             "the worker must forward the cue stamp instead of the zero stamp"
         );
-        native.backend.dispose(handle).unwrap();
+        native.driver.dispose(handle).unwrap();
         drop(native);
         assert_released(&book);
     }

@@ -70,28 +70,25 @@ void main() {
     },
   );
 
-  test(
-    'clearing during load disposes late backend',
-    () async {
-      final entered = Completer<void>();
-      final gate = Completer<void>();
-      backend.onLoad = (_) async {
-        if (!entered.isCompleted) entered.complete();
-        await gate.future;
-      };
-      final pending = runtime.load(_vrm(asset.path));
-      await entered.future;
-      await runtime.clear();
-      gate.complete();
-      await pending;
+  test('clearing during load disposes late backend', () async {
+    final entered = Completer<void>();
+    final gate = Completer<void>();
+    backend.onLoad = (_) async {
+      if (!entered.isCompleted) entered.complete();
+      await gate.future;
+    };
+    final pending = runtime.load(_vrm(asset.path));
+    await entered.future;
+    await runtime.clear();
+    gate.complete();
+    await pending;
 
-      expect(backend.loaded, hasLength(1));
-      expect(backend.disposed, hasLength(1));
-      expect(backend.disposed.single.id, 'recording-vrm-0');
-      expect(runtime.snapshot.status, ModelStageStatus.none);
-      expect(runtime.snapshot.handle, isNull);
-    },
-  );
+    expect(backend.loaded, hasLength(1));
+    expect(backend.disposed, hasLength(1));
+    expect(backend.disposed.single.id, 'recording-vrm-0');
+    expect(runtime.snapshot.status, ModelStageStatus.none);
+    expect(runtime.snapshot.handle, isNull);
+  });
 
   test(
     'failed newer load is not overwritten by superseded late backend',
@@ -163,10 +160,7 @@ void main() {
           ),
         );
         expect(backend.lipSyncWeights, hasLength(1));
-        expect(
-          backend.lipSyncWeights.single,
-          greaterThan(0),
-        );
+        expect(backend.lipSyncWeights.single, greaterThan(0));
         await runtime.clear();
         expect(backend.disposed.single, same(replacement));
       } finally {
@@ -184,34 +178,32 @@ void main() {
   });
 
   test(
-    'a missing Live2D renderer fails loudly instead of faking a model',
+    'a missing VRM renderer fails loudly instead of faking a model',
     () async {
-      // Live2D is available on Linux, but the default registry without a
-      // platform backend still fails loudly (missingRuntime) rather than
-      // faking a handle. The cubismLicense message is covered directly in
-      // model_runtime_test.dart via a directly constructed backend.
+      // The default registry without a platform backend still fails loudly
+      // (missingRuntime) rather than faking a handle.
       final blocked = ModelBackendRegistry.fromRuntimes(
         supportedKinds: const <ModelKind>{},
       );
-      final live2dRuntime = ModelStageRuntime(
+      final vrmRuntime = ModelStageRuntime(
         resolver: ModelAssetResolver(cacheDirectory: temp),
         backends: blocked,
       );
-      addTearDown(live2dRuntime.dispose);
+      addTearDown(vrmRuntime.dispose);
 
-      await live2dRuntime.load(
+      await vrmRuntime.load(
         DisplayModel(
-          kind: ModelKind.live2d,
+          kind: ModelKind.vrm,
           asset: ModelAssetRef(
-            kind: ModelKind.live2d,
+            kind: ModelKind.vrm,
             source: 'file',
             value: asset.path,
           ),
         ),
       );
 
-      expect(live2dRuntime.snapshot.status, ModelStageStatus.failed);
-      final error = live2dRuntime.snapshot.error;
+      expect(vrmRuntime.snapshot.status, ModelStageStatus.failed);
+      final error = vrmRuntime.snapshot.error;
       expect(error, isA<ModelBackendException>());
       expect((error as ModelBackendException).code, 'runtime-unavailable');
       expect(error.message, contains('not available'));
@@ -262,43 +254,40 @@ void main() {
     },
   );
 
-  test(
-    'per-model sequence state resets on load',
-    () async {
-      await runtime.load(_vrm(asset.path));
+  test('per-model sequence state resets on load', () async {
+    await runtime.load(_vrm(asset.path));
 
-      await runtime.lipSync(
-        const LipSyncRmsData(actorId: 'pet-1', level: 0.5, seq: 100, tsMs: 2000),
-      );
-      const cue = StageExpressionCue(
-        tag: 'happy',
-        kind: 'emotion',
-        intensity: 0.8,
-        actorId: 'pet-1',
-        seq: 100,
-        tsMs: 2000,
-      );
-      await runtime.emotion(cue);
+    await runtime.lipSync(
+      const LipSyncRmsData(actorId: 'pet-1', level: 0.5, seq: 100, tsMs: 2000),
+    );
+    const cue = StageExpressionCue(
+      tag: 'happy',
+      kind: 'emotion',
+      intensity: 0.8,
+      actorId: 'pet-1',
+      seq: 100,
+      tsMs: 2000,
+    );
+    await runtime.emotion(cue);
 
-      await runtime.load(_vrm(asset.path));
+    await runtime.load(_vrm(asset.path));
 
-      await runtime.lipSync(
-        const LipSyncRmsData(actorId: 'pet-1', level: 0.25, seq: 1, tsMs: 3000),
-      );
-      const cue2 = StageExpressionCue(
-        tag: 'sad',
-        kind: 'emotion',
-        intensity: 0.5,
-        actorId: 'pet-1',
-        seq: 1,
-        tsMs: 3000,
-      );
-      await runtime.emotion(cue2);
+    await runtime.lipSync(
+      const LipSyncRmsData(actorId: 'pet-1', level: 0.25, seq: 1, tsMs: 3000),
+    );
+    const cue2 = StageExpressionCue(
+      tag: 'sad',
+      kind: 'emotion',
+      intensity: 0.5,
+      actorId: 'pet-1',
+      seq: 1,
+      tsMs: 3000,
+    );
+    await runtime.emotion(cue2);
 
-      expect(backend.lipSyncWeights, hasLength(2));
-      expect(backend.emotions, hasLength(2));
-    },
-  );
+    expect(backend.lipSyncWeights, hasLength(2));
+    expect(backend.emotions, hasLength(2));
+  });
 
   test('ambient phases reach the backend once and reset on clear', () async {
     await runtime.load(_vrm(asset.path));

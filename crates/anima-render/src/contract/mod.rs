@@ -3,7 +3,7 @@
 //!
 //! This module is the single cross-platform seam every per-OS GPU backend
 //! implements and the only native surface the Flutter plugin sees. It is
-//! renderer-agnostic: a 2D Spine scene and a 3D VRM/MMD scene both reduce to
+//! renderer-agnostic: a 3D VRM scene and a 2D Inochi2D puppet both reduce to
 //! the same frame shape — texture pages, a flat vertex/index buffer, and draw
 //! ranges — defined in [`frame`].
 //!
@@ -44,9 +44,7 @@ mod tdd_w148_tests {
     fn backend_kind_wire_indices_round_trip_through_reexport() {
         let cases = [
             (BackendKind::Vrm, 0),
-            (BackendKind::Spine, 1),
-            (BackendKind::Mmd, 2),
-            (BackendKind::Live2d, 3),
+            (BackendKind::Inochi2D, 4),
         ];
         for (kind, wire) in cases {
             assert_eq!(kind.to_wire(), wire);
@@ -56,9 +54,9 @@ mod tdd_w148_tests {
 
     #[test]
     fn backend_kind_rejects_unknown_wire_indices() {
-        assert_eq!(BackendKind::from_wire(-1), None);
-        assert_eq!(BackendKind::from_wire(4), None);
-        assert_eq!(BackendKind::from_wire(i32::MAX), None);
+        for unknown in [-1, 1, 2, 3, 5, i32::MAX] {
+            assert_eq!(BackendKind::from_wire(unknown), None);
+        }
     }
 
     #[test]
@@ -113,8 +111,6 @@ mod tdd_w148_tests {
     #[test]
     fn kind_module_wire_constants_match_backend_kind() {
         assert_eq!(kind::VRM, BackendKind::Vrm.to_wire());
-        assert_eq!(kind::SPINE, BackendKind::Spine.to_wire());
-        assert_eq!(kind::MMD, BackendKind::Mmd.to_wire());
-        assert_eq!(kind::LIVE2D, BackendKind::Live2d.to_wire());
+        assert_eq!(kind::INOCHI2D, BackendKind::Inochi2D.to_wire());
     }
 }

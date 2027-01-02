@@ -164,7 +164,7 @@ fn every_hub_row_has_one_readable_label_and_opens_its_own_controls() {
             "render-options",
             "Rendering options",
             Screen::Settings,
-            "render-spine-scale",
+            "render-window-visible",
         ),
         ("factorio", "Factorio", Screen::Settings, "factorio-save"),
         ("area-card", "Character Cards", Screen::Cards, "card-new"),
@@ -489,7 +489,7 @@ fn phone_search_opens_the_named_preference_and_back_keeps_its_area_without_the_k
             "render-options",
             "Models",
             "Rendering options",
-            "render-spine-scale",
+            "render-window-visible",
         ),
     ] {
         let filter = format!("settings-filter-area-{area}");

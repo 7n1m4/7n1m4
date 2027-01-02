@@ -1,27 +1,23 @@
 // SPDX-License-Identifier: MIT
 #![deny(missing_docs)]
 
-//! AIRI's renderer crate: VRM/Spine/MMD parsing and native backends
-//! behind the frozen C ABI in [`contract::ffi`], consumed by the
-//! Flutter app's native plugin.
+//! AIRI's renderer crate: VRM parsing and native backends behind the frozen
+//! C ABI in [`contract::ffi`], consumed by the Rune app's native stage worker
+//! ([`apps/anima`](../../apps/anima)) for VRM, Inochi2D and Tachie avatars.
 
 pub mod bundle;
 pub mod contract;
-pub mod live2d_native;
-pub mod mmd_native;
+pub mod inochi2d_native;
 pub mod motion_mixer;
-pub mod spine;
-pub mod spine_native;
 pub mod vrm;
 pub mod vrm_native;
 
 pub use contract::raster;
 pub use contract::{
-    airi_render_handle, kind, render_contract_json, BackendKind, BlendMode, CueStamp, DrawCommand,
-    FrameGeometry, RenderBackend, RenderFrame, RendererBackend, TextureFormat, TexturePayload,
-    TextureRegistry, Vertex, CONTRACT_VERSION,
+    BackendKind, BlendMode, CONTRACT_VERSION, CueStamp, DrawCommand, FrameGeometry, RenderBackend,
+    RenderFrame, RendererBackend, TextureFormat, TexturePayload, TextureRegistry, Vertex,
+    airi_render_handle, kind, render_contract_json,
 };
-pub use mmd_native::*;
 pub use vrm::*;
 
 #[cfg(test)]
@@ -37,9 +33,7 @@ mod tdd_w146_tests {
     fn backend_kind_wire_roundtrip_all_variants() {
         for (k, wire) in [
             (crate::BackendKind::Vrm, 0),
-            (crate::BackendKind::Spine, 1),
-            (crate::BackendKind::Mmd, 2),
-            (crate::BackendKind::Live2d, 3),
+            (crate::BackendKind::Inochi2D, 4),
         ] {
             assert_eq!(k.to_wire(), wire);
             assert_eq!(crate::BackendKind::from_wire(wire), Some(k));
@@ -51,9 +45,9 @@ mod tdd_w146_tests {
 
     #[test]
     fn backend_kind_from_wire_rejects_unknown() {
-        assert_eq!(crate::BackendKind::from_wire(-1), None);
-        assert_eq!(crate::BackendKind::from_wire(4), None);
-        assert_eq!(crate::BackendKind::from_wire(i32::MAX), None);
+        for reserved in [-1, 1, 2, 3, 5, i32::MAX] {
+            assert_eq!(crate::BackendKind::from_wire(reserved), None);
+        }
     }
 
     #[test]
@@ -195,9 +189,10 @@ mod tdd_w146_tests {
         assert_eq!((v.x, v.y, v.u, v.v), (1.0, 2.0, 0.5, 0.25));
         // Frozen kind constants re-exported at crate root agree with BackendKind.
         assert_eq!(crate::kind::VRM, crate::BackendKind::Vrm.to_wire());
-        assert_eq!(crate::kind::SPINE, crate::BackendKind::Spine.to_wire());
-        assert_eq!(crate::kind::MMD, crate::BackendKind::Mmd.to_wire());
-        assert_eq!(crate::kind::LIVE2D, crate::BackendKind::Live2d.to_wire());
+        assert_eq!(
+            crate::kind::INOCHI2D,
+            crate::BackendKind::Inochi2D.to_wire()
+        );
         // raster re-export resolves as a module path and constructs.
         let img = crate::raster::Image::new(2, 3);
         assert_eq!((img.width, img.height, img.pixels.len()), (2, 3, 24));

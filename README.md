@@ -35,6 +35,15 @@ API are retired. If a saved provider is unavailable,
 [choose a supported account and model](./docs/content/en/docs/manual/config/index.md#choose-a-chat-provider-in-the-rune-preview)
 for that task. You don't need to delete the old account.
 
+## Avatar formats
+
+The stage renders VRM (glTF 2.0), Inochi2D puppets (`.inp`/`.inx`) and layered
+Tachie portraits. Live2D/Cubism, Spine and MMD are not supported. Convert an old
+asset with the [Blender VRM Add-on](https://vrm-addon-for-blender.info/) or
+[Inochi Creator](https://github.com/Inochi2D/inochi-creator). The
+[avatar stage design](./docs/design-vrm-only-build.md) lists the supported
+formats and the attribution.
+
 The [architecture](./AGENTS.md#12-repository-and-dependency-direction) defines the replacement and its release
 gates. The [feature checklist](./docs/feature-parity-checklist.md) distinguishes
 native evidence from earlier Flutter coverage.

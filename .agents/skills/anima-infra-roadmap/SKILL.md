@@ -33,7 +33,32 @@ Do not bridge through a client, socket, embedded Flutter or generic JSON dispatc
 4. For authorized changes, let Cargo resolve a focused manifest edit. Review all
    changed sources and transitive packages; never hand-edit a lockfile or patch a
    cache. Check headers, attribution, redistributability and native notices. Do
-   not fetch Cubism Core or imply optional engines ship in preview packages.
+   not fetch a proprietary engine or imply a purged engine still ships in
+   preview packages.
+
+### Avatar engine pins
+
+- VRM (glTF 2.0, 3D) is in-tree in `crates/anima-render/src/vrm` and needs no
+  external engine pin.
+- Inochi2D (`.inp`/`.inx`) is **pure-Rust** `inox2d` from
+  `https://github.com/Inochi2D/inox2d`, pinned by exact rev
+  `d4dd9dd7f16b775042cbda44370570abf9a8cf81` (workspace dependency,
+  BSD-2-Clause). It is a parser + deformer only: no `inox2d-opengl`, no custom
+  fork. A rev change is a cross-target decision; the BSD-2-Clause attribution
+  is mirrored in the `INOCHI2D_NOTICE` literal in `apps/anima/src/settings.rs`.
+- Tachie portraits are layered PNGs composed by `anima-render`; no pin.
+- Live2D/Cubism, Spine and MMD/PMX/VMD are purged from active Rust/Rune code,
+  manifests and the lockfile: there is no Cubism SDK, no Spine C++ vendor tree
+  and no D runtime/GC. Do not reintroduce them, do not restore
+  `third-party/spine-runtimes`, and do not restore root `THIRD_PARTY_NOTICES.md`
+  or root `LICENSES/`. `scripts/package-anima-{macos,ios}.sh` keep their
+  `Cubism|Live2D` guards as explicit prohibitions. Never run
+  `scripts/anima_notices.py` as a gate (it hard-fails on those intentionally
+  absent root files).
+- The public wire contract is frozen: `BackendKind::Vrm = 0`,
+  `BackendKind::Inochi2D = 4`, 1–3 stay reserved; `CatalogFormat { Vrm,
+  Inochi2d }`, `ModelKind { Vrm, Inochi2d, Tachie }`. A dependency change must
+  not renumber discriminants or silently misroute legacy saved configs.
 
 ## Consult the framework before guessing
 

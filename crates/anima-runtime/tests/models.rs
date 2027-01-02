@@ -7,7 +7,7 @@ use anima_runtime::models::{
 };
 use anima_runtime::{ProfilePaths, Runtime};
 use anima_store::{Database, SettingsRepo};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 fn model(id: &str) -> Value {
     json!({"id":id, "name":"Aria", "format":"vrm", "source":"daemon", "file":"a.vrm", "url":""})
@@ -71,13 +71,17 @@ async fn inventory_uses_the_exact_cache_key_and_never_falls_back_from_a_nonblank
     std::fs::remove_file(cached).unwrap();
     std::fs::remove_file(local).unwrap();
     let refreshed = handle.model_inventory().await.unwrap();
-    assert!(refreshed
-        .entries
-        .iter()
-        .all(|row| row.availability == ModelAvailability::Missing));
-    assert!(inventory.entries[0]
-        .target
-        .same_descriptor(&refreshed.entries[0].target));
+    assert!(
+        refreshed
+            .entries
+            .iter()
+            .all(|row| row.availability == ModelAvailability::Missing)
+    );
+    assert!(
+        inventory.entries[0]
+            .target
+            .same_descriptor(&refreshed.entries[0].target)
+    );
     assert_eq!(raw(&repo), before);
     runtime.shutdown().await.unwrap();
 }
@@ -159,7 +163,7 @@ async fn a_catalog_id_that_looks_like_an_import_is_not_a_file_reference() {
     let mut namesake = model(&token);
     namesake["file"] = json!(paths.data.join("absent.vrm"));
     let mut wrong_kind = model("not-a-vrm");
-    wrong_kind["format"] = json!("spine-zip");
+    wrong_kind["format"] = json!("inochi2d");
     wrong_kind["file"] = json!(token);
     section["catalog"]
         .as_array_mut()
@@ -204,13 +208,15 @@ async fn an_ambiguous_library_rejects_import_and_removes_the_uncommitted_documen
         .await;
     assert!(matches!(result, Err(ModelImportError::Save)));
     assert_eq!(raw(&repo), before);
-    assert!(paths
-        .support
-        .join("models")
-        .read_dir()
-        .unwrap()
-        .next()
-        .is_none());
+    assert!(
+        paths
+            .support
+            .join("models")
+            .read_dir()
+            .unwrap()
+            .next()
+            .is_none()
+    );
     runtime.shutdown().await.unwrap();
 }
 
@@ -289,8 +295,8 @@ async fn editing_the_exact_descriptor_preserves_extended_siblings_after_reorderi
 async fn inventory_selection_preserves_reordered_siblings_and_private_fields_across_reopen() {
     let (_dir, paths, runtime, repo) = profile();
     let h = runtime.handle();
-    let mut chosen = model("mmd-2");
-    chosen["format"] = json!("pmx-zip");
+    let mut chosen = model("aria-inp");
+    chosen["format"] = json!("inochi2d");
     chosen["file"] = json!("/private/chosen.zip");
     chosen["vendor"] = json!({"token":"private-marker"});
     let mut section = json!({"modelId":"a", "catalog":[model("a"), chosen]});
@@ -301,7 +307,7 @@ async fn inventory_selection_preserves_reordered_siblings_and_private_fields_acr
     let choice = &inventory.entries[1];
     assert_eq!(
         (&*choice.id, &*choice.name, choice.format_label()),
-        ("mmd-2", "Aria", "MMD")
+        ("aria-inp", "Aria", "Inochi2D")
     );
     assert_eq!(raw(&repo), before);
 
@@ -310,9 +316,9 @@ async fn inventory_selection_preserves_reordered_siblings_and_private_fields_acr
     section["scale"] = json!(1.25);
     repo.set(StageModelSettings::KEY, &section).unwrap();
     let saved = h.select_stage_model(choice.target.clone()).await.unwrap();
-    section["modelId"] = json!("mmd-2");
-    assert_eq!(saved.default_id.as_deref(), Some("mmd-2"));
-    assert_eq!(saved.entries[0].id, "mmd-2");
+    section["modelId"] = json!("aria-inp");
+    assert_eq!(saved.default_id.as_deref(), Some("aria-inp"));
+    assert_eq!(saved.entries[0].id, "aria-inp");
     assert!(choice.target.same_descriptor(&saved.entries[0].target));
     assert!(choice.target != saved.entries[0].target);
     assert_eq!(raw(&repo).unwrap().0, section);
@@ -324,7 +330,7 @@ async fn inventory_selection_preserves_reordered_siblings_and_private_fields_acr
         .settings::<StageModelSettings>()
         .await
         .unwrap();
-    assert_eq!(settings.model_id, "mmd-2");
+    assert_eq!(settings.model_id, "aria-inp");
     assert_eq!(settings.catalog[0].file, "/private/chosen.zip");
     assert_eq!(
         settings.catalog[1]
@@ -667,7 +673,7 @@ async fn hidden_format_controls_and_new_alias_collisions_are_rejected_by_the_wri
     let (_dir, _paths, runtime, repo) = profile();
     let h = runtime.handle();
     let mut row = model("a");
-    row["format"] = json!("spine-zip");
+    row["format"] = json!("inochi2d");
     row["expressionCapabilities"] = json!([{"rawKey":"Joy"},{"rawKey":"Calm","usable":false}]);
     repo.set(
         StageModelSettings::KEY,

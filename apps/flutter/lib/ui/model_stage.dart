@@ -28,12 +28,13 @@ import '../features/stage/tachie_sprite_stage.dart';
 import '../speech/lip_sync_rms_data.dart';
 
 /// Display-model kinds the card schema can name.
+///
+/// The Open Avatar Stage is VRM-only on the native renderer; Live2D, Spine
+/// and MMD are purged and keep no kind here. Retired catalog wire names
+/// degrade to [vrm] (see [fromWireName]) rather than naming a dead backend.
 enum ModelKind {
   none,
   vrm,
-  live2d,
-  mmd,
-  spine,
   tachie;
 
   /// Wire/catalog name used by the card schema.
@@ -44,16 +45,15 @@ enum ModelKind {
       case 'none':
         return ModelKind.none;
       case 'vrm':
-        return ModelKind.vrm;
+      // Retired catalog formats canonicalize to VRM (mirrors the daemon's
+      // `CatalogFormat` read path); they never select a purged backend.
       case 'live2d-zip':
       case 'live2d-directory':
-        return ModelKind.live2d;
       case 'pmx-zip':
       case 'pmx-directory':
       case 'pmd':
-        return ModelKind.mmd;
       case 'spine-zip':
-        return ModelKind.spine;
+        return ModelKind.vrm;
       case 'tachie':
       case 'tachie-json':
       case 'tachie-image':
@@ -105,8 +105,8 @@ class DisplayModel {
 
   /// Extracts the display model from a `cards.get` result.
   ///
-  /// Recognizes the inline `extensions.airi.vrm` / `.live2d` / `.mmd` /
-  /// `.spine` / `.tachie` descriptors of the card document. A card that only names a
+  /// Recognizes the inline `extensions.airi.vrm` / `.tachie` descriptors of
+  /// the card document. A card that only names a
   /// display-model id is unresolved here by design: [resolveDisplayModel] asks
   /// the daemon catalog for its asset, and an id the catalog does not know
   /// fails loudly instead of falling back to a fabricated model.
@@ -115,9 +115,6 @@ class DisplayModel {
     final inline = readStageCardAiri<DisplayModel>(card, (airi) {
       for (final entry in const <(ModelKind, String)>[
         (ModelKind.vrm, 'vrm'),
-        (ModelKind.live2d, 'live2d'),
-        (ModelKind.mmd, 'mmd'),
-        (ModelKind.spine, 'spine'),
       ]) {
         final descriptor = airi[entry.$2];
         if (descriptor is Map) {
@@ -311,8 +308,8 @@ class ModelStage extends StatefulWidget {
   /// Card to display. Null/empty means "no card selected".
   final String? cardId;
 
-  /// Injectable backend registry for tests. Defaults to method-channel
-  /// adapters for all four kinds in production.
+  /// Injectable backend registry for tests. Defaults to a method-channel
+  /// adapter for VRM in production.
   final ModelBackendRegistry? backends;
 
   /// Injectable asset resolver for tests.

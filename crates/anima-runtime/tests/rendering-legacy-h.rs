@@ -4,14 +4,14 @@
 //! model catalog validation, idle-animation settings, scene "none" selection,
 //! and sticker blob custody.
 
-use anima_core::settings::{MmdSettings, SettingsSection, SpineSettings, StageModelSettings};
+use anima_core::settings::{SettingsSection, StageModelSettings, StageWindowSettings};
 use anima_runtime::scenes::SceneLibrary;
 use anima_runtime::settings::SettingsError;
 use anima_runtime::{ProfilePaths, Runtime};
 use anima_store::{Database, StickerRepo};
 use anima_types::{CatalogDescriptor, CatalogFormat};
 use rusqlite::OptionalExtension;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use tempfile::TempDir;
 
 fn profile() -> (TempDir, ProfilePaths) {
@@ -61,15 +61,16 @@ fn descriptor(format: &str) -> Result<CatalogDescriptor, serde_json::Error> {
 }
 
 #[test]
-fn catalog_descriptor_formats_accept_every_alias_and_reject_unknown_kinds() {
+fn catalog_descriptor_formats_accept_supported_names_and_reject_unknown_kinds() {
     for (alias, expected) in [
         ("vrm", CatalogFormat::Vrm),
-        ("live2d-zip", CatalogFormat::Live2dZip),
-        ("live2d-directory", CatalogFormat::Live2dDirectory),
-        ("spine-zip", CatalogFormat::SpineZip),
-        ("pmx-zip", CatalogFormat::PmxZip),
-        ("pmx-directory", CatalogFormat::PmxDirectory),
-        ("pmd", CatalogFormat::Pmd),
+        ("inochi2d", CatalogFormat::Inochi2d),
+        ("live2d-zip", CatalogFormat::Vrm),
+        ("live2d-directory", CatalogFormat::Vrm),
+        ("spine-zip", CatalogFormat::Vrm),
+        ("pmx-zip", CatalogFormat::Vrm),
+        ("pmx-directory", CatalogFormat::Vrm),
+        ("pmd", CatalogFormat::Vrm),
     ] {
         let parsed = descriptor(alias).unwrap_or_else(|error| panic!("{alias}: {error}"));
         assert_eq!(parsed.format, expected, "{alias}");
@@ -132,42 +133,26 @@ async fn null_or_malformed_catalog_shapes_fail_closed_without_writing() {
 }
 
 #[tokio::test]
-async fn idle_animation_toggles_reject_non_bool_and_absent_values_persist_resolved_defaults() {
+async fn visible_stays_typed() {
     let (_directory, paths) = profile();
     let runtime = open(&paths).await;
     let handle = runtime.handle();
-    let spine = handle.settings::<SpineSettings>().await.unwrap();
-    let mmd = handle.settings::<MmdSettings>().await.unwrap();
-    assert!(spine.idle_animation_enabled);
-    assert!(mmd.mmd_idle_animation_enabled);
+    assert!(
+        handle
+            .settings::<StageWindowSettings>()
+            .await
+            .unwrap()
+            .visible
+    );
 
-    seed(&paths, SpineSettings::KEY, &json!({"renderScale": 1.0}));
-    handle
-        .update::<SpineSettings>(|settings| settings.mix_duration = 0.5)
-        .await
-        .unwrap();
-    let saved = serde_json::from_str::<Value>(&raw(&paths, SpineSettings::KEY).unwrap()).unwrap();
-    assert_eq!(saved["idleAnimationEnabled"], true);
-    assert_eq!(saved["mixDuration"], 0.5);
+    seed(&paths, StageWindowSettings::KEY, &json!({"visible": "yes"}));
+    let seeded = raw(&paths, StageWindowSettings::KEY);
+    assert!(matches!(
+        handle.settings::<StageWindowSettings>().await,
+        Err(SettingsError::Storage)
+    ));
+    assert_eq!(raw(&paths, StageWindowSettings::KEY), seeded);
     runtime.shutdown().await.unwrap();
-
-    for (section, broken) in [
-        (SpineSettings::KEY, json!({"idleAnimationEnabled": "yes"})),
-        (MmdSettings::KEY, json!({"mmdIdleAnimationEnabled": 1})),
-    ] {
-        let (_directory, paths) = profile();
-        let runtime = open(&paths).await;
-        let handle = runtime.handle();
-        seed(&paths, section, &broken);
-        let before = raw(&paths, section);
-        let read = match section {
-            SpineSettings::KEY => handle.settings::<SpineSettings>().await.err(),
-            _ => handle.settings::<MmdSettings>().await.err(),
-        };
-        assert!(matches!(read, Some(SettingsError::Storage)), "{section}");
-        assert_eq!(raw(&paths, section), before);
-        runtime.shutdown().await.unwrap();
-    }
 }
 
 #[test]

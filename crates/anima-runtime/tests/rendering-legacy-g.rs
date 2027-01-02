@@ -7,9 +7,7 @@
 //! settings updates through a real temporary profile.
 
 use anima_core::acting::{ActCue, CueParser};
-use anima_core::settings::{
-    Live2dSettings, MmdSettings, PositionScale, PositioningSettings, SettingsSection, SpineSettings,
-};
+use anima_core::settings::{PositionScale, PositioningSettings, SettingsSection};
 use anima_runtime::settings::SettingsError;
 use anima_runtime::{ProfilePaths, Runtime};
 use anima_types::{CatalogFormat, CueKind};
@@ -80,7 +78,7 @@ fn positioning_scale_defaults_missing_axes_and_keeps_values_verbatim() {
 }
 
 #[test]
-fn positioning_maps_and_spine_mmd_live2d_settings_parse_partial_defaults() {
+fn positioning_maps_parse_partial_defaults() {
     let positioning: PositioningSettings =
         serde_json::from_value(json!({"models": {"hero": {"x": 4}}})).unwrap();
     assert_eq!(
@@ -92,53 +90,27 @@ fn positioning_maps_and_spine_mmd_live2d_settings_parse_partial_defaults() {
         }
     );
     assert!(serde_json::from_value::<PositioningSettings>(json!({"models": "x"})).is_err());
-
-    let spine: SpineSettings = serde_json::from_value(json!({"maxFps": 30})).unwrap();
-    assert_eq!(spine.max_fps, 30);
-    assert_eq!(spine.render_scale, 1.0);
-    assert_eq!(spine.mix_duration, 0.2);
-    assert!(spine.idle_animation_enabled);
-    assert_eq!(spine.scale_pos, PositionScale::default());
-    assert!(serde_json::from_value::<SpineSettings>(json!({"renderScale": "abc"})).is_err());
-    assert!(serde_json::from_value::<SpineSettings>(json!({"maxFps": -1})).is_err());
-
-    let mmd: MmdSettings = serde_json::from_value(json!({"mmdRenderScale": 0.1})).unwrap();
-    assert_eq!(mmd.mmd_render_scale, 0.1);
-    assert!(mmd.mmd_idle_animation_enabled);
-    assert!(serde_json::from_value::<MmdSettings>(json!({"mmdIdleAnimationEnabled": 1})).is_err());
-
-    let live2d: Live2dSettings = serde_json::from_value(json!({
-        "live2dMaxFps": 30, "live2dFollowSpeed": 0.0, "live2dDisableFocus": true
-    }))
-    .unwrap();
-    assert_eq!(live2d.live2d_max_fps, 30);
-    assert_eq!(live2d.live2d_follow_speed, 0.0);
-    assert!(live2d.live2d_disable_focus);
-    assert!(live2d.live2d_auto_blink_enabled);
-    assert!(
-        serde_json::from_value::<Live2dSettings>(json!({"live2dFollowSpeed": "fast"})).is_err()
-    );
-
     assert_eq!(PositioningSettings::KEY, "settings/positioning");
-    assert_eq!(SpineSettings::KEY, "settings/spine");
-    assert_eq!(MmdSettings::KEY, "settings/mmd");
-    assert_eq!(Live2dSettings::KEY, "settings/live2d");
 }
 
 #[test]
-fn catalog_formats_use_kebab_wire_aliases_and_reject_unknown_values() {
-    for (wire, kind) in [
-        ("vrm", CatalogFormat::Vrm),
-        ("live2d-zip", CatalogFormat::Live2dZip),
-        ("live2d-directory", CatalogFormat::Live2dDirectory),
-        ("pmx-zip", CatalogFormat::PmxZip),
-        ("pmx-directory", CatalogFormat::PmxDirectory),
-        ("pmd", CatalogFormat::Pmd),
-        ("spine-zip", CatalogFormat::SpineZip),
-    ] {
+fn catalog_formats_read_retired_renderers_as_vrm_and_reject_unknown_values() {
+    for (wire, kind) in [("vrm", CatalogFormat::Vrm), ("inochi2d", CatalogFormat::Inochi2d)] {
         let parsed: CatalogFormat = serde_json::from_str(&format!("\"{wire}\"")).unwrap();
         assert_eq!(parsed, kind);
         assert_eq!(serde_json::to_string(&kind).unwrap(), format!("\"{wire}\""));
+    }
+    for retired in [
+        "live2d-zip",
+        "live2d-directory",
+        "spine-zip",
+        "pmx-zip",
+        "pmx-directory",
+        "pmd",
+    ] {
+        let parsed: CatalogFormat = serde_json::from_str(&format!("\"{retired}\"")).unwrap();
+        assert_eq!(parsed, CatalogFormat::Vrm);
+        assert_eq!(serde_json::to_string(&parsed).unwrap(), "\"vrm\"");
     }
     for bad in ["gltf", "", "live2dzip", "VRM"] {
         assert!(serde_json::from_str::<CatalogFormat>(&format!("\"{bad}\"")).is_err());
@@ -152,22 +124,21 @@ async fn stage_render_settings_update_through_profile_and_reject_nonfinite() {
     let runtime = Runtime::open(paths.clone()).unwrap();
     let handle = runtime.handle();
     handle
-        .update::<SpineSettings>(|spine| {
-            spine.max_fps = 60;
-            spine.render_scale = 2.0;
-            spine.scale_pos = PositionScale {
-                x: 12.0,
-                y: -8.0,
-                scale: 2.0,
-            };
+        .update::<PositioningSettings>(|placements| {
+            placements.models.insert(
+                "hero".to_owned(),
+                PositionScale {
+                    x: 12.0,
+                    y: -8.0,
+                    scale: 2.0,
+                },
+            );
         })
         .await
         .unwrap();
-    let saved = handle.settings::<SpineSettings>().await.unwrap();
-    assert_eq!(saved.max_fps, 60);
-    assert_eq!(saved.render_scale, 2.0);
+    let saved = handle.settings::<PositioningSettings>().await.unwrap();
     assert_eq!(
-        saved.scale_pos,
+        saved.models["hero"],
         PositionScale {
             x: 12.0,
             y: -8.0,
@@ -175,11 +146,13 @@ async fn stage_render_settings_update_through_profile_and_reject_nonfinite() {
         }
     );
     let error = handle
-        .update::<SpineSettings>(|spine| spine.render_scale = f64::INFINITY)
+        .update::<PositioningSettings>(|placements| {
+            placements.models.get_mut("hero").unwrap().scale = f64::INFINITY;
+        })
         .await
-        .unwrap_err();
-    assert!(matches!(error, SettingsError::Invalid));
-    let unchanged = handle.settings::<SpineSettings>().await.unwrap();
-    assert_eq!(unchanged.render_scale, 2.0);
+        .err();
+    assert!(matches!(error, Some(SettingsError::Invalid)));
+    let unchanged = handle.settings::<PositioningSettings>().await.unwrap();
+    assert_eq!(unchanged.models["hero"].scale, 2.0);
     runtime.shutdown().await.unwrap();
 }

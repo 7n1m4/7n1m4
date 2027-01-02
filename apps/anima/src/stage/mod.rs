@@ -3,7 +3,6 @@
 pub(crate) mod caption_settings;
 pub(crate) mod captions;
 pub(crate) mod customizer;
-mod spine_motion;
 pub(crate) mod stickers;
 pub(crate) mod strip;
 mod worker;
@@ -13,8 +12,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use anima_core::settings::{
-    CaptionsSettings, ControlStripDockedEdge, ControlStripSettings, Live2dSettings, MmdSettings,
-    PositionScale, PositioningSettings, SpineSettings, StageModelSettings, StageWindowSettings,
+    CaptionsSettings, ControlStripDockedEdge, ControlStripSettings, PositionScale,
+    PositioningSettings, StageModelSettings, StageWindowSettings,
 };
 use anima_render::contract::BackendKind;
 use anima_runtime::events::ActCue;
@@ -36,7 +35,7 @@ use crate::{Screen, State, theme};
 
 const MISSING_FILE: &str = "The model file does not exist on this device.";
 const INVALID_MODEL: &str =
-    "The selected model is not valid. Choose a VRM, Live2D, Spine, MMD or portrait file.";
+    "The selected model is not valid. Choose a VRM, Inochi2D or portrait file.";
 const UNKNOWN_MODEL: &str = "The selected model is no longer in your library. Choose it again.";
 const DEFAULT_CUE_MS: u64 = 3_000;
 const DEFAULT_AURA_MS: u64 = 4_000;
@@ -50,9 +49,7 @@ const AURA_FRAMES: &[Beat] = &[
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ModelKind {
     Vrm,
-    Live2d,
-    Spine,
-    Mmd,
+    Inochi2d,
     Tachie,
 }
 
@@ -60,18 +57,14 @@ impl ModelKind {
     fn native(self) -> Option<BackendKind> {
         match self {
             Self::Vrm => Some(BackendKind::Vrm),
-            Self::Live2d => Some(BackendKind::Live2d),
-            Self::Spine => Some(BackendKind::Spine),
-            Self::Mmd => Some(BackendKind::Mmd),
+            Self::Inochi2d => Some(BackendKind::Inochi2D),
             Self::Tachie => None,
         }
     }
     fn key(self) -> &'static str {
         match self {
             Self::Vrm => "vrm",
-            Self::Live2d => "live2d",
-            Self::Spine => "spine",
-            Self::Mmd => "mmd",
+            Self::Inochi2d => "inochi2d",
             Self::Tachie => "tachie",
         }
     }
@@ -346,30 +339,6 @@ impl Stage {
         self.mouth
     }
 
-    /// Chat owns the turn fence. A stop for that turn must not reach a new actor.
-    pub(crate) fn stop_motion(&mut self, actor: &str) {
-        if !actor.is_empty() && self.actor == actor {
-            self.player.stop_motion();
-        }
-    }
-
-    #[cfg(all(test, feature = "ui-test"))]
-    pub(crate) fn prepare_spine_test(&mut self) {
-        // Keep the native worker asleep so the shell test can inspect the
-        // actual commands before a frame drains them.
-        assert!(self.descriptor.is_none());
-        let document = serde_json::json!({"extensions":{"airi":{"spine":{
-            "file":concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/test-models/synthetic/synthetic.zip")
-        }}}});
-        self.descriptor = descriptor(card_model(&document), &[], None).unwrap();
-        self.player.prepare_spine_test();
-    }
-
-    #[cfg(all(test, feature = "ui-test"))]
-    pub(crate) fn pending_motion(&self) -> (bool, usize) {
-        self.player.pending_motion()
-    }
-
     fn clear_actor(&mut self) {
         self.actor_epoch = self.actor_epoch.wrapping_add(1);
         self.stickers.cancel_gesture();
@@ -527,22 +496,7 @@ pub(crate) fn refresh(s: &mut State) {
             Err(error) => (None, Some(error)),
         };
         let mut placement = PositionScale::default();
-        let (options, max_fps) = match selected.as_ref().map(|model| model.kind) {
-            Some(ModelKind::Spine) => {
-                let options = runtime.renderer_for_stage::<SpineSettings>().await.map_err(|_| "Your Spine settings could not be opened.")?;
-                placement = options.scale_pos;
-                (serde_json::to_string(&options).map_err(|_| INVALID_MODEL)?, options.max_fps)
-            }
-            Some(ModelKind::Mmd) => {
-                let options = runtime.renderer_for_stage::<MmdSettings>().await.map_err(|_| "Your MMD settings could not be opened.")?;
-                (serde_json::to_string(&options).map_err(|_| INVALID_MODEL)?, 0)
-            }
-            Some(ModelKind::Live2d) => {
-                let options = runtime.renderer_for_stage::<Live2dSettings>().await.map_err(|_| "Your Live2D settings could not be opened.")?;
-                (serde_json::to_string(&options).map_err(|_| INVALID_MODEL)?, options.live2d_max_fps)
-            }
-            _ => ("{}".to_owned(), 0),
-        };
+        let (options, max_fps) = ("{}".to_owned(), 0);
         if let Some(model) = &selected {
             let key = if model.id.is_empty() { &model.value } else { &model.id };
             if let Some(saved) = positioning.models.get(key) { placement = *saved; }
@@ -714,7 +668,6 @@ pub(crate) fn interrupt(s: &mut State) {
     s.stage.stickers.cancel_gesture();
     s.stage.captions.stop();
     s.stage.clear_cue();
-    s.stage.player.stop_motion();
     spoken_level(s, MouthPose::default());
 }
 
@@ -741,7 +694,7 @@ pub(crate) fn targets_actor(actor: &str, value: &ActCue) -> bool {
 
 /// Apply only cues belonging to the visible stage actor. Motion and VFX never become morphs.
 pub(crate) fn cue(s: &mut State, value: ActCue) {
-    if s.stage.spine_motion(&s.card_id, &value) || !s.stage.accept_cue(&s.card_id, value) {
+    if !s.stage.accept_cue(&s.card_id, value) {
         return;
     }
     let active = s.stage.cue.as_ref().unwrap();
@@ -879,13 +832,7 @@ enum CardModel<'a> {
 // mirror is cleared; a malformed explicit choice must not select another model.
 fn card_model(document: &Value) -> CardModel<'_> {
     for extension in airi(document) {
-        for kind in [
-            ModelKind::Vrm,
-            ModelKind::Live2d,
-            ModelKind::Mmd,
-            ModelKind::Spine,
-            ModelKind::Tachie,
-        ] {
+        for kind in [ModelKind::Vrm, ModelKind::Inochi2d, ModelKind::Tachie] {
             if let Some(value) = extension.get(kind.key()).filter(|value| !value.is_null()) {
                 return CardModel::Inline(kind, value, document);
             }
@@ -994,9 +941,7 @@ fn descriptor(
     }
     let kind = match model.format {
         CatalogFormat::Vrm => ModelKind::Vrm,
-        CatalogFormat::Live2dZip | CatalogFormat::Live2dDirectory => ModelKind::Live2d,
-        CatalogFormat::SpineZip => ModelKind::Spine,
-        CatalogFormat::PmxZip | CatalogFormat::PmxDirectory | CatalogFormat::Pmd => ModelKind::Mmd,
+        CatalogFormat::Inochi2d => ModelKind::Inochi2d,
     };
     let (source, value) = if !model.file.trim().is_empty() {
         ("file", model.file.trim())
@@ -1415,9 +1360,7 @@ fn request_model(s: &mut State, tx: &mut Tx, kind: Option<ModelKind>) {
     .add_to_recent(false)
     .filter(
         "Character models and portraits",
-        &[
-            "vrm", "pmx", "pmd", "zip", "json", "png", "jpg", "jpeg", "webp",
-        ],
+        &["vrm", "inp", "inx", "png", "jpg", "jpeg", "webp"],
     );
     tx.pick_file(options, move |s: &mut State, result, tx| {
         if !s.interactive()
@@ -1443,9 +1386,7 @@ fn request_model(s: &mut State, tx: &mut Tx, kind: Option<ModelKind>) {
             ([], _) => {
                 let reason =
                     discover::unsupported_file_reason(file.extension().unwrap_or_default());
-                s.notice = Some(format!(
-                    "{reason} Choose a VRM, Live2D, Spine, MMD or portrait file."
-                ));
+                s.notice = Some(format!("{reason} Choose a VRM, Inochi2D or portrait file."));
                 return;
             }
             (allowed, Some(kind)) if allowed.contains(&kind) => kind,
@@ -1456,7 +1397,9 @@ fn request_model(s: &mut State, tx: &mut Tx, kind: Option<ModelKind>) {
                 );
                 return;
             }
-            ([kind], None) => *kind,
+            // Pathless Inochi2D puppets and Tachie manifests need an explicit
+            // format confirmation; plain image and VRM files commit directly.
+            ([kind], None) if !needs_format_sheet(&file) => *kind,
             (_, None) => {
                 s.stage.picked_model = Some((card, file));
                 if s.mobile {
@@ -1538,9 +1481,7 @@ pub(crate) fn model_formats(s: &State) -> El {
     }
     for (kind, label) in [
         (ModelKind::Vrm, "VRM"),
-        (ModelKind::Live2d, "Live2D"),
-        (ModelKind::Spine, "Spine"),
-        (ModelKind::Mmd, "MMD"),
+        (ModelKind::Inochi2d, "Inochi2D"),
         (ModelKind::Tachie, "Portrait (Tachie)"),
     ] {
         if allowed.is_some_and(|kinds| !kinds.contains(&kind)) {
@@ -1560,27 +1501,23 @@ pub(crate) fn model_formats(s: &State) -> El {
     body
 }
 
+fn needs_format_sheet(file: &FileHandle) -> bool {
+    let extension = file.extension().unwrap_or_default();
+    ["inp", "inx", "json"]
+        .iter()
+        .any(|ext| extension.eq_ignore_ascii_case(ext))
+}
+
 fn model_kinds(file: &FileHandle) -> &'static [ModelKind] {
     use ModelKind::*;
     let extension = file.extension().unwrap_or_default();
     let is = |kind: &str| extension.eq_ignore_ascii_case(kind);
     if is("vrm") {
         &[Vrm]
-    } else if is("pmx") || is("pmd") {
-        &[Mmd]
-    } else if is("zip") {
-        &[Live2d, Spine, Mmd]
+    } else if is("inp") || is("inx") {
+        &[Inochi2d]
     } else if is("json") {
-        if file
-            .name()
-            .rsplit('.')
-            .nth(1)
-            .is_some_and(|tag| tag.eq_ignore_ascii_case("model3"))
-        {
-            &[Live2d]
-        } else {
-            &[Live2d, Tachie]
-        }
+        &[Tachie]
     } else if is("png") || is("jpg") || is("jpeg") || is("webp") {
         &[Tachie]
     } else {
@@ -3078,7 +3015,7 @@ mod tests {
     fn current_state_catalogue_selection_wins_over_stale_mirrors() {
         let catalog: Vec<CatalogDescriptor> = serde_json::from_value(json!([
             {"id":"current", "name":"Current", "format":"vrm", "source":"file", "file":"/models/current.vrm", "url":""},
-            {"id":"stale", "name":"Stale", "format":"pmx-zip", "source":"file", "file":"/models/stale.zip", "url":""}
+            {"id":"stale", "name":"Stale", "format":"inochi2d", "source":"file", "file":"/models/stale.inp", "url":""}
         ])).unwrap();
         let selected = descriptor(
             card_model(&card(json!({
@@ -3121,7 +3058,7 @@ mod tests {
         assert!(
             descriptor(
                 card_model(&card(
-                    json!({"live2d":{"source":"url","url":"ftp://host/a.zip"}})
+                    json!({"inochi2d":{"source":"url","url":"ftp://host/a.zip"}})
                 )),
                 &[],
                 None,
@@ -3198,9 +3135,9 @@ mod tests {
             .block_on(handle.update::<StageModelSettings>(|settings| {
                 settings.model_id = "profile".into();
                 settings.catalog = serde_json::from_value(json!([{
-                    "id":"profile", "name":"Profile", "format":CatalogFormat::SpineZip,
+                    "id":"profile", "name":"Profile", "format":CatalogFormat::Vrm,
                     "source":"file", "url":"", "file":concat!(env!("CARGO_MANIFEST_DIR"),
-                        "/../../assets/test-models/synthetic/synthetic.zip")
+                        "/../../apps/flutter/test/fixtures/AvatarSample_A.vrm")
                 }]))
                 .unwrap();
             }))
@@ -4119,118 +4056,6 @@ mod tests {
                 );
                 std::thread::yield_now();
             }
-        }
-    }
-
-    #[test]
-    fn phone_zip_choice_mounts_coloured_spine_pixels_from_the_profile_cache() {
-        let size = (390.0, 844.0);
-        let mut runtime =
-            crate::test_app("phone", size).headless_runtime(size, rune::Env::new(true, 1.0));
-        settled(&mut runtime);
-        let cache = runtime
-            .state
-            .runtime_handle()
-            .unwrap()
-            .cache_directory()
-            .unwrap()
-            .join("model-cache");
-        runtime.click("mobile-menu");
-        runtime.click("mobile-menu-model");
-        let bytes = include_bytes!("../../../../assets/test-models/synthetic/synthetic.zip");
-        runtime
-            .resolve_file_dialog_handle(Some(FileHandle::from_bytes(
-                "character.zip",
-                bytes.to_vec(),
-            )))
-            .unwrap();
-        runtime.frame(0.0);
-        assert!(
-            runtime
-                .accessibility_json()
-                .to_string()
-                .contains("mobile-model-format")
-        );
-        runtime.click("stage-pick-spine");
-        let deadline = Instant::now() + Duration::from_secs(5);
-        loop {
-            runtime.frame(0.0);
-            if character_visible(&runtime.state) {
-                break;
-            }
-            assert!(
-                Instant::now() < deadline,
-                "Spine did not mount: {}",
-                runtime.accessibility_json()
-            );
-            std::thread::yield_now();
-        }
-        let player = &runtime.state.stage.player;
-        assert!(
-            player
-                .pixels()
-                .unwrap()
-                .with_rgba(|_, _, pixels| {
-                    pixels.chunks_exact(4).any(|p| p[3] > 0 && p[0] != p[1])
-                })
-                .unwrap(),
-            "the imported atlas must be coloured, not a fallback silhouette"
-        );
-        let original = player
-            .pixels()
-            .unwrap()
-            .with_rgba(|w, h, _| (w, h))
-            .unwrap();
-        assert!(
-            cache.read_dir().unwrap().any(|entry| entry
-                .unwrap()
-                .path()
-                .join("synthetic.png")
-                .is_file())
-        );
-        assert!(
-            !runtime
-                .accessibility_json()
-                .to_string()
-                .contains("mobile-model-format")
-        );
-
-        // A committed renderer edit must reach the already mounted character
-        // through invalidation alone, not just change the Settings preview.
-        let handle = runtime.state.runtime_handle().unwrap();
-        let executor = tokio::runtime::Builder::new_current_thread()
-            .build()
-            .unwrap();
-        executor.block_on(async {
-            let before = handle.render_options().await.unwrap();
-            let mut edited = before.clone();
-            edited.spine.render_scale = 0.5;
-            edited.spine.scale_pos.x = 23.0;
-            handle
-                .save_render_options(
-                    anima_runtime::settings::render_options::RenderSection::Spine,
-                    before,
-                    edited,
-                )
-                .await
-                .unwrap();
-        });
-        let deadline = Instant::now() + Duration::from_secs(5);
-        loop {
-            runtime.frame(0.0);
-            let stage = &runtime.state.stage;
-            if stage.placement.x == 23.0
-                && stage.player.pixels().is_some_and(|frame| {
-                    frame.with_rgba(|w, h, _| (w, h)).unwrap() == (original.0 / 2, original.1 / 2)
-                })
-            {
-                break;
-            }
-            assert!(
-                Instant::now() < deadline,
-                "saved Spine scale and offset did not reach the character"
-            );
-            std::thread::yield_now();
         }
     }
 

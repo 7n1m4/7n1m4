@@ -63,7 +63,7 @@ fn character(airi: Json) -> Json {
 fn kira() -> Json {
     json!({"name":"Kira", "extensions":{
         "other":"keep-other", "airi":{
-            "displayModelId":"preset-live2d-1", "keepMe":"airi-sibling",
+            "displayModelId":"preset-vrm-1", "keepMe":"airi-sibling",
             "acting":{"siblingAct":"act-sibling", "modelExpressionPrompt":"old prompt"}
         }
     }})
@@ -263,8 +263,8 @@ impl Page {
 #[test]
 fn six_slots_and_expression_notes_save_to_the_active_wrapped_card_and_reload() {
     let original = character(json!({
-        "displayModelId":"preset-live2d-1",
-        "active_state":{"displayModelId":"preset-vrm-1"},
+        "displayModelId":"preset-vrm-1",
+        "active_state":{"displayModelId":"preset-vrm-2"},
         "emotionMappings":{"smile":"Warm", "blush":"Rose", "other":[7]},
         "vendor":false,
         "acting":{"modelExpressionPrompt":"Smile.", "vendor":"keep",
@@ -273,7 +273,7 @@ fn six_slots_and_expression_notes_save_to_the_active_wrapped_card_and_reload() {
     let mut page = Page::new(Some(&original));
     page.wait(SAVE);
     page.press(CHANGE);
-    page.expect(MODEL, "preset-vrm-1");
+    page.expect(MODEL, "preset-vrm-2");
     page.expect(SMILE, "Warm");
     page.expect("emotion-slot-blush", "Rose");
     page.expect("emotion-slot-pout", "Angry");
@@ -295,7 +295,7 @@ fn six_slots_and_expression_notes_save_to_the_active_wrapped_card_and_reload() {
     airi["emotionMappings"] = slots.clone();
     slots["other"] = json!({"deep":true});
     airi["acting"]["emotionMappings"] = slots;
-    airi["acting"]["emotionCalibrationModelId"] = "preset-vrm-1".into();
+    airi["acting"]["emotionCalibrationModelId"] = "preset-vrm-2".into();
     airi["acting"]["modelExpressionPrompt"] = notes.into();
     assert_eq!(page.document(), expected);
     let parsed = run(page.h.card_document(&page.id)).unwrap().unwrap();
@@ -311,7 +311,7 @@ fn six_slots_and_expression_notes_save_to_the_active_wrapped_card_and_reload() {
 fn presets_are_explicit_and_cleared_slots_stay_empty_after_notes_only_saves() {
     let mut page = Page::new(Some(&character(json!({}))));
     page.wait(SAVE);
-    page.expect(SMILE, "exp_01");
+    page.expect(SMILE, "Fun");
     page.replace(NOTES, "Keep it quiet.");
     page.save();
     let saved = page.document();
@@ -387,7 +387,7 @@ fn changed_slot_and_character_switch_preserve_the_draft_without_retargeting_save
     page.press("emotion-calibration-discard");
     page.wait(SAVE);
     page.expect(NOTES, "");
-    page.expect(SMILE, "exp_01");
+    page.expect(SMILE, "Fun");
     assert_eq!(page.document(), newer);
     assert_eq!(run(page.h.export_card(&other.id)).unwrap(), other.document);
 }
@@ -484,7 +484,7 @@ fn root_extension_slots_and_directives_remain_on_their_original_wrapped_card() {
     let mut doc = json!({
         "spec":"chara_card_v2", "data":{"name":"Emotion Test Card"},
         "extensions":{"airi":{
-            "displayModelId":"preset-live2d-2", "emotionMappings":{},
+            "displayModelId":"preset-vrm-2", "emotionMappings":{},
             "acting":{"modelExpressionPrompt":"Default directives."}
         }}
     });
@@ -502,15 +502,15 @@ fn root_extension_slots_and_directives_remain_on_their_original_wrapped_card() {
     ] {
         assert!(tree.contains(label), "missing {label}");
     }
-    page.text(LABEL, "Model: preset-live2d-2");
+    page.text(LABEL, "Model: preset-vrm-2");
     page.expect(NOTES, "Default directives.");
     page.replace(SMILE, "CustomSmile");
     page.press(APPLY);
-    page.text(PRESET, "Applied the built-in preset for preset-live2d-2.");
-    page.expect(SMILE, "exp_01");
-    page.expect("emotion-slot-blush", "exp_02");
+    page.text(PRESET, "Applied the built-in preset for preset-vrm-2.");
+    page.expect(SMILE, "Fun");
+    page.expect("emotion-slot-blush", "Joy");
     page.replace(SMILE, "Joyful");
-    page.expect("emotion-slot-blush", "exp_02");
+    page.expect("emotion-slot-blush", "Joy");
     page.replace(NOTES, "Express with intensity.");
     page.replace("emotion-slot-shy", "Timid");
     page.expect(NOTES, "Express with intensity.");
@@ -518,11 +518,11 @@ fn root_extension_slots_and_directives_remain_on_their_original_wrapped_card() {
     assert_eq!(page.document(), doc);
     page.save();
     page.text(SAVED, "Emotion calibration saved.");
-    let mappings = json!({"smile":"Joyful", "blush":"exp_02", "pout":"exp_03",
-        "surprise":"exp_04", "wink":"exp_05", "shy":"Timid"});
+    let mappings = json!({"smile":"Joyful", "blush":"Joy", "pout":"Angry",
+        "surprise":"Surprised", "wink":"Blink_L", "shy":"Timid"});
     let airi = &mut doc["extensions"]["airi"];
     airi["emotionMappings"] = mappings.clone();
-    airi["acting"] = json!({"emotionMappings":mappings, "emotionCalibrationModelId":"preset-live2d-2",
+    airi["acting"] = json!({"emotionMappings":mappings, "emotionCalibrationModelId":"preset-vrm-2",
         "modelExpressionPrompt":"Custom acting note."});
     assert_eq!(page.document(), doc);
     page.reopen();
@@ -631,10 +631,10 @@ fn missing_empty_and_invalid_selections_never_offer_an_unbound_calibration() {
     page.press(RETRY);
     page.wait(SAVE);
     page.text("emotion-character", "Kira");
-    page.text(LABEL, "Model: preset-live2d-2");
-    page.expect(SMILE, "exp_01");
-    page.expect("emotion-slot-wink", "exp_05");
-    page.expect("emotion-slot-shy", "exp_06");
+    page.text(LABEL, "Model: preset-vrm-2");
+    page.expect(SMILE, "Fun");
+    page.expect("emotion-slot-wink", "Blink_L");
+    page.expect("emotion-slot-shy", "Sorrow");
     page.expect(NOTES, "");
     page.replace(SMILE, "Warm");
     assert!(!page.disabled(SAVE));
@@ -674,7 +674,7 @@ fn model_resolution_and_custom_mappings_preserve_good_values_without_coercing_ba
         page.expect(SMILE, "");
     }
     let custom = json!({
-        "displayModelId":"preset-live2d-1",
+        "displayModelId":"preset-vrm-1",
         "emotionMappings":{"1":"Nope", "smile":"CustomSmile", "blush":"   ", "surprise":"Spec"},
         "acting":{"modelExpressionPrompt":"Betsuni. Smile wide."}
     });
@@ -686,10 +686,10 @@ fn model_resolution_and_custom_mappings_preserve_good_values_without_coercing_ba
     page.open();
     page.wait(SAVE);
     page.expect(SMILE, "CustomSmile");
-    page.expect("emotion-slot-blush", "exp_02");
-    page.expect("emotion-slot-pout", "exp_03");
+    page.expect("emotion-slot-blush", "Joy");
+    page.expect("emotion-slot-pout", "Angry");
     page.expect("emotion-slot-surprise", "Spec");
-    page.expect("emotion-slot-wink", "exp_05");
+    page.expect("emotion-slot-wink", "Blink_L");
     page.expect(NOTES, "Betsuni. Smile wide.");
 
     // Corrupt an existing row, not a new import: malformed calibration data
@@ -723,7 +723,7 @@ fn model_resolution_and_custom_mappings_preserve_good_values_without_coercing_ba
 #[test]
 fn model_change_preview_and_preset_actions_keep_unknown_mappings_until_explicit_replacement() {
     let original = character(
-        json!({"displayModelId":"preset-live2d-1", "emotionMappings":{"smile":"Custom"}}),
+        json!({"displayModelId":"preset-vrm-1", "emotionMappings":{"smile":"Custom"}}),
     );
     let mut page = Page::new(Some(&original));
     page.wait(SAVE);
@@ -735,7 +735,7 @@ fn model_change_preview_and_preset_actions_keep_unknown_mappings_until_explicit_
     page.text(CHANGE, "Done");
     page.press(CHANGE);
     page.absent(&[MODEL]);
-    page.text(LABEL, "Model: preset-live2d-1");
+    page.text(LABEL, "Model: preset-vrm-1");
     page.text("emotion-model-draft", "preset-vrm-2");
     page.press(CHANGE);
     page.expect(MODEL, "preset-vrm-2");
@@ -743,11 +743,11 @@ fn model_change_preview_and_preset_actions_keep_unknown_mappings_until_explicit_
     page.press(APPLY);
     page.text(PRESET, "No built-in preset for model no-such-model.");
     page.expect(SMILE, "Custom");
-    page.expect("emotion-slot-blush", "exp_02");
+    page.expect("emotion-slot-blush", "Joy");
     page.replace(MODEL, "");
     page.press(APPLY);
-    page.text(PRESET, "Applied the built-in preset for preset-live2d-1.");
-    page.expect(SMILE, "exp_01");
+    page.text(PRESET, "Applied the built-in preset for preset-vrm-1.");
+    page.expect(SMILE, "Fun");
     page.replace(MODEL, "preset-vrm-1");
     page.press(APPLY);
     page.text(PRESET, "Applied the built-in preset for preset-vrm-1.");
@@ -762,7 +762,7 @@ fn model_change_preview_and_preset_actions_keep_unknown_mappings_until_explicit_
     page.expect(SMILE, "Fun");
     assert_eq!(
         page.document()["data"]["extensions"]["airi"]["displayModelId"],
-        "preset-live2d-1"
+        "preset-vrm-1"
     );
 }
 
@@ -798,7 +798,7 @@ fn invalid_ids_cannot_write_and_a_new_model_never_inherits_the_previous_presets(
     let airi = &doc["extensions"]["airi"];
     assert_eq!(airi["emotionMappings"], json!({"smile":"Own expression"}));
     assert_eq!(airi["acting"]["emotionMappings"], airi["emotionMappings"]);
-    assert_eq!(airi["displayModelId"], "preset-live2d-1");
+    assert_eq!(airi["displayModelId"], "preset-vrm-1");
 }
 
 #[test]
@@ -817,10 +817,10 @@ fn flat_card_save_trims_and_removes_blank_slots_in_both_mirrors_without_replacin
         "emotion-calibration-save-error",
         "emotion-calibration-stale",
     ]);
-    let mappings = json!({"smile":"Joy2", "pout":"exp_03", "surprise":"exp_04", "shy":"exp_06"});
+    let mappings = json!({"smile":"Joy2", "pout":"Angry", "surprise":"Surprised", "shy":"Sorrow"});
     let airi = &mut expected["extensions"]["airi"];
     airi["acting"]["modelExpressionPrompt"] = "new prompt".into();
-    airi["acting"]["emotionCalibrationModelId"] = "preset-live2d-1".into();
+    airi["acting"]["emotionCalibrationModelId"] = "preset-vrm-1".into();
     airi["acting"]["emotionMappings"] = mappings.clone();
     airi["emotionMappings"] = mappings;
     assert_eq!(page.document(), expected);
@@ -844,7 +844,7 @@ fn a_concurrent_rename_is_not_a_conflict_but_a_deleted_card_cannot_be_recreated(
     page.expect(NOTES, "For Kira");
     page.save();
     fresh["extensions"]["airi"]["acting"]["modelExpressionPrompt"] = "For Kira".into();
-    fresh["extensions"]["airi"]["acting"]["emotionCalibrationModelId"] = "preset-live2d-1".into();
+    fresh["extensions"]["airi"]["acting"]["emotionCalibrationModelId"] = "preset-vrm-1".into();
     assert_eq!(page.document(), fresh);
     assert_eq!(run(page.h.card(&page.id)).unwrap().unwrap().name, "Kira v2");
     page.track_writes();
@@ -1004,7 +1004,7 @@ fn selecting_another_card_before_an_away_write_is_admitted_rejects_instead_of_re
 #[test]
 fn a_display_model_change_before_save_forbids_applying_an_old_preset() {
     let mut fresh =
-        json!({"name":"Kira", "extensions":{"airi":{"displayModelId":"preset-live2d-1"}}});
+        json!({"name":"Kira", "extensions":{"airi":{"displayModelId":"preset-vrm-1"}}});
     let mut page = Page::new(Some(&fresh));
     page.wait(SAVE);
     page.press(APPLY);
@@ -1018,7 +1018,7 @@ fn a_display_model_change_before_save_forbids_applying_an_old_preset() {
     page.track_writes();
     page.press(SAVE);
     page.wait("emotion-calibration-stale");
-    page.expect(SMILE, "exp_01");
+    page.expect(SMILE, "Fun");
     assert!(page.disabled(SAVE));
     page.absent(&[SAVED]);
     page.press("emotion-calibration-discard");

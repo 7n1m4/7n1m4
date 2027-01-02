@@ -52,15 +52,12 @@ class _NoTextureBackend extends RecordingModelBackend {
   }
 }
 
-DisplayModel _model(
-  ModelKind kind,
-  String value, {
-  String? displayModelId,
-}) => DisplayModel(
-  kind: kind,
-  asset: ModelAssetRef(kind: kind, source: 'file', value: value),
-  displayModelId: displayModelId,
-);
+DisplayModel _model(ModelKind kind, String value, {String? displayModelId}) =>
+    DisplayModel(
+      kind: kind,
+      asset: ModelAssetRef(kind: kind, source: 'file', value: value),
+      displayModelId: displayModelId,
+    );
 
 LipSyncRmsData _frame(String actorId, int seq, [double level = 0.6]) =>
     LipSyncRmsData(
@@ -129,10 +126,7 @@ void main() {
     ),
   );
 
-  Future<void> pumpSurface(
-    WidgetTester tester,
-    Widget widget,
-  ) async {
+  Future<void> pumpSurface(WidgetTester tester, Widget widget) async {
     await tester.pumpWidget(widget);
     for (var i = 0; i < 8; i++) {
       await tester.pump(const Duration(milliseconds: 10));
@@ -151,10 +145,7 @@ void main() {
     final provided = StageRenderState(actorId: 'pet-1');
     addTearDown(provided.dispose);
 
-    await pumpSurface(
-      tester,
-      surface(frames: frames.stream, actorId: 'pet-1'),
-    );
+    await pumpSurface(tester, surface(frames: frames.stream, actorId: 'pet-1'));
     expect(find.textContaining('mouth'), findsOneWidget);
 
     client.emitEvent(_cue('pet-1', 1, 'happy'));
@@ -178,153 +169,157 @@ void main() {
     expect(backend.lipSyncWeights, hasLength(1));
   });
 
-  testWidgets('provided render state A stops receiving frames after swap to B', (
-    tester,
-  ) async {
-    final renderA = StageRenderState(actorId: 'pet-1');
-    final renderB = StageRenderState(actorId: 'pet-1');
-    addTearDown(renderA.dispose);
-    addTearDown(renderB.dispose);
+  testWidgets(
+    'provided render state A stops receiving frames after swap to B',
+    (tester) async {
+      final renderA = StageRenderState(actorId: 'pet-1');
+      final renderB = StageRenderState(actorId: 'pet-1');
+      addTearDown(renderA.dispose);
+      addTearDown(renderB.dispose);
 
-    await pumpSurface(
-      tester,
-      surface(frames: frames.stream, actorId: 'pet-1', render: renderA),
-    );
-    frames.add(_frame('pet-1', 1));
-    await pumpMore(tester);
-    expect(renderA.frame?.seq, 1);
+      await pumpSurface(
+        tester,
+        surface(frames: frames.stream, actorId: 'pet-1', render: renderA),
+      );
+      frames.add(_frame('pet-1', 1));
+      await pumpMore(tester);
+      expect(renderA.frame?.seq, 1);
 
-    await pumpSurface(
-      tester,
-      surface(frames: frames.stream, actorId: 'pet-1', render: renderB),
-    );
-    expect(renderB.frame, isNull);
+      await pumpSurface(
+        tester,
+        surface(frames: frames.stream, actorId: 'pet-1', render: renderB),
+      );
+      expect(renderB.frame, isNull);
 
-    frames.add(_frame('pet-1', 2));
-    await pumpMore(tester);
-    expect(renderB.frame?.seq, 2);
-    // A is detached: its last frame is untouched.
-    expect(renderA.frame?.seq, 1);
-  });
+      frames.add(_frame('pet-1', 2));
+      await pumpMore(tester);
+      expect(renderB.frame?.seq, 2);
+      // A is detached: its last frame is untouched.
+      expect(renderA.frame?.seq, 1);
+    },
+  );
 
-  testWidgets('swapping the daemon client re-subscribes events to the new client', (
-    tester,
-  ) async {
-    final second = FakeChatClient();
-    addTearDown(second.dispose);
+  testWidgets(
+    'swapping the daemon client re-subscribes events to the new client',
+    (tester) async {
+      final second = FakeChatClient();
+      addTearDown(second.dispose);
 
-    await pumpSurface(tester, surface(frames: frames.stream));
-    expect(client.listeners, hasLength(1));
-    expect(second.listeners, isEmpty);
+      await pumpSurface(tester, surface(frames: frames.stream));
+      expect(client.listeners, hasLength(1));
+      expect(second.listeners, isEmpty);
 
-    await pumpSurface(
-      tester,
-      surface(theClient: second, frames: frames.stream),
-    );
-    expect(client.listeners, isEmpty);
-    expect(second.listeners, hasLength(1));
+      await pumpSurface(
+        tester,
+        surface(theClient: second, frames: frames.stream),
+      );
+      expect(client.listeners, isEmpty);
+      expect(second.listeners, hasLength(1));
 
-    // Events on the old client no longer reach the backend.
-    client.emitEvent(_cue('anyone', 1, 'angry'));
-    await pumpMore(tester);
-    expect(backend.emotions, isEmpty);
+      // Events on the old client no longer reach the backend.
+      client.emitEvent(_cue('anyone', 1, 'angry'));
+      await pumpMore(tester);
+      expect(backend.emotions, isEmpty);
 
-    second.emitEvent(_cue('anyone', 1, 'happy'));
-    await pumpMore(tester);
-    expect(backend.emotions, hasLength(1));
-    expect(backend.emotions.single.tag, 'happy');
-  });
+      second.emitEvent(_cue('anyone', 1, 'happy'));
+      await pumpMore(tester);
+      expect(backend.emotions, hasLength(1));
+      expect(backend.emotions.single.tag, 'happy');
+    },
+  );
 
-  testWidgets('changing actorId clears cue/frame and re-bases sequence numbers', (
-    tester,
-  ) async {
-    final render = StageRenderState(actorId: 'pet-1');
-    addTearDown(render.dispose);
+  testWidgets(
+    'changing actorId clears cue/frame and re-bases sequence numbers',
+    (tester) async {
+      final render = StageRenderState(actorId: 'pet-1');
+      addTearDown(render.dispose);
 
-    await pumpSurface(
-      tester,
-      surface(frames: frames.stream, actorId: 'pet-1', render: render),
-    );
-    client.emitEvent(_cue('pet-1', 42, 'happy'));
-    frames.add(_frame('pet-1', 7));
-    await pumpMore(tester);
-    expect(find.text('emotion happy'), findsOneWidget);
-    expect(backend.lipSyncWeights, hasLength(1));
+      await pumpSurface(
+        tester,
+        surface(frames: frames.stream, actorId: 'pet-1', render: render),
+      );
+      client.emitEvent(_cue('pet-1', 42, 'happy'));
+      frames.add(_frame('pet-1', 7));
+      await pumpMore(tester);
+      expect(find.text('emotion happy'), findsOneWidget);
+      expect(backend.lipSyncWeights, hasLength(1));
 
-    await pumpSurface(
-      tester,
-      surface(frames: frames.stream, actorId: 'pet-2', render: render),
-    );
-    // beginFollowing cleared the transient cue/frame.
-    expect(render.cue, isNull);
-    expect(render.frame, isNull);
-    expect(find.text('emotion happy'), findsNothing);
+      await pumpSurface(
+        tester,
+        surface(frames: frames.stream, actorId: 'pet-2', render: render),
+      );
+      // beginFollowing cleared the transient cue/frame.
+      expect(render.cue, isNull);
+      expect(render.frame, isNull);
+      expect(find.text('emotion happy'), findsNothing);
 
-    // Old actor is ignored; the new actor may reuse low seq numbers.
-    frames.add(_frame('pet-1', 8));
-    await pumpMore(tester);
-    expect(backend.lipSyncWeights, hasLength(1));
+      // Old actor is ignored; the new actor may reuse low seq numbers.
+      frames.add(_frame('pet-1', 8));
+      await pumpMore(tester);
+      expect(backend.lipSyncWeights, hasLength(1));
 
-    frames.add(_frame('pet-2', 1));
-    await pumpMore(tester);
-    expect(backend.lipSyncWeights, hasLength(2));
-    expect(render.frame?.actorId, 'pet-2');
-    expect(render.frame?.seq, 1);
+      frames.add(_frame('pet-2', 1));
+      await pumpMore(tester);
+      expect(backend.lipSyncWeights, hasLength(2));
+      expect(render.frame?.actorId, 'pet-2');
+      expect(render.frame?.seq, 1);
 
-    client.emitEvent(_cue('pet-2', 1, 'sad'));
-    await pumpMore(tester);
-    expect(backend.emotions, hasLength(2));
-    expect(backend.emotions.last.tag, 'sad');
-    expect(find.text('emotion sad'), findsOneWidget);
-  });
+      client.emitEvent(_cue('pet-2', 1, 'sad'));
+      await pumpMore(tester);
+      expect(backend.emotions, hasLength(2));
+      expect(backend.emotions.last.tag, 'sad');
+      expect(find.text('emotion sad'), findsOneWidget);
+    },
+  );
 
+  testWidgets(
+    'changing the frames stream moves and then drops the subscription',
+    (tester) async {
+      final other = StreamController<LipSyncRmsData>.broadcast();
+      addTearDown(other.close);
 
-  testWidgets('changing the frames stream moves and then drops the subscription', (
-    tester,
-  ) async {
-    final other = StreamController<LipSyncRmsData>.broadcast();
-    addTearDown(other.close);
+      await pumpSurface(tester, surface(frames: frames.stream));
+      frames.add(_frame('pet-1', 1));
+      await pumpMore(tester);
+      expect(backend.lipSyncWeights, hasLength(1));
 
-    await pumpSurface(tester, surface(frames: frames.stream));
-    frames.add(_frame('pet-1', 1));
-    await pumpMore(tester);
-    expect(backend.lipSyncWeights, hasLength(1));
+      await pumpSurface(tester, surface(frames: other.stream));
+      // A frames-stream swap re-subscribes; the OLD controller's next frame
+      // must never reach the backend (would land at length 2 if the swap
+      // leaked a subscription), while the new one advances it to 2.
+      frames.add(_frame('pet-1', 2));
+      await pumpMore(tester);
+      expect(backend.lipSyncWeights, hasLength(1));
+      other.add(_frame('pet-1', 2));
+      await pumpMore(tester);
+      expect(backend.lipSyncWeights, hasLength(2));
 
-    await pumpSurface(tester, surface(frames: other.stream));
-    // A frames-stream swap re-subscribes; the OLD controller's next frame
-    // must never reach the backend (would land at length 2 if the swap
-    // leaked a subscription), while the new one advances it to 2.
-    frames.add(_frame('pet-1', 2));
-    await pumpMore(tester);
-    expect(backend.lipSyncWeights, hasLength(1));
-    other.add(_frame('pet-1', 2));
-    await pumpMore(tester);
-    expect(backend.lipSyncWeights, hasLength(2));
+      // Swapping to no stream at all: neither controller drives the backend.
+      await pumpSurface(tester, surface());
+      other.add(_frame('pet-1', 3));
+      frames.add(_frame('pet-1', 3));
+      await pumpMore(tester);
+      expect(backend.lipSyncWeights, hasLength(2));
+    },
+  );
 
-    // Swapping to no stream at all: neither controller drives the backend.
-    await pumpSurface(tester, surface());
-    other.add(_frame('pet-1', 3));
-    frames.add(_frame('pet-1', 3));
-    await pumpMore(tester);
-    expect(backend.lipSyncWeights, hasLength(2));
-  });
+  testWidgets(
+    'a ready handle without a texture id shows the placeholder icon',
+    (tester) async {
+      final noTexture = _NoTextureBackend(ModelKind.vrm);
+      await pumpSurface(
+        tester,
+        surface(registry: registryFor(ModelKind.vrm, noTexture)),
+      );
 
-  testWidgets('a ready handle without a texture id shows the placeholder icon', (
-    tester,
-  ) async {
-    final noTexture = _NoTextureBackend(ModelKind.vrm);
-    await pumpSurface(
-      tester,
-      surface(registry: registryFor(ModelKind.vrm, noTexture)),
-    );
-
-    expect(noTexture.loaded, hasLength(1));
-    expect(find.byType(Texture), findsNothing);
-    expect(find.byIcon(Icons.view_in_ar_outlined), findsOneWidget);
-    final icon = tester.widget<Icon>(find.byIcon(Icons.view_in_ar_outlined));
-    expect(icon.size, 96);
-    expect(find.textContaining('mouth'), findsOneWidget);
-  });
+      expect(noTexture.loaded, hasLength(1));
+      expect(find.byType(Texture), findsNothing);
+      expect(find.byIcon(Icons.view_in_ar_outlined), findsOneWidget);
+      final icon = tester.widget<Icon>(find.byIcon(Icons.view_in_ar_outlined));
+      expect(icon.size, 96);
+      expect(find.textContaining('mouth'), findsOneWidget);
+    },
+  );
 
   testWidgets('non-identity positioning wraps the texture in transforms', (
     tester,
@@ -337,7 +332,9 @@ void main() {
 
     await pumpSurface(
       tester,
-      surface(model: _model(ModelKind.vrm, '/tmp/model.vrm', displayModelId: 'hero')),
+      surface(
+        model: _model(ModelKind.vrm, '/tmp/model.vrm', displayModelId: 'hero'),
+      ),
     );
 
     expect(find.byType(Texture), findsWidgets);
@@ -348,7 +345,8 @@ void main() {
         .widgetList<Transform>(
           find.descendant(
             of: find.byWidgetPredicate(
-              (w) => w.runtimeType.toString().contains('_Ready') ||
+              (w) =>
+                  w.runtimeType.toString().contains('_Ready') ||
                   w.runtimeType.toString().contains('Ready'),
             ),
             matching: find.byType(Transform),
@@ -431,73 +429,62 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('settings.changed refreshes options only for relevant sections', (
+  testWidgets('settings.changed refreshes options only for positioning', (
     tester,
   ) async {
-    final spine = RecordingModelBackend(ModelKind.spine);
-    client.settingsToLoad = <String, dynamic>{
-      'maxFps': 10,
-      'renderScale': 1.0,
-    };
+    final backend = RecordingModelBackend(ModelKind.vrm);
 
     await pumpSurface(
       tester,
       surface(
-        model: _model(ModelKind.spine, '/tmp/model.spine'),
-        registry: registryFor(ModelKind.spine, spine),
+        model: _model(ModelKind.vrm, '/tmp/model.vrm'),
+        registry: registryFor(ModelKind.vrm, backend),
       ),
     );
-    expect(spine.lastLoadOptions?['maxFps'], 10);
-    expect(spine.optionsUpdates, isEmpty);
+    expect(backend.lastLoadOptions, isNull);
+    expect(backend.optionsUpdates, isEmpty);
 
-    // Irrelevant section: no settings fetch, no options push.
+    // Irrelevant and retired sections: no settings fetch, no options push.
     final loadsBefore = client.settingsLoads;
-    client.emitEvent(_settingsChanged('captions'));
-    await pumpMore(tester);
+    for (final section in <String>['captions', 'spine', 'mmd', 'live2d']) {
+      client.emitEvent(_settingsChanged(section));
+      await pumpMore(tester);
+    }
     expect(client.settingsLoads, loadsBefore);
-    expect(spine.optionsUpdates, isEmpty);
+    expect(backend.optionsUpdates, isEmpty);
 
-    // Spine section: options are refetched and pushed to the backend.
-    client.settingsToLoad = <String, dynamic>{
-      'maxFps': 30,
-      'renderScale': 2.0,
-    };
-    client.emitEvent(_settingsChanged('spine'));
-    await pumpMore(tester);
-    expect(spine.optionsUpdates, hasLength(1));
-    expect(spine.optionsUpdates.single['maxFps'], 30);
-    expect(spine.optionsUpdates.single['renderScale'], 2.0);
-
-    // Positioning always applies too (placement lives there).
+    // Positioning: placement is refetched and pushed to the backend.
     client.emitEvent(_settingsChanged('positioning'));
     await pumpMore(tester);
-    expect(spine.optionsUpdates, hasLength(2));
+    expect(backend.optionsUpdates, hasLength(1));
+    expect(backend.optionsUpdates.single, isEmpty);
   });
 
-  testWidgets('a settings refresh resolving after unmount is dropped silently', (
-    tester,
-  ) async {
-    final spine = RecordingModelBackend(ModelKind.spine);
-    await pumpSurface(
-      tester,
-      surface(
-        model: _model(ModelKind.spine, '/tmp/model.spine'),
-        registry: registryFor(ModelKind.spine, spine),
-      ),
-    );
-    expect(spine.loaded, hasLength(1));
+  testWidgets(
+    'a settings refresh resolving after unmount is dropped silently',
+    (tester) async {
+      final backend = RecordingModelBackend(ModelKind.vrm);
+      await pumpSurface(
+        tester,
+        surface(
+          model: _model(ModelKind.vrm, '/tmp/model.vrm'),
+          registry: registryFor(ModelKind.vrm, backend),
+        ),
+      );
+      expect(backend.loaded, hasLength(1));
 
-    final gate = Completer<Map<String, dynamic>>();
-    client.deferredSettings = gate;
-    client.emitEvent(_settingsChanged('spine'));
+      final gate = Completer<Map<String, dynamic>>();
+      client.deferredSettings = gate;
+      client.emitEvent(_settingsChanged('positioning'));
 
-    await tester.pumpWidget(const SizedBox.shrink());
-    gate.complete(<String, dynamic>{'maxFps': 99});
-    await pumpMore(tester);
+      await tester.pumpWidget(const SizedBox.shrink());
+      gate.complete(<String, dynamic>{'maxFps': 99});
+      await pumpMore(tester);
 
-    expect(spine.optionsUpdates, isEmpty);
-    expect(tester.takeException(), isNull);
-  });
+      expect(backend.optionsUpdates, isEmpty);
+      expect(tester.takeException(), isNull);
+    },
+  );
 
   testWidgets('ambient ticker restarts from externally advanced elapsed time', (
     tester,
@@ -505,10 +492,7 @@ void main() {
     final render = StageRenderState();
     addTearDown(render.dispose);
 
-    await pumpSurface(
-      tester,
-      surface(frames: frames.stream, render: render),
-    );
+    await pumpSurface(tester, surface(frames: frames.stream, render: render));
     expect(find.textContaining('mouth'), findsOneWidget);
 
     // Pause, advance the shared ambient clock well past the ticker's own

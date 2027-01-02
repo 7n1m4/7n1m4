@@ -146,7 +146,7 @@ mod tdd_w163_tests {
         uniq.sort();
         uniq.dedup();
         assert_eq!(uniq.len(), 5);
-        for kind in ["vrm", "live2d", "mmd", "spine"] {
+        for kind in ["vrm", "inochi2d"] {
             assert_eq!(
                 format!("{CHANNEL_PREFIX}{kind}"),
                 format!("org.moeru.airi/anima/model/{kind}")

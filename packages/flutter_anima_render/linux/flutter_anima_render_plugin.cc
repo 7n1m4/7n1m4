@@ -21,7 +21,7 @@
 // the native RGBA8 page, plus the id the platform minted for it. The id is
 // owned by this plugin's registry; Dart only ever sees the integer.
 struct PlatformTexture {
-  FlPixelBufferTexture* texture = nullptr;
+  FlPixelBufferTexture *texture = nullptr;
   int64_t id = -1;
   uint32_t width = 0;
   uint32_t height = 0;
@@ -36,25 +36,25 @@ struct FlutterAnimaRenderPlugin;
 // channel. Handle ids are minted per backend, so models are scoped per entry
 // to avoid collisions across kinds.
 struct KindEntry {
-  FlutterAnimaRenderPlugin* plugin = nullptr;
-  airi_render_backend* backend = nullptr;
-  FlMethodChannel* channel = nullptr;
+  FlutterAnimaRenderPlugin *plugin = nullptr;
+  airi_render_backend *backend = nullptr;
+  FlMethodChannel *channel = nullptr;
   std::unique_ptr<anima::IRenderBackend> adapter;
   std::unique_ptr<anima::PluginController> controller;
   // Staging area for textures minted while a load is in flight; moved into
   // `platform_textures[handle]` when the native load succeeds.
   bool loading = false;
-  std::vector<PlatformTexture*> loading_textures;
+  std::vector<PlatformTexture *> loading_textures;
   std::string loading_path;
-  std::map<uint64_t, std::vector<PlatformTexture*>> platform_textures;
+  std::map<uint64_t, std::vector<PlatformTexture *>> platform_textures;
   std::set<uint64_t> cpu_less_warned;
 };
 
 struct FlutterAnimaRenderPlugin {
   GObject parent_instance;
 
-  FlPluginRegistrar* registrar = nullptr;
-  FlTextureRegistrar* texture_registrar = nullptr;
+  FlPluginRegistrar *registrar = nullptr;
+  FlTextureRegistrar *texture_registrar = nullptr;
   std::vector<std::unique_ptr<KindEntry>> kinds;
   guint frame_timer = 0;
 };
@@ -63,8 +63,8 @@ typedef struct _FlutterAnimaRenderPluginClass {
   GObjectClass parent_class;
 } FlutterAnimaRenderPluginClass;
 
-#define FLUTTER_ANIMA_RENDER_PLUGIN(obj) \
-  (G_TYPE_CHECK_INSTANCE_CAST((obj), flutter_anima_render_plugin_get_type(), \
+#define FLUTTER_ANIMA_RENDER_PLUGIN(obj)                                       \
+  (G_TYPE_CHECK_INSTANCE_CAST((obj), flutter_anima_render_plugin_get_type(),   \
                               FlutterAnimaRenderPlugin))
 
 G_DEFINE_TYPE(FlutterAnimaRenderPlugin, flutter_anima_render_plugin,
@@ -79,130 +79,141 @@ static gboolean pump_frames(gpointer user_data);
 // controller behind this interface never sees them.
 
 class AiriBackendAdapter : public anima::IRenderBackend {
- public:
-  explicit AiriBackendAdapter(KindEntry* entry) : entry_(entry) {}
+public:
+  explicit AiriBackendAdapter(KindEntry *entry) : entry_(entry) {}
 
   bool IsAvailable() override {
     return entry_ != nullptr && entry_->backend != nullptr &&
            airi_render_is_available(entry_->backend) != 0;
   }
 
-  bool Load(const std::string& path, const std::string& optionsJson,
-            uint64_t* outId, uint32_t* outTextureId,
-            std::vector<uint32_t>* outPages,
-            std::string* outError) override;
+  bool Load(const std::string &path, const std::string &optionsJson,
+            uint64_t *outId, uint32_t *outTextureId,
+            std::vector<uint32_t> *outPages, std::string *outError) override;
 
   bool SetOptions(uint64_t id, uint32_t textureId,
-                  const std::string& optionsJson,
-                  std::string* outError) override {
+                  const std::string &optionsJson,
+                  std::string *outError) override {
     airi_render_handle handle{id, textureId};
-    if (airi_render_set_options(entry_->backend, handle,
-                                optionsJson.c_str()) != 0) {
-      if (outError != nullptr) *outError = LastError();
+    if (airi_render_set_options(entry_->backend, handle, optionsJson.c_str()) !=
+        0) {
+      if (outError != nullptr)
+        *outError = LastError();
       return false;
     }
     return true;
   }
 
   bool SetLipSync(uint64_t id, uint32_t textureId, float weight,
-                  std::string* outError) override {
+                  std::string *outError) override {
     airi_render_handle handle{id, textureId};
     if (airi_render_set_lip_sync(entry_->backend, handle, weight) != 0) {
-      if (outError != nullptr) *outError = LastError();
+      if (outError != nullptr)
+        *outError = LastError();
       return false;
     }
     return true;
   }
 
-  bool SetVisemes(uint64_t id, uint32_t textureId, float aa, float ih,
-                  float ou, float ee, float oh, std::string* outError) override {
+  bool SetVisemes(uint64_t id, uint32_t textureId, float aa, float ih, float ou,
+                  float ee, float oh, std::string *outError) override {
     airi_render_handle handle{id, textureId};
-    if (airi_render_set_visemes(entry_->backend, handle, aa, ih, ou, ee, oh) != 0) {
-      if (outError != nullptr) *outError = LastError();
+    if (airi_render_set_visemes(entry_->backend, handle, aa, ih, ou, ee, oh) !=
+        0) {
+      if (outError != nullptr)
+        *outError = LastError();
       return false;
     }
     return true;
   }
 
-  bool LoadMotion(uint64_t id, uint32_t textureId, const std::string& name,
-                  const std::string& path, std::string* outError) override {
-    if (airi_render_load_motion(entry_->backend, {id, textureId}, name.c_str(), path.c_str()) != 0) {
-      if (outError != nullptr) *outError = LastError();
+  bool LoadMotion(uint64_t id, uint32_t textureId, const std::string &name,
+                  const std::string &path, std::string *outError) override {
+    if (airi_render_load_motion(entry_->backend, {id, textureId}, name.c_str(),
+                                path.c_str()) != 0) {
+      if (outError != nullptr)
+        *outError = LastError();
       return false;
     }
     return true;
   }
 
-  bool PlayMotion(uint64_t id, uint32_t textureId, const std::string& name,
+  bool PlayMotion(uint64_t id, uint32_t textureId, const std::string &name,
                   int32_t loopMode, float crossfadeSeconds, float timeScale,
-                  std::string* outError) override {
-    if (airi_render_play_motion(entry_->backend, {id, textureId}, name.c_str(), loopMode,
-                               crossfadeSeconds, timeScale) != 0) {
-      if (outError != nullptr) *outError = LastError();
+                  std::string *outError) override {
+    if (airi_render_play_motion(entry_->backend, {id, textureId}, name.c_str(),
+                                loopMode, crossfadeSeconds, timeScale) != 0) {
+      if (outError != nullptr)
+        *outError = LastError();
       return false;
     }
     return true;
   }
 
   bool StopMotion(uint64_t id, uint32_t textureId, float fadeSeconds,
-                  std::string* outError) override {
-    if (airi_render_stop_motion(entry_->backend, {id, textureId}, fadeSeconds) != 0) {
-      if (outError != nullptr) *outError = LastError();
+                  std::string *outError) override {
+    if (airi_render_stop_motion(entry_->backend, {id, textureId},
+                                fadeSeconds) != 0) {
+      if (outError != nullptr)
+        *outError = LastError();
       return false;
     }
     return true;
   }
 
-  bool SetEmotion(uint64_t id, uint32_t textureId, const std::string& tag,
-                  const std::string& kind, float intensity, uint64_t seq,
-                  int64_t tsMs, std::string* outError) override {
+  bool SetEmotion(uint64_t id, uint32_t textureId, const std::string &tag,
+                  const std::string &kind, float intensity, uint64_t seq,
+                  int64_t tsMs, std::string *outError) override {
     airi_render_handle handle{id, textureId};
     if (airi_render_set_emotion(entry_->backend, handle, tag.c_str(),
                                 kind.c_str(), intensity, seq, tsMs) != 0) {
-      if (outError != nullptr) *outError = LastError();
+      if (outError != nullptr)
+        *outError = LastError();
       return false;
     }
     return true;
   }
 
   bool SetAmbientPhase(uint64_t id, uint32_t textureId, float phase,
-                       std::string* outError) override {
+                       std::string *outError) override {
     airi_render_handle handle{id, textureId};
     if (airi_render_set_ambient_phase(entry_->backend, handle, phase) != 0) {
-      if (outError != nullptr) *outError = LastError();
+      if (outError != nullptr)
+        *outError = LastError();
       return false;
     }
     return true;
   }
 
   void Dispose(uint64_t id, uint32_t textureId) override {
-    if (entry_ == nullptr || entry_->backend == nullptr) return;
+    if (entry_ == nullptr || entry_->backend == nullptr)
+      return;
     airi_render_handle handle{id, textureId};
     // The native driver releases each minted id first: its callback finds
     // the still-live platform texture and unregisters it.
     airi_render_dispose(entry_->backend, handle);
     auto it = entry_->platform_textures.find(id);
-    if (it == entry_->platform_textures.end()) return;
+    if (it == entry_->platform_textures.end())
+      return;
     // Clean up any leftovers (e.g. ids that never registered) for the model.
     while (!it->second.empty()) {
-      ReleasePlatformTexture(entry_->plugin, it->second,
-                             it->second.back());
+      ReleasePlatformTexture(entry_->plugin, it->second, it->second.back());
     }
     entry_->platform_textures.erase(it);
     entry_->cpu_less_warned.erase(id);
   }
 
-  static void ReleasePlatformTexture(FlutterAnimaRenderPlugin* self,
-                                     std::vector<PlatformTexture*>& textures,
-                                     PlatformTexture* platform);
+  static void ReleasePlatformTexture(FlutterAnimaRenderPlugin *self,
+                                     std::vector<PlatformTexture *> &textures,
+                                     PlatformTexture *platform);
 
- private:
+private:
   std::string LastError() const {
-    const char* reason = airi_render_last_error(entry_->backend);
+    const char *reason = airi_render_last_error(entry_->backend);
     return reason != nullptr ? reason : "";
   }
 
-  KindEntry* entry_;
+  KindEntry *entry_;
 };
 
 // --- Texture registry the frozen C ABI calls back into --------------------
@@ -212,12 +223,12 @@ class AiriBackendAdapter : public anima::IRenderBackend {
 // owned by that kind's GTK texture table (keyed by the controller's handle
 // ids); the controller record mirrors the integer ids.
 
-static KindEntry* kind_entry_from_ctx(void* ctx) {
-  return static_cast<KindEntry*>(ctx);
+static KindEntry *kind_entry_from_ctx(void *ctx) {
+  return static_cast<KindEntry *>(ctx);
 }
 
-static void emit_load_progress(KindEntry* entry, const char* stage,
-                               const char* detail) {
+static void emit_load_progress(KindEntry *entry, const char *stage,
+                               const char *detail) {
   if (entry == nullptr || entry->channel == nullptr ||
       entry->loading_path.empty()) {
     return;
@@ -226,36 +237,36 @@ static void emit_load_progress(KindEntry* entry, const char* stage,
   fl_value_set_string_take(args, "path",
                            fl_value_new_string(entry->loading_path.c_str()));
   fl_value_set_string_take(args, "stage", fl_value_new_string(stage));
-  fl_value_set_string_take(args, "detail",
-                           fl_value_new_string(detail != nullptr ? detail : ""));
+  fl_value_set_string_take(
+      args, "detail", fl_value_new_string(detail != nullptr ? detail : ""));
   fl_method_channel_invoke_method(entry->channel, "onLoadProgress", args,
                                   nullptr, nullptr, nullptr);
 }
 
-static uint32_t platform_register_texture(void* ctx, uint32_t width,
+static uint32_t platform_register_texture(void *ctx, uint32_t width,
                                           uint32_t height) {
-  auto* entry = kind_entry_from_ctx(ctx);
-  auto* self = entry != nullptr ? entry->plugin : nullptr;
+  auto *entry = kind_entry_from_ctx(ctx);
+  auto *self = entry != nullptr ? entry->plugin : nullptr;
   if (self == nullptr || self->texture_registrar == nullptr) {
     return AIRI_RENDER_NO_TEXTURE;
   }
-  auto* platform = new PlatformTexture();
-  platform->texture = static_cast<FlPixelBufferTexture*>(
+  auto *platform = new PlatformTexture();
+  platform->texture = static_cast<FlPixelBufferTexture *>(
       g_object_new(platform_texture_get_type(), nullptr));
   platform->width = width;
   platform->height = height;
   platform->pixels.assign(static_cast<size_t>(width) * height * 4, 0);
   g_object_set_data(G_OBJECT(platform->texture), "anima-plugin", self);
-  if (!fl_texture_registrar_register_texture(
-          self->texture_registrar, FL_TEXTURE(platform->texture))) {
+  if (!fl_texture_registrar_register_texture(self->texture_registrar,
+                                             FL_TEXTURE(platform->texture))) {
     platform->id = -1;
   } else {
     platform->id = fl_texture_get_id(FL_TEXTURE(platform->texture));
   }
   if (entry->loading) {
     entry->loading_textures.push_back(platform);
-    const std::string size = std::to_string(width) + "x" +
-                             std::to_string(height);
+    const std::string size =
+        std::to_string(width) + "x" + std::to_string(height);
     emit_load_progress(entry, "texture", size.c_str());
   } else {
     // A texture minted outside a load (there is none today) is owned by the
@@ -272,42 +283,46 @@ static uint32_t platform_register_texture(void* ctx, uint32_t width,
 // fully loaded model. Registration failures have id -1 and are destroyed
 // locally; they cannot be looked up by id.
 void AiriBackendAdapter::ReleasePlatformTexture(
-    FlutterAnimaRenderPlugin* self, std::vector<PlatformTexture*>& textures,
-    PlatformTexture* platform) {
+    FlutterAnimaRenderPlugin *self, std::vector<PlatformTexture *> &textures,
+    PlatformTexture *platform) {
   auto it = std::find(textures.begin(), textures.end(), platform);
-  if (it == textures.end()) return;
+  if (it == textures.end())
+    return;
   if (platform->id >= 0 && self != nullptr &&
       self->texture_registrar != nullptr) {
-    fl_texture_registrar_unregister_texture(
-        self->texture_registrar, FL_TEXTURE(platform->texture));
+    fl_texture_registrar_unregister_texture(self->texture_registrar,
+                                            FL_TEXTURE(platform->texture));
   }
   g_object_unref(platform->texture);
   delete platform;
   textures.erase(it);
 }
 
-static void release_all_textures(FlutterAnimaRenderPlugin* self,
-                                 std::vector<PlatformTexture*>& textures) {
+static void release_all_textures(FlutterAnimaRenderPlugin *self,
+                                 std::vector<PlatformTexture *> &textures) {
   while (!textures.empty()) {
-    AiriBackendAdapter::ReleasePlatformTexture(self, textures,
-                                               textures.back());
+    AiriBackendAdapter::ReleasePlatformTexture(self, textures, textures.back());
   }
 }
 
-static void platform_release_texture(void* ctx, uint32_t texture_id) {
-  auto* entry = kind_entry_from_ctx(ctx);
-  if (entry == nullptr) return;
-  auto* self = entry->plugin;
-  if (self == nullptr) return;
-  for (auto* platform : entry->loading_textures) {
-    if (platform->id != static_cast<int64_t>(texture_id)) continue;
+static void platform_release_texture(void *ctx, uint32_t texture_id) {
+  auto *entry = kind_entry_from_ctx(ctx);
+  if (entry == nullptr)
+    return;
+  auto *self = entry->plugin;
+  if (self == nullptr)
+    return;
+  for (auto *platform : entry->loading_textures) {
+    if (platform->id != static_cast<int64_t>(texture_id))
+      continue;
     AiriBackendAdapter::ReleasePlatformTexture(self, entry->loading_textures,
                                                platform);
     return;
   }
-  for (auto& model_entry : entry->platform_textures) {
-    for (auto* platform : model_entry.second) {
-      if (platform->id != static_cast<int64_t>(texture_id)) continue;
+  for (auto &model_entry : entry->platform_textures) {
+    for (auto *platform : model_entry.second) {
+      if (platform->id != static_cast<int64_t>(texture_id))
+        continue;
       AiriBackendAdapter::ReleasePlatformTexture(self, model_entry.second,
                                                  platform);
       return;
@@ -317,11 +332,11 @@ static void platform_release_texture(void* ctx, uint32_t texture_id) {
   // frozen contract is idempotent on dispose.
 }
 
-bool AiriBackendAdapter::Load(const std::string& path,
-                              const std::string& optionsJson, uint64_t* outId,
-                              uint32_t* outTextureId,
-                              std::vector<uint32_t>* outPages,
-                              std::string* outError) {
+bool AiriBackendAdapter::Load(const std::string &path,
+                              const std::string &optionsJson, uint64_t *outId,
+                              uint32_t *outTextureId,
+                              std::vector<uint32_t> *outPages,
+                              std::string *outError) {
   entry_->loading = true;
   entry_->loading_path = path;
   emit_load_progress(entry_, "begin", "");
@@ -338,22 +353,25 @@ bool AiriBackendAdapter::Load(const std::string& path,
     entry_->loading_textures.clear();
     emit_load_progress(entry_, "failed", "");
     entry_->loading_path.clear();
-    if (outError != nullptr) *outError = LastError();
+    if (outError != nullptr)
+      *outError = LastError();
     return false;
   }
   emit_load_progress(entry_, "loaded", "");
   entry_->loading_path.clear();
-  auto& textures = entry_->platform_textures[handle.id];
+  auto &textures = entry_->platform_textures[handle.id];
   textures = std::move(entry_->loading_textures);
   entry_->loading_textures.clear();
-  if (outId != nullptr) *outId = handle.id;
-  if (outTextureId != nullptr) *outTextureId = handle.texture_id;
+  if (outId != nullptr)
+    *outId = handle.id;
+  if (outTextureId != nullptr)
+    *outTextureId = handle.texture_id;
   if (outPages != nullptr) {
     outPages->clear();
-    for (const auto* platform : textures) {
+    for (const auto *platform : textures) {
       outPages->push_back(platform->id < 0
-                               ? AIRI_RENDER_NO_TEXTURE
-                               : static_cast<uint32_t>(platform->id));
+                              ? AIRI_RENDER_NO_TEXTURE
+                              : static_cast<uint32_t>(platform->id));
     }
   }
   return true;
@@ -363,11 +381,12 @@ bool AiriBackendAdapter::Load(const std::string& path,
 // The frozen ABI reports every page (base colours, then shaded output) as
 // tightly packed RGBA8; the C++ backend owns the pixel lifetime, so the copy
 // is complete before it returns.
-static bool fill_texture_page(KindEntry* entry, airi_render_handle handle,
-                              std::vector<PlatformTexture*>& textures,
+static bool fill_texture_page(KindEntry *entry, airi_render_handle handle,
+                              std::vector<PlatformTexture *> &textures,
                               size_t page_index) {
-  auto* backend = entry->backend;
-  if (backend == nullptr) return false;
+  auto *backend = entry->backend;
+  if (backend == nullptr)
+    return false;
   size_t page_count = 0;
   if (airi_render_pages(backend, handle, nullptr, 0, &page_count) != 0 ||
       page_count != textures.size() || page_index >= page_count) {
@@ -375,11 +394,12 @@ static bool fill_texture_page(KindEntry* entry, airi_render_handle handle,
   }
   std::vector<airi_render_page> buffer(page_count);
   if (airi_render_pages(backend, handle, buffer.data(), buffer.size(),
-                        &page_count) != 0 || page_count != buffer.size()) {
+                        &page_count) != 0 ||
+      page_count != buffer.size()) {
     return false;
   }
-  const airi_render_page& page = buffer[page_index];
-  PlatformTexture* texture = textures[page_index];
+  const airi_render_page &page = buffer[page_index];
+  PlatformTexture *texture = textures[page_index];
   const size_t bytes = static_cast<size_t>(page.width) * page.height * 4;
   if (page.pixels == nullptr || page.pixels_len < bytes || bytes == 0 ||
       texture->pixels.size() != bytes) {
@@ -389,19 +409,20 @@ static bool fill_texture_page(KindEntry* entry, airi_render_handle handle,
   return true;
 }
 
-static gboolean copy_pixels(FlPixelBufferTexture* texture,
-                            const uint8_t** out_buffer, uint32_t* width,
-                            uint32_t* height, GError** error) {
-  auto* self = static_cast<FlutterAnimaRenderPlugin*>(
+static gboolean copy_pixels(FlPixelBufferTexture *texture,
+                            const uint8_t **out_buffer, uint32_t *width,
+                            uint32_t *height, GError **error) {
+  auto *self = static_cast<FlutterAnimaRenderPlugin *>(
       g_object_get_data(G_OBJECT(texture), "anima-plugin"));
   if (self == nullptr) {
     g_set_error(error, 1, 1, "texture has no owning plugin");
     return FALSE;
   }
-  for (const auto& kind_entry : self->kinds) {
-    for (auto& entry : kind_entry->platform_textures) {
-      for (auto* platform : entry.second) {
-        if (platform->texture != texture) continue;
+  for (const auto &kind_entry : self->kinds) {
+    for (auto &entry : kind_entry->platform_textures) {
+      for (auto *platform : entry.second) {
+        if (platform->texture != texture)
+          continue;
         *out_buffer = platform->pixels.data();
         *width = platform->width;
         *height = platform->height;
@@ -413,7 +434,7 @@ static gboolean copy_pixels(FlPixelBufferTexture* texture,
   return FALSE;
 }
 
-static void pixel_buffer_texture_init(FlPixelBufferTexture* self) {
+static void pixel_buffer_texture_init(FlPixelBufferTexture *self) {
   FL_PIXEL_BUFFER_TEXTURE_CLASS(G_OBJECT_GET_CLASS(self))->copy_pixels =
       copy_pixels;
 }
@@ -435,9 +456,9 @@ static GType platform_texture_get_type(void) {
         nullptr,
         nullptr,
     };
-    GType new_type = g_type_register_static(
-        fl_pixel_buffer_texture_get_type(), "AnimaPlatformTexture", &info,
-        static_cast<GTypeFlags>(0));
+    GType new_type = g_type_register_static(fl_pixel_buffer_texture_get_type(),
+                                            "AnimaPlatformTexture", &info,
+                                            static_cast<GTypeFlags>(0));
     g_once_init_leave(&type, new_type);
   }
   return type;
@@ -445,7 +466,7 @@ static GType platform_texture_get_type(void) {
 
 // --- Method channel: thin FlValue <-> controller translation ----------------
 
-static void respond_success(FlMethodCall* call, FlValue* result) {
+static void respond_success(FlMethodCall *call, FlValue *result) {
   g_autoptr(FlMethodResponse) response =
       FL_METHOD_RESPONSE(fl_method_success_response_new(result));
   g_autoptr(GError) error = nullptr;
@@ -454,59 +475,59 @@ static void respond_success(FlMethodCall* call, FlValue* result) {
   }
 }
 
-static void respond_error(FlMethodCall* call, const char* code,
-                          const char* message) {
-  g_autoptr(FlMethodResponse) response = FL_METHOD_RESPONSE(
-      fl_method_error_response_new(code, message, nullptr));
+static void respond_error(FlMethodCall *call, const char *code,
+                          const char *message) {
+  g_autoptr(FlMethodResponse) response =
+      FL_METHOD_RESPONSE(fl_method_error_response_new(code, message, nullptr));
   g_autoptr(GError) error = nullptr;
   if (!fl_method_call_respond(call, response, &error)) {
     g_warning("flutter_anima_render: respond failed: %s", error->message);
   }
 }
 
-static void respond_result(FlMethodCall* call,
-                           const anima::ControllerResult& result) {
+static void respond_result(FlMethodCall *call,
+                           const anima::ControllerResult &result) {
   if (!result.ok) {
-    respond_error(call, result.errorCode.c_str(),
-                  result.errorMessage.c_str());
+    respond_error(call, result.errorCode.c_str(), result.errorMessage.c_str());
   } else {
     respond_success(call, nullptr);
   }
 }
 
-static std::string arg_string(FlValue* args, const char* key) {
-  FlValue* value = fl_value_lookup_string(args, key);
+static std::string arg_string(FlValue *args, const char *key) {
+  FlValue *value = fl_value_lookup_string(args, key);
   return value != nullptr && fl_value_get_type(value) == FL_VALUE_TYPE_STRING
              ? fl_value_get_string(value)
              : std::string();
 }
 
-static int64_t arg_int64(FlValue* args, const char* key) {
-  FlValue* value = fl_value_lookup_string(args, key);
+static int64_t arg_int64(FlValue *args, const char *key) {
+  FlValue *value = fl_value_lookup_string(args, key);
   return value != nullptr && fl_value_get_type(value) == FL_VALUE_TYPE_INT
              ? fl_value_get_int(value)
              : 0;
 }
 
-static double arg_double(FlValue* args, const char* key) {
-  FlValue* value = fl_value_lookup_string(args, key);
-  if (value == nullptr) return 0.0;
+static double arg_double(FlValue *args, const char *key) {
+  FlValue *value = fl_value_lookup_string(args, key);
+  if (value == nullptr)
+    return 0.0;
   if (fl_value_get_type(value) == FL_VALUE_TYPE_INT) {
     return static_cast<double>(fl_value_get_int(value));
   }
   return fl_value_get_float(value);
 }
 
-static void method_call_cb(FlMethodChannel* channel, FlMethodCall* call,
+static void method_call_cb(FlMethodChannel *channel, FlMethodCall *call,
                            gpointer user_data) {
   (void)channel;
-  auto* entry = static_cast<KindEntry*>(user_data);
+  auto *entry = static_cast<KindEntry *>(user_data);
   if (entry == nullptr || entry->controller == nullptr) {
     respond_error(call, "not-implemented", "unknown model kind channel");
     return;
   }
-  const gchar* method = fl_method_call_get_name(call);
-  FlValue* args = fl_method_call_get_args(call);
+  const gchar *method = fl_method_call_get_name(call);
+  FlValue *args = fl_method_call_get_args(call);
 
   if (strcmp(method, "isAvailable") == 0) {
     anima::CallArgs empty;
@@ -545,8 +566,7 @@ static void method_call_cb(FlMethodChannel* channel, FlMethodCall* call,
     }
     g_autoptr(FlValue) response = fl_value_new_map();
     fl_value_set_string_take(
-        response, "handle",
-        fl_value_new_string(result.HandleString().c_str()));
+        response, "handle", fl_value_new_string(result.HandleString().c_str()));
     fl_value_set_string_take(response, "textureId",
                              fl_value_new_int(result.textureId));
     respond_success(call, response);
@@ -590,21 +610,23 @@ static void method_call_cb(FlMethodChannel* channel, FlMethodCall* call,
 // `airi_render_pages`; without the copy, every platform texture stays zero
 // filled even though the model is animating.
 static gboolean pump_frames(gpointer user_data) {
-  auto* self = static_cast<FlutterAnimaRenderPlugin*>(user_data);
-  if (self == nullptr) return TRUE;
-  for (const auto& kind_entry : self->kinds) {
-    auto* backend = kind_entry->backend;
-    if (backend == nullptr || kind_entry->controller == nullptr) continue;
+  auto *self = static_cast<FlutterAnimaRenderPlugin *>(user_data);
+  if (self == nullptr)
+    return TRUE;
+  for (const auto &kind_entry : self->kinds) {
+    auto *backend = kind_entry->backend;
+    if (backend == nullptr || kind_entry->controller == nullptr)
+      continue;
     const int64_t now_us = g_get_monotonic_time();
-    for (const auto& model_entry : kind_entry->controller->Models()) {
+    for (const auto &model_entry : kind_entry->controller->Models()) {
       const uint64_t id = model_entry.first;
-      const anima::ModelRecord& model = model_entry.second;
+      const anima::ModelRecord &model = model_entry.second;
       auto tex_it = kind_entry->platform_textures.find(id);
       if (tex_it == kind_entry->platform_textures.end() ||
           tex_it->second.empty()) {
         continue;
       }
-      std::vector<PlatformTexture*>& textures = tex_it->second;
+      std::vector<PlatformTexture *> &textures = tex_it->second;
       float dt = 0.0f;
       if (!kind_entry->controller->NoteRenderedIfDue(id, now_us, &dt)) {
         continue;
@@ -621,13 +643,12 @@ static gboolean pump_frames(gpointer user_data) {
                          draws.size());
       // Refresh every page each tick (base colours are static, the shaded
       // output page changes); mark each page that actually copied. A page
-      // with null pixels is CPU-less (Spine atlas): skip copy and mark
-      // without failing the pump, and warn once per model.
+      // with null pixels carries no CPU surface: skip the copy and warn once
+      // per model instead of failing the pump.
       for (size_t i = 0; i < textures.size(); ++i) {
         if (fill_texture_page(kind_entry.get(), native, textures, i)) {
           fl_texture_registrar_mark_texture_frame_available(
-              self->texture_registrar,
-              FL_TEXTURE(textures[i]->texture));
+              self->texture_registrar, FL_TEXTURE(textures[i]->texture));
         } else if (kind_entry->cpu_less_warned.count(id) == 0) {
           kind_entry->cpu_less_warned.insert(id);
           g_warning("anima_render: model %llu page %zu has no CPU pixels "
@@ -646,13 +667,14 @@ static gboolean pump_frames(gpointer user_data) {
 // (which routes each minted id back through `platform_release_texture`),
 // drop leftover platform textures, the channel handler, and the backend.
 // Safe on a partially constructed entry.
-static void teardown_kind_entry(KindEntry* entry) {
-  if (entry == nullptr) return;
+static void teardown_kind_entry(KindEntry *entry) {
+  if (entry == nullptr)
+    return;
   if (entry->controller != nullptr) {
     entry->controller->Shutdown();
   }
   if (entry->plugin != nullptr) {
-    for (auto& model_entry : entry->platform_textures) {
+    for (auto &model_entry : entry->platform_textures) {
       release_all_textures(entry->plugin, model_entry.second);
     }
   }
@@ -676,25 +698,25 @@ static void teardown_kind_entry(KindEntry* entry) {
   entry->adapter.reset();
 }
 
-static void flutter_anima_render_plugin_dispose(GObject* object) {
-  auto* self = FLUTTER_ANIMA_RENDER_PLUGIN(object);
+static void flutter_anima_render_plugin_dispose(GObject *object) {
+  auto *self = FLUTTER_ANIMA_RENDER_PLUGIN(object);
   if (self->frame_timer != 0) {
     g_source_remove(self->frame_timer);
     self->frame_timer = 0;
   }
-  for (auto& kind_entry : self->kinds) {
+  for (auto &kind_entry : self->kinds) {
     teardown_kind_entry(kind_entry.get());
   }
   self->kinds.clear();
   G_OBJECT_CLASS(flutter_anima_render_plugin_parent_class)->dispose(object);
 }
 
-static void flutter_anima_render_plugin_class_init(
-    FlutterAnimaRenderPluginClass* klass) {
+static void
+flutter_anima_render_plugin_class_init(FlutterAnimaRenderPluginClass *klass) {
   G_OBJECT_CLASS(klass)->dispose = flutter_anima_render_plugin_dispose;
 }
 
-static void flutter_anima_render_plugin_init(FlutterAnimaRenderPlugin* self) {
+static void flutter_anima_render_plugin_init(FlutterAnimaRenderPlugin *self) {
   self->registrar = nullptr;
   self->texture_registrar = nullptr;
   self->frame_timer = 0;
@@ -702,14 +724,14 @@ static void flutter_anima_render_plugin_init(FlutterAnimaRenderPlugin* self) {
 
 // Create one backend + channel pair for a registered kind. Returns false if
 // the backend cannot be created; the caller decides whether that is fatal.
-static bool register_kind(FlutterAnimaRenderPlugin* self,
+static bool register_kind(FlutterAnimaRenderPlugin *self,
                           anima::ModelKind kind) {
   const std::string channel_name = anima::ChannelNameForKind(kind);
   auto entry = std::make_unique<KindEntry>();
   entry->plugin = self;
-  entry->backend = airi_render_create(
-      static_cast<int32_t>(kind), platform_register_texture,
-      platform_release_texture, entry.get());
+  entry->backend =
+      airi_render_create(static_cast<int32_t>(kind), platform_register_texture,
+                         platform_release_texture, entry.get());
   if (entry->backend == nullptr) {
     g_warning("flutter_anima_render: airi_render_create failed for %s",
               channel_name.c_str());
@@ -717,12 +739,11 @@ static bool register_kind(FlutterAnimaRenderPlugin* self,
   }
   entry->adapter = std::make_unique<AiriBackendAdapter>(entry.get());
   entry->controller = std::make_unique<anima::PluginController>(
-      entry->adapter.get(),
-      []() -> int64_t { return g_get_monotonic_time(); });
+      entry->adapter.get(), []() -> int64_t { return g_get_monotonic_time(); });
   g_autoptr(FlStandardMethodCodec) codec = fl_standard_method_codec_new();
-  entry->channel = fl_method_channel_new(
-      fl_plugin_registrar_get_messenger(self->registrar),
-      channel_name.c_str(), FL_METHOD_CODEC(codec));
+  entry->channel =
+      fl_method_channel_new(fl_plugin_registrar_get_messenger(self->registrar),
+                            channel_name.c_str(), FL_METHOD_CODEC(codec));
   fl_method_channel_set_method_call_handler(entry->channel, method_call_cb,
                                             entry.get(), nullptr);
   self->kinds.push_back(std::move(entry));
@@ -730,26 +751,21 @@ static bool register_kind(FlutterAnimaRenderPlugin* self,
 }
 
 void flutter_anima_render_plugin_register_with_registrar(
-    FlPluginRegistrar* registrar) {
-  auto* self = FLUTTER_ANIMA_RENDER_PLUGIN(
+    FlPluginRegistrar *registrar) {
+  auto *self = FLUTTER_ANIMA_RENDER_PLUGIN(
       g_object_new(flutter_anima_render_plugin_get_type(), nullptr));
 
   self->registrar = registrar;
   self->texture_registrar =
       fl_plugin_registrar_get_texture_registrar(registrar);
 
-  // VRM, Spine, MMD and Live2D all ship native backends behind the frozen
-  // C ABI and are registered here, one channel per kind:
-  //   org.moeru.airi/anima/model/{vrm,spine,mmd,live2d}
-  // Live2D needs the user-fetched Cubism Core: when it is absent, the
-  // backend fails `load` loudly with `AIRI_LIVE2D_NO_CORE`
-  // ("Cubism Core not present") and `isAvailable` returns false. Frames
-  // are never fabricated here.
+  // The Open Avatar Stage is VRM-only: only the frozen VRM channel
+  // (org.moeru.airi/anima/model/vrm) is registered. The retired
+  // Spine/MMD/Live2D kinds (wire indices 1-3) are reserved and never
+  // registered; calling them fails loudly (`runtime-unavailable`) in Dart and
+  // `airi_render_create` rejects their indices. Frames are never fabricated.
   const bool vrm_ok = register_kind(self, anima::ModelKind::kVrm);
-  const bool spine_ok = register_kind(self, anima::ModelKind::kSpine);
-  const bool mmd_ok = register_kind(self, anima::ModelKind::kMmd);
-  const bool live2d_ok = register_kind(self, anima::ModelKind::kLive2d);
-  if (!vrm_ok && !spine_ok && !mmd_ok && !live2d_ok) {
+  if (!vrm_ok) {
     g_warning("flutter_anima_render: no model backend could be created");
     g_object_unref(self);
     return;

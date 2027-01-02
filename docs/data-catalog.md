@@ -64,7 +64,7 @@ are involved. Pause ends the session rather than storing permission for later.
 
 ### Local-only `settings/chat-window`
 
-Register one future `SettingsSection` key, **`settings/chat-window`**, in the existing SQLite `settings` table. Its owner is the in-process runtime; only local view actions update it. It is **not implemented at the baseline**, is **not** another member of the 27 legacy RPC-registered sections in §4.22, and must stay outside the legacy `settings.get`/`settings.set` allowlist. Do not add transport adapters, an internal JSON-RPC dispatcher or a duplicate preference file for it. These are device-local window preferences, not chat content or a manual-transfer domain.
+Register one future `SettingsSection` key, **`settings/chat-window`**, in the existing SQLite `settings` table. Its owner is the in-process runtime; only local view actions update it. It is **not implemented at the baseline**, is **not** another member of the 24 legacy RPC-registered sections in §4.22, and must stay outside the legacy `settings.get`/`settings.set` allowlist. Do not add transport adapters, an internal JSON-RPC dispatcher or a duplicate preference file for it. These are device-local window preferences, not chat content or a manual-transfer domain.
 
 Field names below are the persisted JSON contract, with defaults for a missing field. Loading a default is not evidence that it was persisted. Preserve untouched/unknown fields when updating the latest value; commit a mode change only once its target view is ready.
 
@@ -131,7 +131,7 @@ Profile adoption, installed paths, credentials remaining usable without disclosu
 | Layer | Backend | Use Case |
 | :--- | :--- | :--- |
 | **Daemon-owned structured data** | SQLite `airi.sqlite` under `<data_dir>/airi-slint/` (`crates/anima-store/src/lib.rs`, `crates/anima-daemon/src/core.rs`) | Cards, sessions/messages, memory, echo chips, dating-sim state, settings sections, provider instances |
-| **Daemon settings** | SQLite `settings` table, one row per `settings/<section>` blob via `settings.get`/`settings.set` | The 27 typed daemon settings sections registered in `settings_sections!` (`crates/anima-daemon/src/core.rs`; the typed `local-llm` section is deliberately unregistered there — see §4.22) |
+| **Daemon settings** | SQLite `settings` table, one row per `settings/<section>` blob via `settings.get`/`settings.set` | The 24 typed daemon settings sections registered in `settings_sections!` (`crates/anima-daemon/src/core.rs`; the typed `local-llm` section is deliberately unregistered there — see §4.22) |
 | **Flutter client-local state** | Small JSON files in the Flutter client's storage (e.g. `composer_drafts.json` via `path_provider`, `apps/flutter/lib/features/chat/composer_draft_store.dart`; `scenes.json` via `StageSceneStore` in `apps/flutter/lib/features/stage/stage_scene_manager.dart`) | Unsent drafts, view/client-local libraries (incl. stage scenes/backgrounds) — never daemon state, never uploaded, never in a vault archive |
 
 **Daemon vault archive domains (2026-12-16, R01):** `vault.archive.collect` accepts only `characters`, `chats`, and `memory` (`VAULT_ARCHIVE_DOMAINS` + `vault_archive_selection` in `crates/anima-daemon/src/gateway.rs`). `backgrounds` is **not** a vault domain: backgrounds/scenes are Flutter client-local `scenes.json` with no daemon store, so the daemon rejects that domain explicitly (`unsupported vault archive domain: backgrounds`, covered by `vault_archive_selection_rejects_backgrounds_explicitly`) instead of emitting a silently empty archive marker. `providers` is likewise rejected at the gateway (credential-bearing rows must not cross the wire; `vault.status` reports only byte counts) even though `VaultSelection` in `crates/anima-core/src/vault.rs` can still parse it internally. Any older text implying backgrounds (or providers) export via the daemon vault is stale. Backgrounds export, if needed, is a client-local file copy — the daemon vault never carries them.
@@ -169,7 +169,7 @@ Flutter consumes daemon RPCs and keeps no `local:airi-cards` cache.
 | `dating_sim_state` | `key text primary key, value text not null` — one row per persisted dating-sim state key; `value` is the JSON state blob | `anima_store::DatingSimStateRepo` (`crates/anima-store/src/lib.rs:915`) | none — daemon-owned local state; read/written through `dating_sim.get` / `dating_sim.set` (plus `.evaluate` / `.generate_narrative`) (`crates/anima-daemon/src/gateway.rs:2779,2796,2826,2858`); Flutter consumer in `features/dating_sim/` |
 | `echo_chips` | `id text primary key, character_id text not null default '', chip_json text not null, created_at integer not null default 0, universe_id text` + index `idx_echo_chips_character` — one row per echo chip; `universe_id` nullable scoping column (schema v13) | `anima_store::EchoChipRepo` (`crates/anima-store/src/lib.rs:979`) | none — daemon-owned local state; CRUD through `echo.upsert` / `echo.list` / `echo.delete` (`crates/anima-daemon/src/gateway.rs:2949,2993,3012`); Flutter consumer in `features/memory/memory_screen.dart` |
 
-`settings/stage-model` (`StageModelSettings`) stores the profile default `modelId` and a `catalog` of `CatalogDescriptor` entries (`id`, `name`, `format`, `source`, `file`, `url`; formats `vrm`, `live2d-zip`, `live2d-directory`, `spine-zip`, `pmx-zip`, `pmx-directory`, `pmd`). Rune browses a projection through `crates/anima-runtime/src/models.rs`. Changing the default must not rewrite catalog metadata or a character’s own display choice. The legacy `display-model.resolve` operation is not part of the native lookup.
+`settings/stage-model` (`StageModelSettings`) stores the profile default `modelId` and a `catalog` of `CatalogDescriptor` entries (`id`, `name`, `format`, `source`, `file`, `url`; formats `vrm` and `inochi2d`). Retired names (`live2d-zip`, `live2d-directory`, `spine-zip`, `pmx-zip`, `pmx-directory`, `pmd`) stay readable and canonicalize to `vrm`; the canonical name is written back only on an explicit save. Rune browses a projection through `crates/anima-runtime/src/models.rs`. Changing the default must not rewrite catalog metadata or a character’s own display choice. The legacy `display-model.resolve` operation is not part of the native lookup.
 
 `settings/chat-provider` is daemon-owned (`ChatProviderSettings` in
 `crates/anima-core/src/settings.rs`, registered in
@@ -214,14 +214,14 @@ verbatim; only older daemons without a cursor fall back to a numeric offset
 (`airi-bmt5`), while the TS `local:memory/short-term/*` lane (§1.7) remains a
 migration reference, not a daemon mirror.
 
-The daemon's `settings` table (§4.22) is the only store for the 27 typed
+The daemon's `settings` table (§4.22) is the only store for the 24 typed
 sections registered in `settings_sections!` (plus the deliberately
 unregistered `local-llm` type, §4.22); the `local:*` keys in §4 are the TS
 reference lane, not mirrors.
 
 ### Mobile release notice packaging (airi-kji9)
 
-Rune **Settings → About Anima → Third-party notices** embeds the repository's [distribution notice](../THIRD_PARTY_NOTICES.md) and [license texts](../LICENSES/) at build time. These are not profile data. Distribution of Cubism Core is not authorized by the presence of a notice.
+Rune **Settings → About Anima → Third-party notices** embeds the notices as Rust literals, including the project license and the Inochi2D BSD-2-Clause text in `INOCHI2D_NOTICE` (`apps/anima/src/settings.rs`). These are not profile data. The root `THIRD_PARTY_NOTICES.md` and `LICENSES/` are deleted and are not recreated; there is no Cubism Core distribution.
 
 The retained Flutter AAB/IPA also needs its own notices. The About tab in `apps/flutter/lib/legacy/about/` displays the notice path and opens individual license texts through `rootBundle`. The hidden Settings catalog record is not another route. `apps/flutter/pubspec.yaml` declares verbatim copies of the license texts and a Markdown copy with two links rebased. Use the [bundle refresh instructions](../apps/flutter/assets/notices/README.md); do not edit a bundled license independently.
 
@@ -987,7 +987,12 @@ local file operations; no daemon verb is involved.
 | **Sync** | Local IndexedDB storage; cloned waveforms dynamically resampled to 24kHz mono and encoded via Mimi |
 | **Size** | Medium (reference audio blobs, ~800 KB each) |
 
-### 3.2 Display Models (VRM / Live2D / Spine / MMD)
+### 3.2 Display Models (VRM / Inochi2D) — retired TS enum
+
+The live catalog formats are `vrm` and `inochi2d` (see `CatalogFormat` in
+`crates/anima-types/src/lib.rs`). The `DisplayModelFormat` values below are the
+deleted TS names kept as migration history; `live2d-*`, `spine-zip`, `pmx-*`
+and `pmd` rows read as `vrm`.
 
 | Attribute | Value |
 | :--- | :--- |
@@ -1478,9 +1483,9 @@ All eleven keys are now carried by the daemon section `settings/captions`
 `crates/anima-daemon/src/core.rs`), using camelCase field names on the wire and
 `#[serde(default)]` for legacy blobs. The TS store still writes its flat
 `localStorage` keys and has not migrated to the daemon bridge. Head-tethered
-captions render as a floating PIXIRenderer panel pointing at the model head
-(Live2D-only MVP); they are separate from the windowed caption flow, and their
-rendering stays client-local pending native Live2D head tracking.
+captions render as a floating panel pointing at the model head; they are
+separate from the windowed caption flow, and their rendering stays client-local
+pending native head tracking.
 
 ### 4.13 Live2D
 
@@ -1665,7 +1670,7 @@ localStorage behaviour reference, not the daemon section.
 
 ### 4.22 Daemon settings sections (`settings/*`, typed)
 
-27 of the sections below are registered in `settings_sections!`
+24 of the sections below are registered in `settings_sections!`
 (`crates/anima-daemon/src/core.rs`) and defined in
 `crates/anima-core/src/settings.rs` (except `voices` and `model-favorites`,
 daemon-local types in `crates/anima-daemon/src/core.rs`). The remaining row,
@@ -1673,8 +1678,8 @@ daemon-local types in `crates/anima-daemon/src/core.rs`). The remaining row,
 deliberately **not** registered there: the daemon builds without anima-core's
 `local-llm` feature, and `settings.get` / `settings.set("local-llm")` then
 fails closed as an unknown section (comment above the `settings_sections!`
-list in `crates/anima-daemon/src/core.rs`). The table therefore lists 28 rows:
-the 27 registered sections plus that unregistered type. They live in the daemon `settings` table
+list in `crates/anima-daemon/src/core.rs`). The table therefore lists 25 rows:
+the 24 registered sections plus that unregistered type. They live in the daemon `settings` table
 (“Daemon-owned SQLite” above) under `settings/<name>`; there is **no** `local:*` mirror. Reads go
 through `settings.get`, writes through the gated `settings.set`, which is a
 recursive PATCH: a client that sends one field cannot wipe its siblings, and
@@ -1692,9 +1697,9 @@ round-trip. Wire field names are camelCase (`#[serde(rename_all = "camelCase")]`
 | `settings/captions` | `CaptionsSettings` | `enabled`, `fontSize`, `opacity`, `docking` (`top` \| `bottom` \| `head` \| `none`), `followStageVisibility`, `followStagePosition`, `layoutMode`, `resetTrigger`, `headTetheredCaptionEnabled`, `headTetheredCaptionOffset`, `headTetheredCaptionFollowStrength` | see `Default for CaptionsSettings` | Rune: `apps/anima/src/stage/caption_settings.rs`. Flutter: `settings_screen.dart` and `stage_screen.dart`, with editor, values and bar in `apps/flutter/lib/legacy/captions/`. |
 | `settings/stage-window` | `StageWindowSettings` | `visible` | `true` | `avatar_model_settings_editor.dart` (`AvatarModelSettingsEditor`, `_kSectionKeys` includes `stage-window`; mounted from `settings_screen.dart`'s `area-models` node) |
 | `settings/positioning` | `PositioningSettings` | `models: Record<modelId, { x, y, scale }>` | `{}` | `avatar_model_settings_editor.dart` (`AvatarModelSettingsEditor`, `_kSectionKeys` includes `positioning`) |
-| `settings/spine` | `SpineSettings` | `maxFps`, `renderScale`, `mixDuration`, `animationSpeed`, `idleAnimationEnabled`, `scalePos` | `0`, `1.0`, `0.2`, `1.0`, `true`, `{0,0,1}` | `avatar_model_settings_editor.dart` (`AvatarModelSettingsEditor`, `_kSectionKeys` includes `spine`) |
-| `settings/mmd` | `MmdSettings` | `mmdIdleAnimationEnabled`, `mmdRenderScale` | `true`, `1.0` | `avatar_model_settings_editor.dart` (`AvatarModelSettingsEditor`, `_kSectionKeys` includes `mmd`) |
-| `settings/live2d` | `Live2dSettings` | `live2dDisableFocus`, `live2dFollowSpeed`, `live2dIdleAnimationEnabled`, `live2dAutoBlinkEnabled`, `live2dForceAutoBlinkEnabled`, `live2dShadowEnabled`, `live2dMaxFps` | `false`, `0.5`, `true`, `true`, `false`, `true`, `0` | `avatar_model_settings_editor.dart` (`AvatarModelSettingsEditor`, `_kSectionKeys` includes `live2d`) |
+| `settings/spine` | REMOVED | — | — | Removed with the Spine backend. An existing row deserializes as ignored unknown keys; passive reads never rewrite the profile. |
+| `settings/mmd` | REMOVED | — | — | Removed with the MMD backend. An existing row deserializes as ignored unknown keys; passive reads never rewrite the profile. |
+| `settings/live2d` | REMOVED | — | — | Removed with the Live2D/Cubism backend. An existing row deserializes as ignored unknown keys; passive reads never rewrite the profile. |
 | `settings/audio-device` | `AudioDeviceSettings` | `selectedInputDevice`, `selectedOutputDevice`, `inputEnabled` | `''`, `''`, `false` | `modules_screen.dart:62` (section `audio-device`); `audio_llm_settings_screen.dart:72,73`, write at `:133` |
 | `settings/user-profile` | `UserProfileSettings` | `name`, `description`, `prompt`, `voiceProfileId` | `"Richy"`, seeded description, `''`, `''` | `settings_screen.dart` owns the section and pending writes. The retained fields and validation are under `apps/flutter/lib/legacy/user_profile/`. Rune edits the section in `apps/anima/src/settings/profile.rs`. |
 | `settings/local-llm` | `LocalLlmSettings` | `modelPath`, `contextSize`, `temperature`, `maxTokens`, `gpuLayers` | `''`, `2048`, `0.8`, `512`, `0` | `modules_screen.dart` (section `local-llm`) and `audio_llm_settings_screen.dart` (section `local-llm`) exist as Flutter surfaces, but the section is **not registered** in `settings_sections!` (see intro above), so daemon `settings.get` / `settings.set("local-llm")` fails closed as unknown in builds without anima-core's `local-llm` feature |
@@ -1714,15 +1719,15 @@ round-trip. Wire field names are camelCase (`#[serde(rename_all = "camelCase")]`
 
 Every section key above is the literal `KEY` of its type (`crates/anima-core/src/settings.rs`,
 except `voices` and `model-favorites`, whose daemon-local types live in
-`crates/anima-daemon/src/core.rs`), and the 27 registered names are exactly the
+`crates/anima-daemon/src/core.rs`), and the 24 registered names are exactly the
 `settings_sections!` list in `crates/anima-daemon/src/core.rs`; `local-llm` is the
 sole row in this table not in that list. No key in this table is invented: each is
 copied from the `KEY` constant of the type in the Type column.
 
 The Flutter editor column above is the whole-row verdict, and every cell carries either a
-caller or an explicit `no editor` reason. The six companion-avatar sections
-(`settings/stage-model`, `settings/live2d`, `settings/spine`, `settings/mmd`,
-`settings/positioning`, `settings/stage-window`) are edited by
+caller or an explicit `no editor` reason. The four companion-avatar sections
+(`settings/stage-model`, `settings/positioning`, `settings/stage-window` and the
+stage avatar options) are edited by
 `AvatarModelSettingsEditor` (`avatar_model_settings_editor.dart`, mounted from
 `settings_screen.dart`'s `area-models` node), and `settings/mcp` is a read/write
 console over `mcp.config.get` / `mcp.status` with writes through `mcp.config.set`.

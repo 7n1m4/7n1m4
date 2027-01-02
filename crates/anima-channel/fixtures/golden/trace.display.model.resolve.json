@@ -44,7 +44,7 @@
             {
               "id": "v32-live2d",
               "name": "V32 Live2D Sentinel",
-              "format": "live2d-zip",
+              "format": "vrm",
               "source": "file",
               "file": "<FIXTURE_FILE_SENTINEL>",
               "url": "<FIXTURE_URL_SENTINEL>"
@@ -80,7 +80,7 @@
       "data": {
         "id": "v32-live2d",
         "name": "V32 Live2D Sentinel",
-        "format": "live2d-zip",
+        "format": "vrm",
         "source": "file",
         "file": "<FIXTURE_FILE_SENTINEL>",
         "url": "<FIXTURE_URL_SENTINEL>"

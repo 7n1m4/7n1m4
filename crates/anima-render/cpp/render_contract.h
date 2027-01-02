@@ -31,16 +31,9 @@ extern "C" {
 struct airi_render_backend;
 
 // Frozen ModelKind wire indices (mirror BackendKind in Rust and ModelKind in
-// Dart). Do not reorder.
-// AIRI_RENDER_KIND_LIVE2D is reserved behind the Cubism licensing gate (see
-// docs/design-live2d-legal-gate.md and docs/live2d-integration-notes.md). The
-// dispatch is complete: `airi_render_load` and every other entry point route to
-// the live2d backend, which fails loudly with "Cubism Core not present" and
-// never reports a Live2D frame as rendered.
+// Dart). Do not reorder. 1-3 are reserved and are never reused.
 #define AIRI_RENDER_KIND_VRM 0
-#define AIRI_RENDER_KIND_SPINE 1
-#define AIRI_RENDER_KIND_MMD 2
-#define AIRI_RENDER_KIND_LIVE2D 3
+#define AIRI_RENDER_KIND_INOCHI2D 4
 
 // Opaque model handle: the native identity of one loaded model. `texture_id`
 // is the GPU/PlatformView texture the platform minted; Dart only ever sees
@@ -113,8 +106,7 @@ int32_t airi_render_load(struct airi_render_backend *backend,
                          airi_render_handle *out_handle);
 
 // Load like airi_render_load, applying the flat camelCase `options_json`
-// object (or the backend's defaults when NULL). Spine keys: `renderScale`,
-// `mixDuration`, `animationSpeed`, `idleAnimationEnabled`.
+// object (or the backend's defaults when NULL).
 int32_t airi_render_load_with_options(struct airi_render_backend *backend,
                                       const char *asset_path,
                                       const char *options_json,
@@ -186,10 +178,6 @@ int32_t airi_render_play_motion(struct airi_render_backend *backend,
                                 airi_render_handle handle, const char *name,
                                 int32_t loop_mode, float crossfade_secs,
                                 float time_scale);
-// Literal catalog name, never interpreted as a stop command or loop suffix.
-int32_t airi_render_play_spine_clip(struct airi_render_backend *backend,
-                                    airi_render_handle handle, const char *name,
-                                    int32_t looping);
 int32_t airi_render_stop_motion(struct airi_render_backend *backend,
                                 airi_render_handle handle, float fade_secs);
 // Outputs may be NULL. The returned name belongs to the backend until its

@@ -14,12 +14,7 @@ use crate::{
 pub(crate) fn format_label(format: &CatalogFormat) -> &'static str {
     match format {
         CatalogFormat::Vrm => "VRM",
-        CatalogFormat::Live2dZip => "Live2D ZIP",
-        CatalogFormat::Live2dDirectory => "Live2D folder",
-        CatalogFormat::SpineZip => "Spine ZIP",
-        CatalogFormat::PmxZip => "MMD · PMX ZIP",
-        CatalogFormat::PmxDirectory => "MMD · PMX folder",
-        CatalogFormat::Pmd => "MMD · PMD",
+        CatalogFormat::Inochi2d => "Inochi2D",
     }
 }
 
@@ -27,12 +22,8 @@ pub(crate) fn format_label(format: &CatalogFormat) -> &'static str {
 pub(crate) fn format_icon(t: &theme::Theme, format: &CatalogFormat) -> El {
     let path = match format {
         CatalogFormat::Vrm => "M12 2L21 7V17L12 22L3 17V7ZM3 7L12 12L21 7M12 12V22",
-        CatalogFormat::Live2dZip | CatalogFormat::Live2dDirectory => {
+        CatalogFormat::Inochi2d => {
             "M2 12a10 10 0 1 0 20 0a10 10 0 1 0-20 0M8 10v1M16 10v1M8 15q4 4 8 0"
-        }
-        CatalogFormat::SpineZip => "M3 3h13v13H3zM8 16v5h13V8h-5M8 8h4v4H8z",
-        CatalogFormat::PmxZip | CatalogFormat::PmxDirectory | CatalogFormat::Pmd => {
-            "M9 18V6l11-3v12M9 18a3 3 0 1 1-6 0a3 3 0 1 1 6 0M20 15a3 3 0 1 1-6 0a3 3 0 1 1 6 0"
         }
     };
     super::route_icon(t, path)
@@ -50,7 +41,7 @@ pub(crate) fn format_caption(icon: El, caption: El) -> El {
 
 pub(crate) fn catalog_error(error: ModelEditError) -> String {
     match error {
-        ModelEditError::Unsupported => "This catalog includes a format Anima does not support. Use VRM, Live2D, Spine or MMD. FBX is not supported.".to_owned(),
+        ModelEditError::Unsupported => "This catalog includes a format Anima does not support. Use VRM or Inochi2D. FBX is not supported.".to_owned(),
         _ => error.to_string(),
     }
 }
@@ -332,7 +323,7 @@ pub(super) fn view(s: &State) -> El {
     }
     body.child(theme::hint(
         t,
-        "Use only avatars you have permission to display. Browsing checks local files without downloading or testing playback. Live2D needs Cubism Core.",
+        "Use only avatars you have permission to display. Browsing checks local files without downloading or testing playback.",
     ))
     .child(theme::button(t, "discover-reload", "Refresh library", refresh))
 }

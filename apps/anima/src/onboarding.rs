@@ -882,7 +882,7 @@ fn choose_archetype(s: &mut State, id: &'static str) {
     if id == "quiet" {
         s.setup.no_vessel();
     } else if s.setup.fields[4].text.is_empty() {
-        s.setup.set_text(4, "preset-live2d-2");
+        s.setup.set_text(4, "preset-vrm-1");
     }
     let observing = matches!(id, "copilot" | "roommate" | "swiss-army");
     s.setup.set("screenWatcherEnabled", Value::Bool(observing));

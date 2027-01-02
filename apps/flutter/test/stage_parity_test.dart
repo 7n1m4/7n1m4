@@ -189,36 +189,47 @@ void main() {
   });
 
   group('display model resolution', () {
-    test('the nested modules.displayModelId wins over a stale top-level id', () {
-      final model = DisplayModel.fromCard(_cardWith(<String, dynamic>{
-        'displayModelId': 'stale-id',
-        'modules': <String, dynamic>{'displayModelId': 'nested-id'},
-      }));
-      expect(model.kind, ModelKind.none);
-      expect(model.displayModelId, 'nested-id');
-    });
+    test(
+      'the nested modules.displayModelId wins over a stale top-level id',
+      () {
+        final model = DisplayModel.fromCard(
+          _cardWith(<String, dynamic>{
+            'displayModelId': 'stale-id',
+            'modules': <String, dynamic>{'displayModelId': 'nested-id'},
+          }),
+        );
+        expect(model.kind, ModelKind.none);
+        expect(model.displayModelId, 'nested-id');
+      },
+    );
 
     test('a top-level id is still read when modules has no value', () {
-      final model = DisplayModel.fromCard(_cardWith(<String, dynamic>{
-        'displayModelId': 'legacy-id',
-        'modules': <String, dynamic>{},
-      }));
+      final model = DisplayModel.fromCard(
+        _cardWith(<String, dynamic>{
+          'displayModelId': 'legacy-id',
+          'modules': <String, dynamic>{},
+        }),
+      );
       expect(model.displayModelId, 'legacy-id');
     });
   });
 
   test('active_state.displayModelId is the canonical restore value', () {
-    final model = DisplayModel.fromCard(_cardWith(<String, dynamic>{
-      'modules': <String, dynamic>{'displayModelId': 'stale-module'},
-      'active_state': <String, dynamic>{'displayModelId': 'active-model'},
-    }));
+    final model = DisplayModel.fromCard(
+      _cardWith(<String, dynamic>{
+        'modules': <String, dynamic>{'displayModelId': 'stale-module'},
+        'active_state': <String, dynamic>{'displayModelId': 'active-model'},
+      }),
+    );
     expect(model.displayModelId, 'active-model');
   });
 
   test('an active_state-only card restores its display model', () {
-    final model = DisplayModel.fromCard(_cardWith(<String, dynamic>{
-      'active_state': <String, dynamic>{'displayModelId': 'active-only'},
-    }));
+    final model = DisplayModel.fromCard(
+      _cardWith(<String, dynamic>{
+        'active_state': <String, dynamic>{'displayModelId': 'active-only'},
+      }),
+    );
     expect(model.displayModelId, 'active-only');
   });
 
@@ -253,11 +264,7 @@ void main() {
         registeredKinds: <ModelKind>{ModelKind.vrm},
       );
       expect(supported, <ModelKind>[ModelKind.vrm]);
-      for (final kind in <ModelKind>[
-        ModelKind.live2d,
-        ModelKind.mmd,
-        ModelKind.spine,
-      ]) {
+      for (final kind in <ModelKind>[ModelKind.none, ModelKind.tachie]) {
         expect(supported, isNot(contains(kind)));
         expect(
           modelKindSupported(
@@ -532,39 +539,42 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
-    test('the atmosphere painter repaints only on preset or elapsed change', () {
-      const base = StageAtmospherePainter(
-        preset: StageAtmosphere.stars,
-        elapsed: Duration(seconds: 2),
-      );
-      expect(
-        base.shouldRepaint(
-          const StageAtmospherePainter(
-            preset: StageAtmosphere.stars,
-            elapsed: Duration(seconds: 2),
+    test(
+      'the atmosphere painter repaints only on preset or elapsed change',
+      () {
+        const base = StageAtmospherePainter(
+          preset: StageAtmosphere.stars,
+          elapsed: Duration(seconds: 2),
+        );
+        expect(
+          base.shouldRepaint(
+            const StageAtmospherePainter(
+              preset: StageAtmosphere.stars,
+              elapsed: Duration(seconds: 2),
+            ),
           ),
-        ),
-        isFalse,
-      );
-      expect(
-        base.shouldRepaint(
-          const StageAtmospherePainter(
-            preset: StageAtmosphere.stars,
-            elapsed: Duration(seconds: 3),
+          isFalse,
+        );
+        expect(
+          base.shouldRepaint(
+            const StageAtmospherePainter(
+              preset: StageAtmosphere.stars,
+              elapsed: Duration(seconds: 3),
+            ),
           ),
-        ),
-        isTrue,
-      );
-      expect(
-        base.shouldRepaint(
-          const StageAtmospherePainter(
-            preset: StageAtmosphere.bubbles,
-            elapsed: Duration(seconds: 2),
+          isTrue,
+        );
+        expect(
+          base.shouldRepaint(
+            const StageAtmospherePainter(
+              preset: StageAtmosphere.bubbles,
+              elapsed: Duration(seconds: 2),
+            ),
           ),
-        ),
-        isTrue,
-      );
-    });
+          isTrue,
+        );
+      },
+    );
   });
 
   group('StageScreen integration', () {
@@ -722,172 +732,184 @@ void main() {
       expect(strip.activeButtons, <String>['caption']);
     });
 
-  group('control_strip.dispatch wiring', () {
-    // Records every RPC the fake receives so the tests assert the actual
-    // wire payloads, not just call counts.
-    final calls = <(String, Map<String, dynamic>?)>[];
+    group('control_strip.dispatch wiring', () {
+      // Records every RPC the fake receives so the tests assert the actual
+      // wire payloads, not just call counts.
+      final calls = <(String, Map<String, dynamic>?)>[];
 
-    setUp(() {
-      calls.clear();
-      client.onCall = (action, payload) {
-        calls.add((action, payload));
-        return RpcReply(
-          action: action,
-          ok: true,
-          data: <String, dynamic>{
-            'card': _cardWith(<String, dynamic>{
-              'vrm': <String, dynamic>{'source': 'file', 'file': asset.path},
-            }),
-            'action': payload?['action'],
-            'visible': true,
-          },
-        );
-      };
-    });
-
-    test('wrapper sends the bare toggle payload and returns persisted visibility', () async {
-      expect(await client.controlStripDispatch('stage'), isTrue);
-      expect(calls.last.$1, 'control_strip.dispatch');
-      expect(calls.last.$2, <String, dynamic>{'action': 'stage'});
-    });
-
-    test('wrapper sends an explicit visible when given one', () async {
-      expect(await client.controlStripDispatch('caption', visible: false), isTrue);
-      expect(calls.last.$1, 'control_strip.dispatch');
-      expect(calls.last.$2, <String, dynamic>{'action': 'caption', 'visible': false});
-    });
-
-    test('wrapper rejects a reply without a bool visible', () async {
-      client.onCall = (action, payload) => RpcReply(
-        action: action,
-        ok: true,
-        data: <String, dynamic>{'action': 'stage'},
-      );
-      await expectLater(
-        client.controlStripDispatch('stage'),
-        throwsA(
-          isA<DaemonClientException>().having(
-            (e) => e.kind,
-            'kind',
-            DaemonFailureKind.protocol,
-          ),
-        ),
-      );
-    });
-
-    testWidgets('a stage tap dispatches and toggles the local panel', (tester) async {
-      await pumpStage(tester);
-      // pumpStage installed its own handler; reinstall the recording one.
-      client.onCall = (action, payload) {
-        calls.add((action, payload));
-        return RpcReply(
-          action: action,
-          ok: true,
-          data: <String, dynamic>{
-            'card': _cardWith(<String, dynamic>{
-              'vrm': <String, dynamic>{'source': 'file', 'file': asset.path},
-            }),
-            'action': payload?['action'],
-            'visible': true,
-          },
-        );
-      };
-      calls.clear();
-      await tester.tap(find.byIcon(Icons.theater_comedy_outlined));
-      await tester.pump();
-      expect(calls.map((c) => c.$1), contains('control_strip.dispatch'));
-      expect(
-        calls.where((c) => c.$1 == 'control_strip.dispatch').single.$2,
-        <String, dynamic>{'action': 'stage'},
-      );
-    });
-
-    testWidgets('a chat tap routes through the dispatch verb', (tester) async {
-      // Enable `chat` so its icon renders; the daemon rejects it today, so
-      // the tap must surface the verb's error path instead of silence.
-      final strip = StageControlStripState(
-        enabledButtons: <String>{'stage', 'caption', 'chat'},
-      );
-      await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
-            body: StageScreen(
-              backends: ModelBackendRegistry(<ModelKind, ModelBackend>{
-                ModelKind.vrm: backend,
+      setUp(() {
+        calls.clear();
+        client.onCall = (action, payload) {
+          calls.add((action, payload));
+          return RpcReply(
+            action: action,
+            ok: true,
+            data: <String, dynamic>{
+              'card': _cardWith(<String, dynamic>{
+                'vrm': <String, dynamic>{'source': 'file', 'file': asset.path},
               }),
-              resolver: InMemoryResolver(asset),
-              client: client,
-              cardId: 'card-1',
-              frames: frames.stream,
-              actorId: 'pet-1',
-              stripState: strip,
-            ),
-          ),
-        ),
-      );
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 10));
-      calls.clear();
-      await tester.tap(find.byIcon(Icons.chat_bubble_outline));
-      await tester.pump();
-      expect(calls.map((c) => c.$1), contains('control_strip.dispatch'));
-      expect(
-        calls.where((c) => c.$1 == 'control_strip.dispatch').single.$2,
-        <String, dynamic>{'action': 'chat'},
-      );
-    });
-
-    testWidgets('a rejected stage dispatch rolls the panel back', (tester) async {
-      final strip = StageControlStripState();
-      client.onCall = (action, payload) {
-        calls.add((action, payload));
-        if (action == 'control_strip.dispatch') {
-          throw const DaemonClientException(
-            kind: DaemonFailureKind.protocol,
-            message: 'control_strip.dispatch: unknown action: stage',
+              'action': payload?['action'],
+              'visible': true,
+            },
           );
-        }
-        return RpcReply(
+        };
+      });
+
+      test('wrapper sends the bare toggle payload and returns persisted visibility', () async {
+        expect(await client.controlStripDispatch('stage'), isTrue);
+        expect(calls.last.$1, 'control_strip.dispatch');
+        expect(calls.last.$2, <String, dynamic>{'action': 'stage'});
+      });
+
+      test('wrapper sends an explicit visible when given one', () async {
+        expect(
+          await client.controlStripDispatch('caption', visible: false),
+          isTrue,
+        );
+        expect(calls.last.$1, 'control_strip.dispatch');
+        expect(calls.last.$2, <String, dynamic>{
+          'action': 'caption',
+          'visible': false,
+        });
+      });
+
+      test('wrapper rejects a reply without a bool visible', () async {
+        client.onCall = (action, payload) => RpcReply(
           action: action,
           ok: true,
-          data: <String, dynamic>{
-            'card': _cardWith(<String, dynamic>{
-              'vrm': <String, dynamic>{'source': 'file', 'file': asset.path},
-            }),
-          },
+          data: <String, dynamic>{'action': 'stage'},
         );
-      };
-      await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
-            body: StageScreen(
-              backends: ModelBackendRegistry(<ModelKind, ModelBackend>{
-                ModelKind.vrm: backend,
-              }),
-              resolver: InMemoryResolver(asset),
-              client: client,
-              cardId: 'card-1',
-              frames: frames.stream,
-              actorId: 'pet-1',
-              stripState: strip,
+        await expectLater(
+          client.controlStripDispatch('stage'),
+          throwsA(
+            isA<DaemonClientException>().having(
+              (e) => e.kind,
+              'kind',
+              DaemonFailureKind.protocol,
             ),
           ),
-        ),
-      );
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 10));
-      expect(strip.openPanel, isNull);
-      await tester.tap(find.byIcon(Icons.theater_comedy_outlined));
-      await tester.pump();
-      await tester.pump();
-      // The optimistic panel toggle must not outlive the daemon rejection.
-      expect(strip.openPanel, isNull);
-      expect(calls.map((c) => c.$1), contains('control_strip.dispatch'));
-      expect(
-        calls.where((c) => c.$1 == 'control_strip.dispatch').single.$2,
-        <String, dynamic>{'action': 'stage'},
-      );
+        );
+      });
+
+      testWidgets('a stage tap dispatches and toggles the local panel', (
+        tester,
+      ) async {
+        await pumpStage(tester);
+        // pumpStage installed its own handler; reinstall the recording one.
+        client.onCall = (action, payload) {
+          calls.add((action, payload));
+          return RpcReply(
+            action: action,
+            ok: true,
+            data: <String, dynamic>{
+              'card': _cardWith(<String, dynamic>{
+                'vrm': <String, dynamic>{'source': 'file', 'file': asset.path},
+              }),
+              'action': payload?['action'],
+              'visible': true,
+            },
+          );
+        };
+        calls.clear();
+        await tester.tap(find.byIcon(Icons.theater_comedy_outlined));
+        await tester.pump();
+        expect(calls.map((c) => c.$1), contains('control_strip.dispatch'));
+        expect(
+          calls.where((c) => c.$1 == 'control_strip.dispatch').single.$2,
+          <String, dynamic>{'action': 'stage'},
+        );
+      });
+
+      testWidgets('a chat tap routes through the dispatch verb', (
+        tester,
+      ) async {
+        // Enable `chat` so its icon renders; the daemon rejects it today, so
+        // the tap must surface the verb's error path instead of silence.
+        final strip = StageControlStripState(
+          enabledButtons: <String>{'stage', 'caption', 'chat'},
+        );
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: StageScreen(
+                backends: ModelBackendRegistry(<ModelKind, ModelBackend>{
+                  ModelKind.vrm: backend,
+                }),
+                resolver: InMemoryResolver(asset),
+                client: client,
+                cardId: 'card-1',
+                frames: frames.stream,
+                actorId: 'pet-1',
+                stripState: strip,
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 10));
+        calls.clear();
+        await tester.tap(find.byIcon(Icons.chat_bubble_outline));
+        await tester.pump();
+        expect(calls.map((c) => c.$1), contains('control_strip.dispatch'));
+        expect(
+          calls.where((c) => c.$1 == 'control_strip.dispatch').single.$2,
+          <String, dynamic>{'action': 'chat'},
+        );
+      });
+
+      testWidgets('a rejected stage dispatch rolls the panel back', (
+        tester,
+      ) async {
+        final strip = StageControlStripState();
+        client.onCall = (action, payload) {
+          calls.add((action, payload));
+          if (action == 'control_strip.dispatch') {
+            throw const DaemonClientException(
+              kind: DaemonFailureKind.protocol,
+              message: 'control_strip.dispatch: unknown action: stage',
+            );
+          }
+          return RpcReply(
+            action: action,
+            ok: true,
+            data: <String, dynamic>{
+              'card': _cardWith(<String, dynamic>{
+                'vrm': <String, dynamic>{'source': 'file', 'file': asset.path},
+              }),
+            },
+          );
+        };
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: StageScreen(
+                backends: ModelBackendRegistry(<ModelKind, ModelBackend>{
+                  ModelKind.vrm: backend,
+                }),
+                resolver: InMemoryResolver(asset),
+                client: client,
+                cardId: 'card-1',
+                frames: frames.stream,
+                actorId: 'pet-1',
+                stripState: strip,
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 10));
+        expect(strip.openPanel, isNull);
+        await tester.tap(find.byIcon(Icons.theater_comedy_outlined));
+        await tester.pump();
+        await tester.pump();
+        // The optimistic panel toggle must not outlive the daemon rejection.
+        expect(strip.openPanel, isNull);
+        expect(calls.map((c) => c.$1), contains('control_strip.dispatch'));
+        expect(
+          calls.where((c) => c.$1 == 'control_strip.dispatch').single.$2,
+          <String, dynamic>{'action': 'stage'},
+        );
+      });
     });
-  });
   });
 }

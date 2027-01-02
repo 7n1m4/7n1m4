@@ -7,7 +7,8 @@
 // owns every piece of non-platform logic that used to live inline in
 // `flutter_anima_render_plugin.cc`:
 //
-//   * channel/kind parsing and validation (`vrm`/`spine`/`mmd`/`live2d`),
+//   * channel/kind parsing and validation (`vrm`; Live2D/Spine/MMD are
+//   retired),
 //   * `maxFps` pacing math (clamping, frame intervals, due-frame decisions,
 //     delta-time clamping),
 //   * the handle/texture registry (minting via the backend, lookup,
@@ -33,27 +34,26 @@
 namespace anima {
 
 // Model kinds, mirroring AIRI_RENDER_KIND_* in render_contract.h and the
-// `org.moeru.airi/anima/model/<kind>` channel suffixes. Do not reorder.
+// `org.moeru.airi/anima/model/<kind>` channel suffixes. Wire indices 1-3 are
+// reserved forever (the purged Live2D/Spine/MMD backends) and are never
+// reused; the Open Avatar Stage registers VRM only.
 enum class ModelKind : int32_t {
   kVrm = 0,
-  kSpine = 1,
-  kMmd = 2,
-  kLive2d = 3,
 };
 
-// Parses a channel suffix ("vrm"/"spine"/"mmd"/"live2d", case-sensitive).
-// Returns false for anything else (including empty input).
-bool ParseKind(const std::string& name, ModelKind* out);
+// Parses a channel suffix ("vrm", case-sensitive). Returns false for anything
+// else, including the retired "spine"/"mmd"/"live2d" names and empty input.
+bool ParseKind(const std::string &name, ModelKind *out);
 
-// Canonical suffix for a kind ("vrm", ...). Never fails.
+// Canonical suffix for a kind ("vrm"). Never fails.
 std::string KindName(ModelKind kind);
 
 // Full method-channel name for a kind.
 std::string ChannelNameForKind(ModelKind kind);
 
 // Splits a full channel name; false unless it is exactly
-// "org.moeru.airi/anima/model/<kind>" with a valid kind suffix.
-bool KindFromChannel(const std::string& channel, ModelKind* out);
+// "org.moeru.airi/anima/model/vrm".
+bool KindFromChannel(const std::string &channel, ModelKind *out);
 
 // --- Frame pacing ----------------------------------------------------------
 
@@ -90,47 +90,47 @@ float ComputeDt(int64_t nowUs, int64_t lastUs);
 // historical `strtoull` semantics exactly: leading whitespace is skipped,
 // trailing garbage after a numeric prefix is ignored ("12abc" == 12),
 // and "0"/empty/non-numeric input is rejected.
-bool ParseHandleString(const std::string& text, uint64_t* out);
+bool ParseHandleString(const std::string &text, uint64_t *out);
 
 // --- Backend abstraction ----------------------------------------------------
 
 // Pure interface over one model-kind backend. The production adapter (in the
 // GTK plugin file) forwards to `airi_render_*`; tests use an in-memory fake.
 class IRenderBackend {
- public:
+public:
   virtual ~IRenderBackend() = default;
   virtual bool IsAvailable() = 0;
   // Loads `path` with `optionsJson` (empty = backend defaults). On success
   // returns true and fills the minted handle id, the opaque output texture
   // id, and every page texture id minted during the load. On failure returns
   // false and (optionally) fills `outError`.
-  virtual bool Load(const std::string& path, const std::string& optionsJson,
-                    uint64_t* outId, uint32_t* outTextureId,
-                    std::vector<uint32_t>* outPageTextures,
-                    std::string* outError) = 0;
+  virtual bool Load(const std::string &path, const std::string &optionsJson,
+                    uint64_t *outId, uint32_t *outTextureId,
+                    std::vector<uint32_t> *outPageTextures,
+                    std::string *outError) = 0;
   virtual bool SetOptions(uint64_t id, uint32_t textureId,
-                          const std::string& optionsJson,
-                          std::string* outError) = 0;
+                          const std::string &optionsJson,
+                          std::string *outError) = 0;
   virtual bool SetLipSync(uint64_t id, uint32_t textureId, float weight,
-                          std::string* outError) = 0;
-  virtual bool SetVisemes(uint64_t id, uint32_t textureId,
-                          float aa, float ih, float ou, float ee, float oh,
-                          std::string* outError) = 0;
+                          std::string *outError) = 0;
+  virtual bool SetVisemes(uint64_t id, uint32_t textureId, float aa, float ih,
+                          float ou, float ee, float oh,
+                          std::string *outError) = 0;
   virtual bool LoadMotion(uint64_t id, uint32_t textureId,
-                          const std::string& name, const std::string& assetPath,
-                          std::string* outError) = 0;
+                          const std::string &name, const std::string &assetPath,
+                          std::string *outError) = 0;
   virtual bool PlayMotion(uint64_t id, uint32_t textureId,
-                          const std::string& name, int32_t loopMode,
+                          const std::string &name, int32_t loopMode,
                           float crossfadeSeconds, float timeScale,
-                          std::string* outError) = 0;
+                          std::string *outError) = 0;
   virtual bool StopMotion(uint64_t id, uint32_t textureId, float fadeSeconds,
-                          std::string* outError) = 0;
+                          std::string *outError) = 0;
   virtual bool SetEmotion(uint64_t id, uint32_t textureId,
-                          const std::string& tag, const std::string& kind,
+                          const std::string &tag, const std::string &kind,
                           float intensity, uint64_t seq, int64_t tsMs,
-                          std::string* outError) = 0;
+                          std::string *outError) = 0;
   virtual bool SetAmbientPhase(uint64_t id, uint32_t textureId, float phase,
-                               std::string* outError) = 0;
+                               std::string *outError) = 0;
   // Releases all native resources for `id`. Must tolerate unknown ids
   // (the controller only calls it for live entries).
   virtual void Dispose(uint64_t id, uint32_t textureId) = 0;
@@ -141,8 +141,8 @@ struct ModelRecord {
   uint64_t id = 0;
   uint32_t textureId = 0;
   std::vector<uint32_t> pageTextures;
-  uint32_t maxFps = 0;  // 0 = default 30 Hz cadence, else 1..120 cap.
-  int64_t lastRenderUs = 0;  // 0 = never rendered.
+  uint32_t maxFps = 0;      // 0 = default 30 Hz cadence, else 1..120 cap.
+  int64_t lastRenderUs = 0; // 0 = never rendered.
 };
 
 // Heterogeneous method arguments, built by the GTK adapter from the
@@ -178,72 +178,71 @@ struct ControllerResult {
   bool ok = false;
   std::string errorCode;
   std::string errorMessage;
-  bool boolValue = false;     // `isAvailable` success payload.
-  uint64_t handleId = 0;      // `load` success payload.
-  uint32_t textureId = 0;     // `load` success payload.
+  bool boolValue = false; // `isAvailable` success payload.
+  uint64_t handleId = 0;  // `load` success payload.
+  uint32_t textureId = 0; // `load` success payload.
   std::string HandleString() const;
 
   static ControllerResult Success();
-  static ControllerResult Error(const std::string& code,
-                                const std::string& message);
+  static ControllerResult Error(const std::string &code,
+                                const std::string &message);
 };
 
 class PluginController {
- public:
-  using Clock = std::function<int64_t()>;  // monotonic microseconds.
+public:
+  using Clock = std::function<int64_t()>; // monotonic microseconds.
 
-  explicit PluginController(IRenderBackend* backend, Clock clock = {});
-  PluginController(const PluginController&) = delete;
-  PluginController& operator=(const PluginController&) = delete;
+  explicit PluginController(IRenderBackend *backend, Clock clock = {});
+  PluginController(const PluginController &) = delete;
+  PluginController &operator=(const PluginController &) = delete;
 
   bool IsAvailable();
-  ControllerResult Load(const std::string& path,
-                        const std::string& optionsJson, bool hasMaxFps,
-                        int64_t maxFps);
-  ControllerResult SetOptions(const std::string& handle,
-                              const std::string& optionsJson, bool hasMaxFps,
+  ControllerResult Load(const std::string &path, const std::string &optionsJson,
+                        bool hasMaxFps, int64_t maxFps);
+  ControllerResult SetOptions(const std::string &handle,
+                              const std::string &optionsJson, bool hasMaxFps,
                               int64_t maxFps);
-  ControllerResult SetLipSync(const std::string& handle, double weight);
-  ControllerResult SetVisemes(const std::string& handle, double aa, double ih,
-                             double ou, double ee, double oh);
-  ControllerResult SetEmotion(const std::string& handle, const std::string& tag,
-                              const std::string& kind, double intensity,
+  ControllerResult SetLipSync(const std::string &handle, double weight);
+  ControllerResult SetVisemes(const std::string &handle, double aa, double ih,
+                              double ou, double ee, double oh);
+  ControllerResult SetEmotion(const std::string &handle, const std::string &tag,
+                              const std::string &kind, double intensity,
                               uint64_t seq, int64_t tsMs);
-  ControllerResult SetAmbientPhase(const std::string& handle, double phase);
-  ControllerResult Dispose(const std::string& handle);
+  ControllerResult SetAmbientPhase(const std::string &handle, double phase);
+  ControllerResult Dispose(const std::string &handle);
 
   // Full wire dispatch: routes `method` over `args` exactly as the channel
   // handler did (including `invalid-handle` precedence for handle-less calls
   // to handle-taking methods, and `not-implemented` for unknown methods with
   // a live handle).
-  ControllerResult Dispatch(const std::string& method, const CallArgs& args);
+  ControllerResult Dispatch(const std::string &method, const CallArgs &args);
 
-  const ModelRecord* Find(uint64_t id) const;
-  const std::map<uint64_t, ModelRecord>& Models() const;
+  const ModelRecord *Find(uint64_t id) const;
+  const std::map<uint64_t, ModelRecord> &Models() const;
   size_t ModelCount() const;
 
   // Combined due-check + timestamp advance for the frame pump. Returns false
   // (leaving the timestamp untouched) when the frame is not due or the model
   // is unknown; otherwise writes the clamped delta and stamps `nowUs`.
-  bool NoteRenderedIfDue(uint64_t id, int64_t nowUs, float* outDt);
+  bool NoteRenderedIfDue(uint64_t id, int64_t nowUs, float *outDt);
 
   // Disposes every live entry through the backend. Safe on empty; leaves the
   // controller with zero models. The GTK adapter additionally drops any
   // leftover platform textures afterwards.
   void Shutdown();
 
- private:
+private:
   static int64_t SteadyClockUs();
-  const ModelRecord* FindRecord(const std::string& handle, uint64_t* outId,
-                                ControllerResult* outError) const;
-  ModelRecord* FindRecordMutable(const std::string& handle, uint64_t* outId,
-                                 ControllerResult* outError);
+  const ModelRecord *FindRecord(const std::string &handle, uint64_t *outId,
+                                ControllerResult *outError) const;
+  ModelRecord *FindRecordMutable(const std::string &handle, uint64_t *outId,
+                                 ControllerResult *outError);
 
-  IRenderBackend* backend_;  // Non-owning; must outlive the controller.
+  IRenderBackend *backend_; // Non-owning; must outlive the controller.
   Clock clock_;
   std::map<uint64_t, ModelRecord> models_;
 };
 
-}  // namespace anima
+} // namespace anima
 
-#endif  // FLUTTER_ANIMA_RENDER_PLUGIN_CONTROLLER_H_
+#endif // FLUTTER_ANIMA_RENDER_PLUGIN_CONTROLLER_H_

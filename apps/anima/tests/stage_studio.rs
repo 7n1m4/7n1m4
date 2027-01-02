@@ -103,10 +103,10 @@ fn avatar_library() -> serde_json::Value {
         "catalog": [
             {"id":"aria-vrm", "name":"Mira", "format":"vrm", "source":"file",
              "file":"private-first.vrm", "url":""},
-            {"id":"aria-pmd", "name":"Mira", "format":"pmd", "source":"file",
-             "file":"private-second.pmd", "url":"", "vendor":{"variant":7}},
-            {"id":"dawn", "name":"Dawn", "format":"pmd", "source":"file",
-             "file":"private-third.pmd", "url":""}
+            {"id":"aria-inp", "name":"Mira", "format":"inochi2d", "source":"file",
+             "file":"private-second.inp", "url":"", "vendor":{"variant":7}},
+            {"id":"dawn", "name":"Dawn", "format":"inochi2d", "source":"file",
+             "file":"private-third.inp", "url":""}
         ],
         "sectionExtra":"keep"
     })
@@ -174,8 +174,8 @@ fn ambiguous_documents_offer_only_compatible_formats_and_cancel_without_selectio
         .save(dir.path().join("portrait.png"))
         .unwrap();
     for (name, offered) in [
-        ("bundle.ZiP", &["live2d", "spine", "mmd"][..]),
-        ("manifest.json", &["live2d", "tachie"][..]),
+        ("vessel.inp", &["inochi2d"][..]),
+        ("manifest.json", &["tachie"][..]),
     ] {
         ui.click("stage-choose-model");
         if name == "manifest.json" {
@@ -188,7 +188,7 @@ fn ambiguous_documents_offer_only_compatible_formats_and_cancel_without_selectio
         }
         until(&mut ui, |ui| ui.find("stage-background-panel").is_some());
         let tree = ui.accessibility_json();
-        for format in ["vrm", "live2d", "spine", "mmd", "tachie"] {
+        for format in ["vrm", "inochi2d", "tachie"] {
             assert_eq!(
                 node(&tree, &format!("stage-pick-{format}")).is_some(),
                 offered.contains(&format),
@@ -272,7 +272,7 @@ fn fbx_cannot_replace_a_portrait_through_the_picker_or_an_explicit_format() {
 #[test]
 fn discover_filters_local_avatars_and_only_saves_the_exact_reviewed_model() {
     const FIRST: &str = "Review Mira (aria-vrm)";
-    const SECOND: &str = "Review Mira (aria-pmd)";
+    const SECOND: &str = "Review Mira (aria-inp)";
     let review_second = |ui: &mut Runtime<State>| {
         let second = avatar_row(ui, SECOND).unwrap();
         scroll_click(ui, &second);
@@ -286,7 +286,7 @@ fn discover_filters_local_avatars_and_only_saves_the_exact_reviewed_model() {
         ui.frame(0.);
         assert_eq!(
             element(&ui.elements(), choice).label.as_deref(),
-            Some("Choose Mira · MMD · PMD · aria-pmd")
+            Some("Choose Mira · Inochi2D · aria-inp")
         );
         assert!(has_state(&ui.accessibility_json(), choice, "checked"));
     };
@@ -308,10 +308,11 @@ fn discover_filters_local_avatars_and_only_saves_the_exact_reviewed_model() {
     assert!(avatar_row(&ui, FIRST).is_some());
     assert!(avatar_row(&ui, SECOND).is_some());
     assert!(avatar_row(&ui, "Review Dawn (dawn)").is_none());
-    scroll_click(&mut ui, "discover-filter-spine");
-    assert!(ui.find("discover-no-match").is_some());
+    scroll_click(&mut ui, "discover-filter-vrm");
+    assert!(avatar_row(&ui, FIRST).is_some() && avatar_row(&ui, SECOND).is_none());
+    assert!(ui.find("discover-no-match").is_none());
     assert!(ui.find("discover-empty").is_none());
-    scroll_click(&mut ui, "discover-filter-mmd");
+    scroll_click(&mut ui, "discover-filter-inochi2d");
     assert!(avatar_row(&ui, FIRST).is_none());
     review_second(&mut ui);
     assert_eq!(saved(), before, "review is not permission to save");
@@ -321,7 +322,7 @@ fn discover_filters_local_avatars_and_only_saves_the_exact_reviewed_model() {
     assert_eq!(ui.presented_focus_key(), Some(second.as_str()));
     let tree = ui.accessibility_json();
     assert_eq!(field(&tree, "discover-query"), Some("mIrA"));
-    assert!(has_state(&tree, "discover-filter-mmd", "checked"));
+    assert!(has_state(&tree, "discover-filter-inochi2d", "checked"));
     assert!(avatar_row(&ui, FIRST).is_none());
     ui.key(KeyEvent::from(Key::BrowserBack));
     until(&mut ui, |ui| {
@@ -332,13 +333,13 @@ fn discover_filters_local_avatars_and_only_saves_the_exact_reviewed_model() {
     scroll_click(&mut ui, "settings-route-mdl-explore");
     until(&mut ui, |ui| avatar_row(ui, FIRST).is_some());
     assert_eq!(field(&ui.accessibility_json(), "discover-query"), Some(""));
-    avatar_search(&mut ui, "-PMD");
+    avatar_search(&mut ui, "-INP");
     assert!(avatar_row(&ui, FIRST).is_none());
     review_second(&mut ui);
     assert_eq!(saved(), before);
     scroll_click(&mut ui, "display-models-save");
     until(&mut ui, |ui| ui.find("display-models-saved").is_some());
-    section["modelId"] = serde_json::json!("aria-pmd");
+    section["modelId"] = serde_json::json!("aria-inp");
     assert_eq!(saved().0, section);
     ui.click("settings-back");
     until(&mut ui, |ui| avatar_row(ui, SECOND).is_some());
@@ -354,8 +355,8 @@ fn discover_tracks_its_own_mapping_edit_through_a_failed_return_read_but_never_r
     section["catalog"][1]["expressionCapabilities"] =
         serde_json::json!([{"rawKey":"Shine", "usable":true}]);
     let (_root, store, mut ui) = discover(&section);
-    avatar_search(&mut ui, "-PMD");
-    let label = "Review Mira (aria-pmd)";
+    avatar_search(&mut ui, "-INP");
+    let label = "Review Mira (aria-inp)";
     let row = avatar_row(&ui, label).unwrap();
     scroll_click(&mut ui, &row);
     let edit = "display-model-customize-1";
@@ -367,7 +368,7 @@ fn discover_tracks_its_own_mapping_edit_through_a_failed_return_read_but_never_r
     assert!(
         ui.accessibility_json()
             .to_string()
-            .contains("Mira · aria-pmd")
+            .contains("Mira · aria-inp")
     );
     scroll_click(&mut ui, "model-use-0");
     until(&mut ui, |ui| ui.find("model-customizer-saved").is_some());
@@ -402,7 +403,7 @@ fn discover_tracks_its_own_mapping_edit_through_a_failed_return_read_but_never_r
     assert_eq!(ui.presented_focus_key(), Some(restored.as_str()));
     assert_eq!(
         field(&ui.accessibility_json(), "discover-query"),
-        Some("-PMD")
+        Some("-INP")
     );
     assert!(!selected(&ui.accessibility_json(), &restored));
 }
@@ -432,21 +433,22 @@ fn discover_retries_ambiguous_libraries_and_does_not_retarget_replaced_results()
     store.set(StageModelSettings::KEY, &section).unwrap();
     scroll_click(&mut ui, "discover-reload");
     until(&mut ui, |ui| {
-        avatar_row(ui, "Review Mira (aria-pmd)").is_some()
+        avatar_row(ui, "Review Mira (aria-inp)").is_some()
     });
-    scroll_click(&mut ui, "discover-filter-live2d");
-    assert!(ui.find("discover-no-match").is_some());
+    scroll_click(&mut ui, "discover-filter-vrm");
+    assert!(avatar_row(&ui, "Review Mira (aria-inp)").is_none());
+    assert!(avatar_row(&ui, "Review Mira (aria-vrm)").is_some());
     scroll_click(&mut ui, "discover-reset");
-    let row = avatar_row(&ui, "Review Mira (aria-pmd)").unwrap();
+    let row = avatar_row(&ui, "Review Mira (aria-inp)").unwrap();
     // A different descriptor acquired the same ID after the search completed.
-    section["catalog"][1]["file"] = serde_json::json!("private-replacement.pmd");
+    section["catalog"][1]["file"] = serde_json::json!("private-replacement.inp");
     store.set(StageModelSettings::KEY, &section).unwrap();
     scroll_click(&mut ui, &row);
     until(&mut ui, |ui| ui.find("display-models-error").is_some());
     assert!(element(&ui.elements(), "display-models-save").disabled);
     ui.click("settings-back");
     until(&mut ui, |ui| {
-        avatar_row(ui, "Review Mira (aria-pmd)").is_some()
+        avatar_row(ui, "Review Mira (aria-inp)").is_some()
     });
     assert_eq!(ui.presented_focus_key(), Some("settings-back"));
     assert_eq!(

@@ -14,8 +14,8 @@ Start at `apps/anima/src/settings.rs` for the user action and `crates/anima-runt
 - The tool result opens External Tools (MCP), never a server connection. Check an unfinished agent draft before changing editors. Back restores the original query and result.
 - `open_stage` opens Captions, Stage controls, Models, Stickers or Your profile within Settings. Back from a search result restores its origin; a direct stage action must not strand the user in the hub. On a phone dismiss input before the editor. Keep a confirmed save visible to the shutdown drain after leaving.
 - In Chat preferences, Local inference and Rendering options, distinguish an unsubmitted edit from a submitted write. Exercise Save → Back → Quit as well as a failed save followed by another editor’s success. A rejected submission needs a path back to the correct draft; a later success elsewhere must not clear it.
-- `settings/discover.rs` browses the local catalog. `settings/display.rs` changes the stage default; a character override still wins. Do not equate a listed descriptor with installed or playable media. Back from a nested choice should restore the browsing context.
-- Rendering options saves each group separately. Verify the group you changed, then check for a rejected or dirty sibling. Stage visibility is not a selection. MMD scale takes effect on the next model load, not in the current frame.
+- `settings/discover.rs` browses the local catalog. `settings/display.rs` changes the stage default; a character override still wins. Do not equate a listed descriptor with installed or playable media. Back from a nested choice should restore the browsing context. The only catalog formats are VRM and Inochi2D; the format filter and its labels must not advertise Live2D, Spine or MMD, and an unsupported row reports "This catalog includes a format Anima does not support. Use VRM or Inochi2D."
+- Rendering options saves each group separately. Verify the group you changed, then check for a rejected or dirty sibling. Stage visibility is not a selection. Per-kind render options cover the active VRM and Inochi2D paths only; a scale or option change takes effect on the next model load, not in the current frame. The deleted `settings/spine`, `settings/mmd` and `settings/live2d` sections are never read or written, and old rows survive through ignored-unknown-keys without a passive rewrite.
 - `settings/emotions.rs` and `settings/signals.rs` edit the active character through `cards/preferences.rs`. Check the target again when saving. Flush pending numeric edits before leaving or draining the runtime. A failure keeps the draft; a stale receipt must not move it to another card.
 - `settings/vision.rs` exposes temperature only. Do not copy the rest of the advanced object into a form. About’s `settings/health.rs` requests a profile-local read, not a provider check or a daemon ping.
 - [`settings/profile.rs`](../../../apps/anima/src/settings/profile.rs) edits the **user**, not the current character. Absence is different from explicitly saving defaults. Reset changes the draft only. Save only touched fields and preserve extensions. Malformed saved values must block replacement; distinguish invalid values from a failed read. A rejected save keeps the draft, including when quitting.
@@ -40,6 +40,11 @@ cargo test --locked -p anima-app --features ui-test --test settings --test user_
 cargo test --locked -p anima-runtime --test settings
 cargo test --locked -p anima-runtime --test app-settings-legacy
 ```
+
+The rendering-options editor touches only the live VRM and Inochi2D groups.
+Inochi2D availability reflects the pure-Rust `inox2d` backend (pinned rev
+`d4dd9dd7f16b775042cbda44370570abf9a8cf81`, BSD-2-Clause); its attribution is
+the `INOCHI2D_NOTICE` literal in `apps/anima/src/settings.rs`, shown by About.
 
 Exercise a real edit and read back the typed result. Include a concurrent sibling change, malformed persisted row, failed paired write or masked projection when touching those paths. A runtime round trip alone does not establish that an editor exists: verify the live view action separately. See [language](../anima-settings-ui/SKILL.md) and [Rune controls](../anima-settings-ui/SKILL.md).
 

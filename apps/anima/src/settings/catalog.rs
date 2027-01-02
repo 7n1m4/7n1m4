@@ -139,13 +139,8 @@ impl StagePage {
             Self::RenderOptions => entry(
                 "render-options",
                 "Rendering options",
-                "Adjust scale and placement for Live2D, Spine and MMD.",
-                &[
-                    "renderer",
-                    "render options",
-                    "avatar scale",
-                    "model placement",
-                ],
+                "Choose whether the character shows on stage.",
+                &["renderer", "render options"],
             ),
             Self::Factorio => entry(
                 "factorio",

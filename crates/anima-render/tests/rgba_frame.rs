@@ -2,12 +2,10 @@
 //! End-to-end tests for the caller-owned RGBA frame API.
 //!
 //! These go through the real C ABI and native rasterizers: a deterministic
-//! valid VRM builder exercises the shaded 3D output page, and a synthetic but
-//! real Spine bundle exercises premultiplied CPU-raster output.
+//! valid VRM builder exercises the shaded 3D output page.
 
 use std::ffi::c_void;
-use std::io::{Cursor, Write};
-use std::path::Path;
+use std::io::Cursor;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use anima_render::contract::{airi_render_handle, kind, RenderBackend, TextureRegistry};
@@ -60,38 +58,6 @@ impl TestRenderer {
             .expect("native backend is available");
         Self { backend, registry }
     }
-}
-
-const SPINE_MODEL: &str = r#"{
-  "skeleton": { "hash": "rgba-frame", "spine": "4.2.18", "x": -16, "y": -16, "width": 32, "height": 32, "images": "./" },
-  "bones": [ { "name": "root" } ],
-  "slots": [ { "name": "body", "bone": "root", "attachment": "body" } ],
-  "skins": [ { "name": "default", "attachments": { "body": { "body": { "width": 32, "height": 32 } } } } ],
-  "animations": { "idle": { "bones": { "root": { "rotate": [ { "time": 0, "value": 0 }, { "time": 1, "value": 10 } ] } } } }
-}"#;
-
-const SPINE_ATLAS: &str =
-    "page.png\nsize:8,8\nformat:RGBA8888\nfilter:Nearest,Nearest\nbody\nbounds:0,0,8,8\n";
-
-fn spine_bundle(path: &Path, model: &str) {
-    let mut png = Cursor::new(Vec::new());
-    image::RgbaImage::from_pixel(8, 8, image::Rgba([255, 0, 0, 128]))
-        .write_to(&mut png, image::ImageFormat::Png)
-        .expect("encode half-alpha red atlas page");
-
-    let file = std::fs::File::create(path).expect("create Spine ZIP");
-    let mut zip = zip::ZipWriter::new(file);
-    let options =
-        zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
-    for (name, bytes) in [
-        ("model.json", model.as_bytes()),
-        ("model.atlas", SPINE_ATLAS.as_bytes()),
-        ("page.png", png.get_ref().as_slice()),
-    ] {
-        zip.start_file(name, options).expect("start ZIP entry");
-        zip.write_all(bytes).expect("write ZIP entry");
-    }
-    zip.finish().expect("finish Spine ZIP");
 }
 
 #[test]
@@ -213,81 +179,4 @@ fn vrm_repeated_rgba_frames_do_not_clone_source_atlases() {
         );
         assert!(rgba.chunks_exact(4).any(|p| p[3] != 0 && p[0] > p[1]));
     }
-}
-
-#[test]
-fn spine_idle_reveals_and_hides_an_attachment_without_losing_the_model() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("reveal.zip");
-    let mut model: serde_json::Value = serde_json::from_str(SPINE_MODEL).unwrap();
-    model["slots"]
-        .as_array_mut()
-        .unwrap()
-        .push(serde_json::json!({"name":"overlay", "bone":"root"}));
-    model["skins"][0]["attachments"]["overlay"] =
-        serde_json::json!({"body":{"width":32,"height":32}});
-    model["animations"]["idle"] = serde_json::json!({
-        "slots":{"overlay":{"attachment":[
-            {"time":0.0, "name":null}, {"time":0.25, "name":"body"},
-            {"time":0.75, "name":null}, {"time":1.0, "name":null}
-        ]}}
-    });
-    spine_bundle(&path, &model.to_string());
-    let mut renderer = TestRenderer::new(kind::SPINE);
-    let handle = renderer.backend.load(path.to_str().unwrap()).unwrap();
-    let mut rgba = Vec::new();
-    // Probe off the quad's diagonal so each visible layer contributes once.
-    for (dt, alpha) in [
-        (0.0, 128),
-        (0.375, 192),
-        (0.125, 192),
-        (0.375, 128),
-        (0.5, 192),
-    ] {
-        let (width, height) = renderer
-            .backend
-            .render_rgba_into(handle, dt, &mut rgba)
-            .unwrap();
-        let offset = ((height / 2 * width + width / 3) * 4) as usize;
-        assert_eq!(&rgba[offset..offset + 4], &[255, 0, 0, alpha]);
-    }
-}
-
-#[test]
-fn spine_half_red_premultiplied_pixel_is_unpremultiplied_once() {
-    let dir = tempfile::tempdir().expect("temp directory");
-    let path = dir.path().join("half-red.zip");
-    spine_bundle(&path, SPINE_MODEL);
-
-    let mut renderer = TestRenderer::new(kind::SPINE);
-    let handle = renderer
-        .backend
-        .load(path.to_str().expect("UTF-8 fixture path"))
-        .expect("valid Spine ZIP loads");
-    let mut rgba = Vec::new();
-    let (width, height) = renderer
-        .backend
-        .render_rgba_into(handle, 0.0, &mut rgba)
-        .expect("render real Spine CPU raster output");
-
-    assert_eq!((width, height), (OUTPUT_SIZE, OUTPUT_SIZE));
-    assert_eq!(rgba.len(), (width as usize) * (height as usize) * 4);
-    assert!(
-        rgba.chunks_exact(4).any(|pixel| pixel == [255, 0, 0, 128]),
-        "premultiplied [128, 0, 0, 128] becomes straight [255, 0, 0, 128]"
-    );
-    assert!(
-        rgba.chunks_exact(4).any(|pixel| pixel == [0, 0, 0, 0]),
-        "transparent output remains transparent black"
-    );
-
-    renderer
-        .backend
-        .dispose(handle)
-        .expect("dispose Spine model");
-    assert_eq!(
-        renderer.registry.released.load(Ordering::SeqCst),
-        renderer.registry.registered.load(Ordering::SeqCst),
-        "Spine disposal releases its output texture"
-    );
 }

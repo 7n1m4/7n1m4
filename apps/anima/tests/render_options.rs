@@ -5,25 +5,20 @@ use std::time::{Duration, Instant};
 
 use anima_app::{State, test_app_with_runtime};
 use anima_core::settings::{
-    ControlStripSettings, Live2dSettings, MmdSettings, PositioningSettings, SettingsSection,
-    SpineSettings, StageModelSettings, StageWindowSettings,
+    ControlStripSettings, PositioningSettings, SettingsSection, StageModelSettings,
+    StageWindowSettings,
 };
 use anima_runtime::{ProfilePaths, Runtime as Profile};
 use rune::rune_json::Value as Node;
-use rune::{Env, Key, KeyEvent, Mods, Runtime};
+use rune::{Env, Key, KeyEvent, Runtime};
 use rusqlite::Connection;
 use serde_json::{Value, json};
 
 const SIZE: (f32, f32) = (880., 1080.);
 const DT: f64 = 1. / 60.;
 const ROUTE: &str = "settings-route-render-options";
-const SCALE: &str = "render-spine-scale";
-const FOLLOW: &str = "render-live2d-follow";
 const PRIVATE: &str = "private-render-value";
 const MODEL: &str = StageModelSettings::KEY;
-const LIVE: &str = Live2dSettings::KEY;
-const SPINE: &str = SpineSettings::KEY;
-const MMD: &str = MmdSettings::KEY;
 const PLACEMENT: &str = PositioningSettings::KEY;
 const WINDOW: &str = StageWindowSettings::KEY;
 
@@ -43,16 +38,6 @@ fn state(tree: &Node, key: &str, flag: &str) -> bool {
         .get("states")
         .and_then(Node::as_array)
         .is_some_and(|flags| flags.iter().any(|f| f.as_str() == Some(flag)))
-}
-
-fn value(tree: &Node) -> Option<&str> {
-    tree.get("value")
-        .and_then(Node::as_str)
-        .or_else(|| tree.get("children")?.as_array()?.iter().find_map(value))
-}
-
-fn field(tree: &Node, key: &str, expected: &str) {
-    assert_eq!(value(node(tree, key).unwrap()), Some(expected), "{key}");
 }
 
 fn says(tree: &Node, key: &str, expected: &str) {
@@ -109,19 +94,6 @@ impl Editor {
                 MODEL,
                 json!({"modelId":"vrm-1", "catalog":[], "extra":"keep-stage"}),
             ),
-            (
-                LIVE,
-                json!({"live2dFollowSpeed":0.5, "live2dShadowEnabled":true, "extra":"keep-live2d"}),
-            ),
-            (
-                SPINE,
-                json!({"maxFps":0,"renderScale":1.0,"mixDuration":0.2,"animationSpeed":1.0,
-                "idleAnimationEnabled":true,"scalePos":{"x":0.0,"y":0.0,"scale":1.0},"extra":"keep-spine"}),
-            ),
-            (
-                MMD,
-                json!({"mmdIdleAnimationEnabled":true,"mmdRenderScale":1.0,"extra":"keep-mmd"}),
-            ),
             (PLACEMENT, json!({"models":{},"extra":"keep-positioning"})),
             (WINDOW, json!({"visible":true,"extra":"keep-window"})),
         ] {
@@ -160,11 +132,14 @@ impl Editor {
     }
 
     fn writes(&self, expected: &[&str]) {
-        let mut sql = self.db.prepare("SELECT section FROM render_writes WHERE section IN (?1,?2,?3,?4,?5,?6) ORDER BY rowid").unwrap();
+        let mut sql = self
+            .db
+            .prepare(
+                "SELECT section FROM render_writes WHERE section IN (?1,?2,?3) ORDER BY rowid",
+            )
+            .unwrap();
         let changes = sql
-            .query_map([MODEL, LIVE, SPINE, MMD, PLACEMENT, WINDOW], |row| {
-                row.get::<_, String>(0)
-            })
+            .query_map([MODEL, PLACEMENT, WINDOW], |row| row.get::<_, String>(0))
             .unwrap()
             .collect::<Result<Vec<_>, _>>()
             .unwrap();
@@ -206,25 +181,9 @@ impl Editor {
         self.ui.frame(DT);
     }
 
-    fn replace(&mut self, key: &'static str, text: &str) {
-        self.focus(key);
-        self.ui.key(KeyEvent {
-            key: Key::Command('a'),
-            mods: Mods {
-                cmd: true,
-                ctrl: true,
-                ..Default::default()
-            },
-        });
-        self.ui.frame(DT);
-        self.ui.paste(text);
-        self.ui.frame(DT);
-        field(&self.ui.accessibility_json(), key, text);
-    }
-
     fn open(&mut self) -> Node {
         self.press(ROUTE);
-        self.wait(SCALE)
+        self.wait("render-window-visible")
     }
 
     fn save(&mut self, key: &'static str, receipt: &str) -> Node {
@@ -249,195 +208,38 @@ impl Editor {
 }
 
 #[test]
-fn display_and_renderer_saves_keep_all_six_sections_and_their_extensions() {
-    let entry = |id: &str| {
-        json!({"id":id,"format":"vrm","source":"file","name":id,
-        "file":format!("{PRIVATE}.vrm"),"url":"","extra":{"keep":true}})
-    };
-    let mut models =
-        json!({"modelId":"vrm-1","catalog":[entry("vrm-1"),entry("vrm-2")],"extra":"keep-stage"});
-    let mut app = Editor::new(&[(MODEL, models.clone())]);
+fn window_save_keeps_its_extension_and_leaves_model_and_placement_untouched() {
+    let mut app = Editor::new(&[]);
     let tree = app.open();
     says(&tree, "rendering-options", "Stage model");
-    says(&tree, "render-spine-save", "Save Spine");
+    says(&tree, "render-window-save", "Save Stage visibility");
     says(&tree, "render-stage-model", "vrm-1");
-    says(&tree, "render-model-count", "Known models: 2");
-    says(&tree, "render-spine-idle", "Idle animation");
-    assert!(state(&tree, "render-spine-idle", "checked"));
+    says(&tree, "render-model-count", "Known models: 0");
+    assert!(node(&tree, "render-window-invalid").is_none());
     assert!(state(&tree, "render-window-visible", "checked"));
+    assert!(node(&tree, "render-window-visible-number-error").is_none());
     app.writes(&[]);
-    app.press("settings-back");
-    app.press("settings-route-mdl-display-models");
-    app.until("display-model-select-1", |tree| {
-        node(tree, "display-models-busy").is_none()
-    });
-    app.press("display-model-select-1");
-    app.save("display-models-save", "display-models-saved");
-    models["modelId"] = json!("vrm-2");
-    assert_eq!(app.raw(MODEL), models);
-    app.press("settings-back");
-    says(&app.open(), "render-stage-model", "vrm-2");
-    app.replace(FOLLOW, "0.9");
-    app.save("render-live2d-save", "render-live2d-saved");
-    app.replace(SCALE, "2.0");
-    app.save("render-spine-save", "render-spine-saved");
-    app.replace("render-mmd-scale", "1.5");
-    app.save("render-mmd-save", "render-mmd-saved");
-    app.save("render-window-save", "render-window-saved");
-    for (section, key, number, extra) in [
-        (LIVE, "live2dFollowSpeed", 0.9, "keep-live2d"),
-        (SPINE, "renderScale", 2.0, "keep-spine"),
-        (MMD, "mmdRenderScale", 1.5, "keep-mmd"),
-    ] {
-        let saved = app.raw(section);
-        assert_eq!(saved[key], number);
-        assert_eq!(saved["extra"], extra);
-    }
-    assert_eq!(app.raw(MODEL), models);
+    app.press("render-window-visible");
+    let tree = app.save("render-window-save", "render-window-saved");
+    assert!(!state(&tree, "render-window-visible", "checked"));
+    assert_eq!(
+        app.raw(WINDOW),
+        json!({"visible":false,"extra":"keep-window"})
+    );
     assert_eq!(
         app.raw(PLACEMENT),
         json!({"models":{},"extra":"keep-positioning"})
     );
     assert_eq!(
-        app.raw(WINDOW),
-        json!({"visible":true,"extra":"keep-window"})
+        app.raw(MODEL),
+        json!({"modelId":"vrm-1", "catalog":[], "extra":"keep-stage"})
     );
-    app.writes(&[MODEL, LIVE, SPINE, MMD, WINDOW]);
+    app.writes(&[WINDOW]);
 }
 
 #[test]
-fn two_section_saves_keep_a_sibling_draft_and_deep_extensions() {
-    let live = json!({"live2dFollowSpeed":0.5,"extra":"keep-live2d",
-        "customLive2d":{"nested":{"deep":"keep-deep-live2d","value":PRIVATE}}});
-    let spine = json!({"renderScale":1.0,"extra":"keep-spine",
-        "scalePos":{"x":0,"y":0,"scale":1,"custom":"keep-scale-custom"},
-        "customSpine":{"nested":{"deep":"keep-deep-spine","value":PRIVATE}}});
-    let mut app = Editor::new(&[(LIVE, live.clone()), (SPINE, spine.clone())]);
-    app.open();
-    app.replace(FOLLOW, "0.75");
-    app.replace(SCALE, "1.25");
-    let tree = app.save("render-live2d-save", "render-live2d-saved");
-    field(&tree, SCALE, "1.25");
-    assert_eq!(app.raw(SPINE), spine);
-    app.writes(&[LIVE]);
-    app.save("render-spine-save", "render-spine-saved");
-    app.writes(&[LIVE, SPINE]);
-    let a = app.raw(LIVE);
-    let b = app.raw(SPINE);
-    assert_eq!(a["live2dFollowSpeed"], 0.75);
-    assert_eq!(a["extra"], "keep-live2d");
-    assert_eq!(a["customLive2d"], live["customLive2d"]);
-    assert_eq!(b["renderScale"], 1.25);
-    assert_eq!(b["extra"], "keep-spine");
-    assert_eq!(b["customSpine"], spine["customSpine"]);
-    assert_eq!(b["scalePos"]["custom"], "keep-scale-custom");
-    assert!(b.get("idleAnimationEnabled").is_none());
-}
-
-#[test]
-fn finite_numbers_clamp_on_save_while_an_incomplete_sign_keeps_the_old_speed() {
-    let mut app = Editor::new(&[]);
-    let tree = app.open();
-    field(&tree, SCALE, "1");
-    field(&tree, FOLLOW, "0.5");
-    field(&tree, "render-spine-mix", "0.2");
-    app.writes(&[]);
-    app.replace(FOLLOW, "-");
-    let tree = app.save("render-live2d-save", "render-live2d-saved");
-    assert!(node(&tree, "render-live2d-number-error").is_none());
-    field(&tree, FOLLOW, "0.5");
-    assert_eq!(app.raw(LIVE)["live2dFollowSpeed"], 0.5);
-    app.writes(&[LIVE]);
-    app.replace(FOLLOW, "5");
-    field(
-        &app.save("render-live2d-save", "render-live2d-saved"),
-        FOLLOW,
-        "1",
-    );
-    assert_eq!(app.raw(LIVE)["live2dFollowSpeed"], 1.0);
-    for (input, displayed, saved) in [("999", "8", 8.0), ("0", "0.1", 0.1)] {
-        app.replace(SCALE, input);
-        field(
-            &app.save("render-spine-save", "render-spine-saved"),
-            SCALE,
-            displayed,
-        );
-        assert_eq!(app.raw(SPINE)["renderScale"], saved);
-    }
-}
-
-#[test]
-fn spine_placement_is_independent_from_catalog_entries_and_per_model_positions() {
-    let model = json!({"extra":"keep-stage"});
-    let positions = json!({"models":{"a":{},"b":{}},"extra":"keep-positioning"});
-    let placement = json!({"x":5.0,"y":-3.0,"scale":2.0,"note":"keep"});
-    let mut app = Editor::new(&[
-        (MODEL, model.clone()),
-        (PLACEMENT, positions.clone()),
-        (SPINE, json!({"scalePos":placement})),
-    ]);
-    let tree = app.open();
-    says(&tree, "render-stage-model", "No stage default");
-    says(&tree, "render-placement-count", "Per-model placements: 2");
-    assert!(node(&tree, "render-model-invalid").is_none());
-    assert!(node(&tree, "render-positioning-invalid").is_none());
-    field(&tree, "render-spine-x", "5");
-    field(&tree, "render-spine-y", "-3");
-    field(&tree, "render-spine-placement-scale", "2");
-    app.writes(&[]);
-    app.save("render-spine-save", "render-spine-saved");
-    assert_eq!(app.raw(SPINE)["scalePos"], placement);
-    app.replace("render-spine-y", "11");
-    app.save("render-spine-save", "render-spine-saved");
-    let saved = app.raw(SPINE);
-    assert_eq!(saved["scalePos"]["y"], 11.0);
-    assert_eq!(saved["scalePos"]["note"], "keep");
-    assert_eq!(app.raw(MODEL), model);
-    assert_eq!(app.raw(PLACEMENT), positions);
-}
-
-#[test]
-fn out_of_bounds_placement_is_not_rewritten_until_spine_is_saved() {
-    let raw = json!({"scalePos":{"x":200000.0,"y":-200000.0,"scale":99.0}});
-    let mut app = Editor::new(&[(SPINE, raw.clone())]);
-    app.open();
-    assert_eq!(app.raw(SPINE), raw);
-    app.writes(&[]);
-    let tree = app.save("render-spine-save", "render-spine-saved");
-    field(&tree, "render-spine-x", "100000");
-    field(&tree, "render-spine-y", "-100000");
-    field(&tree, "render-spine-placement-scale", "8");
-    assert_eq!(
-        app.raw(SPINE)["scalePos"],
-        json!({"x":100000.0,"y":-100000.0,"scale":8.0})
-    );
-}
-
-#[test]
-fn malformed_live_and_visibility_cannot_undo_an_earlier_spine_save() {
-    let live = json!({"live2dShadowEnabled":"oops","live2dFollowSpeed":0.5,"extra":"keep-live2d"});
-    let window = json!({"visible":"oops","extra":"keep-window"});
-    let mut app = Editor::new(&[(LIVE, live.clone()), (WINDOW, window.clone())]);
-    app.open();
-    app.replace(SCALE, "1.25");
-    app.save("render-spine-save", "render-spine-saved");
-    app.blocked("live2d");
-    app.blocked("window");
-    app.writes(&[SPINE]);
-    assert_eq!(app.raw(SPINE)["renderScale"], 1.25);
-    assert_eq!(app.raw(LIVE), live);
-    assert_eq!(app.raw(WINDOW), window);
-}
-
-#[test]
-fn malformed_sections_stay_read_only_while_valid_siblings_recover() {
+fn malformed_window_and_siblings_stay_read_only_while_the_visible_section_recovers() {
     let rows = [
-        (SPINE, json!({"idleAnimationEnabled":"yes"})),
-        (
-            MMD,
-            json!({"mmdIdleAnimationEnabled":1,"mmdRenderScale":1.0,"extra":"keep-mmd"}),
-        ),
-        (LIVE, json!({"live2dShadowEnabled":"yes"})),
         (WINDOW, json!({"visible":"true","extra":"keep-window"})),
         (
             PLACEMENT,
@@ -447,16 +249,13 @@ fn malformed_sections_stay_read_only_while_valid_siblings_recover() {
     ];
     let mut app = Editor::new(&rows);
     let tree = app.open();
-    says(&tree, "render-placement-count", "Per-model placements: 0");
     alert(
         &tree,
         "render-positioning-invalid",
         "Saved model placements are invalid",
     );
     says(&tree, "render-model-count", "Known models: 0");
-    for group in ["spine", "mmd", "live2d", "window"] {
-        app.blocked(group);
-    }
+    app.blocked("window");
     app.writes(&[]);
     for (key, value) in &rows {
         assert_eq!(&app.raw(key), value);
@@ -478,34 +277,6 @@ fn malformed_sections_stay_read_only_while_valid_siblings_recover() {
         app.raw(WINDOW),
         json!({"visible":false,"extra":"keep-window"})
     );
-    app.blocked("spine");
-    assert_eq!(app.raw(SPINE)["idleAnimationEnabled"], "yes");
-}
-
-#[test]
-fn malformed_spine_placement_shows_inert_defaults_and_blocks_writes() {
-    let row = json!({"scalePos":42,"extra":PRIVATE});
-    let mut app = Editor::new(&[(SPINE, row.clone())]);
-    let tree = app.open();
-    field(&tree, "render-spine-x", "0");
-    field(&tree, "render-spine-placement-scale", "1");
-    app.ui.update(|_, tx| tx.scroll_into_view("render-spine-x"));
-    app.ui.frame(DT);
-    assert!(
-        app.ui
-            .elements()
-            .iter()
-            .any(|e| !e.exiting && e.key.as_deref() == Some("render-spine-x") && e.disabled)
-    );
-    app.ui
-        .try_click("render-spine-x")
-        .expect("visible disabled offset");
-    app.ui.paste("55");
-    app.ui.frame(DT);
-    field(&app.ui.accessibility_json(), "render-spine-x", "0");
-    app.blocked("spine");
-    app.writes(&[]);
-    assert_eq!(app.raw(SPINE), row);
 }
 
 #[test]
@@ -542,123 +313,6 @@ fn catalog_count_is_informational_and_an_integer_default_is_not_a_selection() {
         &json!({"modelId":"vrm-1","catalog":["a","b","c"]}),
     );
     says(&app.open(), "render-model-count", "Known models: 3");
-}
-
-#[test]
-fn invalid_number_never_joins_pasted_lines_or_overwrites_a_sibling_and_can_be_corrected() {
-    let mut app = Editor::new(&[]);
-    app.open();
-    app.replace(SCALE, "1\n2");
-    app.save("render-spine-save", "render-spine-number-error");
-    app.writes(&[]);
-    app.press("render-mmd-idle");
-    app.replace("render-mmd-scale", "9");
-    let tree = app.save("render-mmd-save", "render-mmd-saved");
-    field(&tree, SCALE, "1\n2");
-    assert_eq!(app.raw(MMD)["mmdIdleAnimationEnabled"], false);
-    assert_eq!(app.raw(MMD)["mmdRenderScale"], 4.0);
-    assert_eq!(app.raw(SPINE)["renderScale"], 1.0);
-    app.replace(SCALE, "1.25");
-    let tree = app.save("render-spine-save", "render-spine-saved");
-    assert!(node(&tree, "render-spine-number-error").is_none());
-    assert_eq!(app.raw(SPINE)["renderScale"], 1.25);
-}
-
-#[test]
-fn a_rejected_draft_survives_a_sibling_commit_away_and_quit_until_retry() {
-    retry_after_sibling_save(true);
-}
-
-#[test]
-fn a_successful_hidden_receipt_does_not_clear_the_other_rejected_section() {
-    retry_after_sibling_save(false);
-}
-
-fn retry_after_sibling_save(quit_while_pending: bool) {
-    let mut app = Editor::new(&[]);
-    app.open();
-    app.db
-        .execute_batch(
-            "CREATE TRIGGER reject_live BEFORE UPDATE ON settings WHEN NEW.key='settings/live2d'
-        BEGIN SELECT RAISE(ABORT,'private-render-value'); END;",
-        )
-        .unwrap();
-    app.replace(FOLLOW, "0.75");
-    app.save("render-live2d-save", "render-live2d-save-error");
-    app.replace(SCALE, "2");
-    app.db.execute_batch("BEGIN IMMEDIATE").unwrap();
-    app.press("render-spine-save");
-    app.press("settings-back");
-    let hub = app.wait(ROUTE);
-    says(
-        &hub,
-        "app-notice",
-        "A rendering change failed. Saving another section",
-    );
-    if !quit_while_pending {
-        app.db.execute_batch("COMMIT").unwrap();
-        let tree = app.until("app-notice", |tree| {
-            node(tree, "app-notice")
-                .unwrap()
-                .to_string()
-                .contains("Open Rendering options to retry")
-        });
-        assert!(node(&tree, ROUTE).is_some());
-        assert_eq!(app.raw(SPINE)["renderScale"], 2.0);
-    }
-    app.ui.request_quit(rune::QuitReason::User);
-    app.ui.frame(DT);
-    assert!(app.ui.state.runtime_handle().is_some());
-    if quit_while_pending {
-        let tree = app.wait("render-live2d-save-error");
-        assert!(state(&tree, "render-live2d-save", "disabled"));
-        app.db.execute_batch("COMMIT").unwrap();
-    }
-    let tree = app.until("render-live2d-save-error", |tree| {
-        !state(tree, "render-live2d-save", "disabled")
-    });
-    assert!(node(&tree, "render-spine-saved").is_none());
-    assert!(node(&tree, "app-notice").is_none());
-    field(&tree, FOLLOW, "0.75");
-    field(&tree, SCALE, "2");
-    assert_eq!(app.raw(SPINE)["renderScale"], 2.0);
-    assert_eq!(app.raw(LIVE)["live2dFollowSpeed"], 0.5);
-    app.db.execute_batch("DROP TRIGGER reject_live").unwrap();
-    let tree = app.save("render-live2d-save", "render-live2d-saved");
-    assert!(node(&tree, "render-live2d-save-error").is_none());
-    assert_eq!(app.raw(LIVE)["live2dFollowSpeed"], 0.75);
-    app.writes(&[SPINE, LIVE]);
-}
-
-#[test]
-fn concurrent_render_scale_change_never_lends_its_revision_to_a_rejected_draft() {
-    let mut app = Editor::new(&[]);
-    app.open();
-    app.replace(SCALE, "1.25");
-    let newer = json!({"renderScale":2.5,"extra":PRIVATE});
-    seed(&app.db, SPINE, &newer);
-    app.db.execute_batch("BEGIN IMMEDIATE").unwrap();
-    app.press("render-spine-save");
-    app.press("settings-back");
-    app.wait(ROUTE);
-    app.ui.request_quit(rune::QuitReason::User);
-    app.ui.frame(DT);
-    app.db.execute_batch("COMMIT").unwrap();
-    let tree = app.wait("render-spine-save-error");
-    alert(&tree, "render-spine-save-error", "Saved values changed");
-    field(&tree, SCALE, "1.25");
-    assert!(state(&tree, "render-spine-save", "disabled"));
-    assert_eq!(app.raw(SPINE), newer);
-    app.press("render-spine-discard");
-    let tree = app.until(SCALE, |tree| {
-        value(node(tree, SCALE).unwrap()) == Some("2.5")
-    });
-    assert!(node(&tree, "render-spine-save-error").is_none());
-    app.replace(SCALE, "1.5");
-    app.save("render-spine-save", "render-spine-saved");
-    assert_eq!(app.raw(SPINE)["renderScale"], 1.5);
-    assert_eq!(app.raw(SPINE)["extra"], PRIVATE);
-    app.writes(&[SPINE, SPINE]);
 }
 
 #[test]

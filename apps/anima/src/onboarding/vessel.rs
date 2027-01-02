@@ -44,7 +44,6 @@ enum Import {
     #[default]
     Idle,
     Picking,
-    Archive(FileHandle),
     Saving(PendingImport),
     Added(String),
     Failed(String),
@@ -90,10 +89,7 @@ impl Preview {
     }
 
     pub(in crate::onboarding) fn choosing(&self) -> bool {
-        matches!(
-            self.import,
-            Import::Picking | Import::Archive(_) | Import::Saving(_)
-        )
+        matches!(self.import, Import::Picking | Import::Saving(_))
     }
 
     fn clear_filters(&mut self) {
@@ -462,7 +458,7 @@ fn request_file(s: &mut State, tx: &mut Tx) {
         ..Default::default()
     }
     .add_to_recent(false)
-    .filter("VRM or self-contained model ZIP", &["vrm", "zip"]);
+    .filter("VRM or Inochi2D model", &["vrm", "inp", "inx"]);
     tx.pick_file(options, move |s: &mut State, result, _| {
         if !current_import(s, generation) || !matches!(s.setup.vessel.import, Import::Picking) {
             return;
@@ -482,13 +478,12 @@ fn request_file(s: &mut State, tx: &mut Tx) {
         let extension = file.extension().unwrap_or_default();
         if extension.eq_ignore_ascii_case("vrm") {
             add_file(s, file, "vrm", "VRM");
-        } else if extension.eq_ignore_ascii_case("zip") {
-            s.setup.vessel.import = Import::Archive(file);
+        } else if extension.eq_ignore_ascii_case("inp") || extension.eq_ignore_ascii_case("inx") {
+            add_file(s, file, "inochi2d", "Inochi2D");
         } else {
             let reason = discover::unsupported_file_reason(extension);
-            s.setup.vessel.import = Import::Failed(format!(
-                "{reason} Choose a VRM file or a self-contained Live2D, Spine or MMD ZIP."
-            ));
+            s.setup.vessel.import =
+                Import::Failed(format!("{reason} Choose a VRM or Inochi2D model file."));
         }
     });
 }
@@ -552,35 +547,12 @@ fn import_controls(s: &State) -> El {
     if !s.setup.vessel.choosing() {
         body = body
             .child(theme::tx_button(t, "setup-vessel-import", "Import local model", request_file))
-            .child(theme::hint(t, "Choose a VRM file or a self-contained model ZIP. Local files stay in place. Documents without a local path are copied into this profile. Adding a model keeps it in the catalog even if you change your choice."));
+            .child(theme::hint(t, "Choose a VRM or Inochi2D model file. Local files stay in place. Documents without a local path are copied into this profile. Adding a model keeps it in the catalog even if you change your choice."));
     }
     match import {
         Import::Idle => return body,
         Import::Picking => {
             body = body.child(theme::hint(t, "Choose a model file…").role("status"));
-        }
-        Import::Archive(_) => {
-            let mut choices = row().w_full().flex_wrap().gap(8.0);
-            for (kind, format) in [("live2d", "Live2D"), ("spine", "Spine"), ("mmd", "MMD")] {
-                choices = choices.child(theme::button(
-                    t,
-                    &format!("setup-vessel-zip-{generation}-{kind}"),
-                    &format!("Import {format}"),
-                    move |s| {
-                        if active(s, Step::Vessel)
-                            && generation == s.setup.preview_generation
-                            && matches!(s.setup.vessel.import, Import::Archive(_))
-                            && let Import::Archive(file) =
-                                std::mem::take(&mut s.setup.vessel.import)
-                        {
-                            add_file(s, file, kind, format);
-                        }
-                    },
-                ));
-            }
-            body = body
-                .child(theme::hint(t, "Which model format is in the ZIP?"))
-                .child(choices);
         }
         Import::Saving(pending) => {
             let status = format!("Importing {} model…", pending.format);
@@ -635,7 +607,7 @@ pub(super) fn view(s: &State) -> El {
         "Launch checks this ID against the model catalog. Do not enter a file path."
     };
     let mut body = page(s, "A physical vessel")
-        .child(theme::hint(t, "A body and a personality are separate choices. Models are not downloaded during setup. Live2D needs your own Cubism Core."))
+        .child(theme::hint(t, "A body and a personality are separate choices. Models are not downloaded during setup."))
         .child(theme::hint(t, "Pick a preset, browse the catalog, import a file or enter a catalog ID. Your choice stays fixed when you change personality. Choosing a preset does not mean the model is installed. Even a local file may not play."));
     if let Some(selected) = summary(s) {
         body = body.child(

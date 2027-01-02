@@ -621,18 +621,15 @@ fn contract_frame_raster_pipeline_produces_frame() {
 /// unknowns; `CueStamp` carries seq/ts_ms verbatim and defaults to zero.
 #[test]
 fn contract_backend_kind_cue_wire_roundtrip() {
-    let pairs = [
-        (BackendKind::Vrm, 0),
-        (BackendKind::Spine, 1),
-        (BackendKind::Mmd, 2),
-        (BackendKind::Live2d, 3),
-    ];
+    let pairs = [(BackendKind::Vrm, 0), (BackendKind::Inochi2D, 4)];
     for (kind, wire) in pairs {
         assert_eq!(kind.to_wire(), wire);
         assert_eq!(BackendKind::from_wire(wire), Some(kind));
     }
     assert_eq!(BackendKind::from_wire(-1), None);
-    assert_eq!(BackendKind::from_wire(4), None);
+    assert_eq!(BackendKind::from_wire(1), None);
+    assert_eq!(BackendKind::from_wire(2), None);
+    assert_eq!(BackendKind::from_wire(3), None);
     assert_eq!(BackendKind::from_wire(i32::MIN), None);
     assert_eq!(BackendKind::from_wire(i32::MAX), None);
 

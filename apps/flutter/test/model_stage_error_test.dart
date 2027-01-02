@@ -13,12 +13,12 @@ import 'package:anima_control/ui/model_stage.dart';
 import 'support/fakes.dart';
 
 Map<String, dynamic> _cardWith(Map<String, dynamic> airi) => <String, dynamic>{
-      'spec': 'chara_card_v3',
-      'data': <String, dynamic>{
-        'name': 'Stage Card',
-        'extensions': <String, dynamic>{'airi': airi},
-      },
-    };
+  'spec': 'chara_card_v3',
+  'data': <String, dynamic>{
+    'name': 'Stage Card',
+    'extensions': <String, dynamic>{'airi': airi},
+  },
+};
 
 Future<FakeChatClient> _pumpCard(
   WidgetTester tester,
@@ -27,14 +27,18 @@ Future<FakeChatClient> _pumpCard(
 }) async {
   final client = FakeChatClient();
   addTearDown(client.dispose);
-  client.onCall = onCall ?? ((action, payload) => RpcReply(
+  client.onCall =
+      onCall ??
+      ((action, payload) => RpcReply(
         action: action,
         ok: true,
         data: <String, dynamic>{'card': card},
       ));
   await tester.pumpWidget(
     MaterialApp(
-      home: Scaffold(body: ModelStage(client: client, cardId: 'card-1')),
+      home: Scaffold(
+        body: ModelStage(client: client, cardId: 'card-1'),
+      ),
     ),
   );
   await tester.pump();
@@ -44,9 +48,12 @@ Future<FakeChatClient> _pumpCard(
 
 void main() {
   testWidgets('a missing file asset is a loud, coded error', (tester) async {
-    await _pumpCard(tester, _cardWith(<String, dynamic>{
-      'live2d': <String, dynamic>{'source': 'file', 'file': ''},
-    }));
+    await _pumpCard(
+      tester,
+      _cardWith(<String, dynamic>{
+        'vrm': <String, dynamic>{'source': 'file', 'file': ''},
+      }),
+    );
 
     expect(find.byIcon(Icons.error_outline), findsOneWidget);
     expect(find.textContaining('Missing model asset'), findsOneWidget);
@@ -54,56 +61,99 @@ void main() {
     expect(find.text('No display model'), findsNothing);
   });
 
-  testWidgets('a url source that is not http(s) is an invalid asset', (tester) async {
-    await _pumpCard(tester, _cardWith(<String, dynamic>{
-      'vrm': <String, dynamic>{'source': 'url', 'url': 'gopher://host/m.vrm'},
-    }));
+  testWidgets('a url source that is not http(s) is an invalid asset', (
+    tester,
+  ) async {
+    await _pumpCard(
+      tester,
+      _cardWith(<String, dynamic>{
+        'vrm': <String, dynamic>{'source': 'url', 'url': 'gopher://host/m.vrm'},
+      }),
+    );
 
     expect(find.byIcon(Icons.error_outline), findsOneWidget);
     expect(find.textContaining('Invalid model asset'), findsOneWidget);
     expect(find.textContaining(DisplayModel.invalidAssetCode), findsOneWidget);
   });
 
-  testWidgets('an id-only display model is an unknown model kind', (tester) async {
-    final card = _cardWith(<String, dynamic>{
-      'displayModelId': 'live2d-test',
-    });
-    await _pumpCard(tester, card, onCall: (action, payload) => action == 'display-model.resolve'
-        ? RpcReply(action: action, ok: false, error: const RpcError(code: DisplayModel.unknownModelKindCode, message: 'Model kind is unresolved: unknown format in catalog.'))
-        : RpcReply(action: action, ok: true, data: <String, dynamic>{'card': card}));
+  testWidgets('an id-only display model is an unknown model kind', (
+    tester,
+  ) async {
+    final card = _cardWith(<String, dynamic>{'displayModelId': 'live2d-test'});
+    await _pumpCard(
+      tester,
+      card,
+      onCall: (action, payload) => action == 'display-model.resolve'
+          ? RpcReply(
+              action: action,
+              ok: false,
+              error: const RpcError(
+                code: DisplayModel.unknownModelKindCode,
+                message: 'Model kind is unresolved: unknown format in catalog.',
+              ),
+            )
+          : RpcReply(
+              action: action,
+              ok: true,
+              data: <String, dynamic>{'card': card},
+            ),
+    );
 
     expect(find.byIcon(Icons.error_outline), findsOneWidget);
     expect(find.textContaining('Model kind is unresolved'), findsOneWidget);
-    expect(find.textContaining(DisplayModel.unknownModelKindCode), findsOneWidget);
+    expect(
+      find.textContaining(DisplayModel.unknownModelKindCode),
+      findsOneWidget,
+    );
     expect(find.textContaining('No display model'), findsNothing);
   });
 
   testWidgets('the loud error carries a screen-reader label', (tester) async {
-    await _pumpCard(tester, _cardWith(<String, dynamic>{
-      'mmd': <String, dynamic>{'source': 'file', 'file': '  '},
-    }));
+    await _pumpCard(
+      tester,
+      _cardWith(<String, dynamic>{
+        'vrm': <String, dynamic>{'source': 'file', 'file': '  '},
+      }),
+    );
 
-    expect(find.bySemanticsLabel('Model stage error: Missing model asset: the card names a mmd model but no file or URL.'), findsOneWidget);
+    expect(
+      find.bySemanticsLabel(
+        'Model stage error: Missing model asset: the card names a vrm model but no file or URL.',
+      ),
+      findsOneWidget,
+    );
   });
 
-  testWidgets('a remote mmd reports the missing downloader', (tester) async {
-    await _pumpCard(tester, _cardWith(<String, dynamic>{
-      'mmd': <String, dynamic>{'source': 'url', 'url': 'https://example.com/m.pmx'},
-    }));
+  testWidgets('a remote VRM reports the missing downloader', (tester) async {
+    await _pumpCard(
+      tester,
+      _cardWith(<String, dynamic>{
+        'vrm': <String, dynamic>{
+          'source': 'url',
+          'url': 'https://example.com/m.vrm',
+        },
+      }),
+    );
 
     expect(find.byIcon(Icons.error_outline), findsOneWidget);
-    expect(find.text('Remote model assets need a downloader in this build.'), findsOneWidget);
+    expect(
+      find.text('Remote model assets need a downloader in this build.'),
+      findsOneWidget,
+    );
   });
 
-  testWidgets('a non-daemon load failure is named by its type, never inlined',
-      (tester) async {
+  testWidgets('a non-daemon load failure is named by its type, never inlined', (
+    tester,
+  ) async {
     final client = FakeChatClient();
     addTearDown(client.dispose);
     client.onCall = (action, payload) => throw StateError('secret socket text');
 
     await tester.pumpWidget(
       MaterialApp(
-        home: Scaffold(body: ModelStage(client: client, cardId: 'card-1')),
+        home: Scaffold(
+          body: ModelStage(client: client, cardId: 'card-1'),
+        ),
       ),
     );
     await tester.pump();

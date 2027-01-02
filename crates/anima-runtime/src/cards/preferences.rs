@@ -14,6 +14,7 @@ use super::{
     commit_card, parse_document, visit_members, CardError, CardRepo, RuntimeError, RuntimeHandle,
     StoredCard, WrappedCard, CARD_IMPORT_MAX_BYTES,
 };
+use crate::models::canonical_model_id;
 use crate::{settings::saved_section, RuntimeOwner, Services};
 
 /// The six semantic slots, in the order used by [`EmotionSettings::mappings`].
@@ -663,11 +664,14 @@ impl Preferences for EmotionPreferences {
         let acting_mappings = mappings(mirror)?;
         let mappings = mappings(primary)?;
         let settings = EmotionSettings {
-            model_id: calibration_model
-                .as_ref()
-                .or(display_model.as_ref())
-                .cloned()
-                .unwrap_or_else(|| "preset-live2d-2".to_owned()),
+            model_id: canonical_model_id(
+                calibration_model
+                    .as_ref()
+                    .or(display_model.as_ref())
+                    .map(String::as_str)
+                    .unwrap_or("preset-vrm-1"),
+            )
+            .to_owned(),
             mappings: std::array::from_fn(|i| {
                 mappings[i]
                     .as_ref()

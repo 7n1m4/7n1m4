@@ -60,7 +60,7 @@ fn register_texture_zero_dimensions_mints_id() {
 
     let mut events = Vec::<Event>::with_capacity(4);
     let registry = TextureRegistry::new(register, release, std::ptr::from_mut(&mut events).cast());
-    let mut backend = RenderBackend::create(kind::SPINE, registry);
+    let mut backend = RenderBackend::create(kind::VRM, registry);
     let id = backend
         .register_texture(0, 0)
         .expect("a 0x0 page must still mint a texture id");
@@ -112,7 +112,7 @@ fn release_texture_never_fails_even_for_unknown_id() {
 
     let mut events = Vec::<Event>::with_capacity(3);
     let registry = TextureRegistry::new(register, release, std::ptr::from_mut(&mut events).cast());
-    let mut backend = RenderBackend::create(kind::SPINE, registry);
+    let mut backend = RenderBackend::create(kind::VRM, registry);
     let known = backend.register_texture(32, 16).expect("register texture");
     assert_eq!(known, 57);
     backend
@@ -134,7 +134,7 @@ fn release_texture_never_fails_even_for_unknown_id() {
 
 #[test]
 fn mutating_ops_on_unknown_handle_return_error_codes() {
-    let mut backend = RenderBackend::create(kind::SPINE, stub_registry());
+    let mut backend = RenderBackend::create(kind::VRM, stub_registry());
     let h = bogus_handle();
     assert!(
         backend.set_options(h, "{}").is_err(),
@@ -158,7 +158,7 @@ fn mutating_ops_on_unknown_handle_return_error_codes() {
 
 #[test]
 fn query_ops_on_unknown_handle_return_error_codes() {
-    let mut backend = RenderBackend::create(kind::SPINE, stub_registry());
+    let mut backend = RenderBackend::create(kind::VRM, stub_registry());
     let h = bogus_handle();
     assert!(
         backend.get_lip_sync(h).is_err(),
@@ -184,7 +184,7 @@ fn query_ops_on_unknown_handle_return_error_codes() {
 
 #[test]
 fn dispose_unknown_handle_is_idempotent_ok() {
-    let mut backend = RenderBackend::create(kind::SPINE, stub_registry());
+    let mut backend = RenderBackend::create(kind::VRM, stub_registry());
     assert!(
         backend.dispose(bogus_handle()).is_ok(),
         "dispose of an unknown handle must be idempotent Ok"
@@ -193,38 +193,40 @@ fn dispose_unknown_handle_is_idempotent_ok() {
 
 #[test]
 fn load_nonexistent_path_returns_error() {
-    let mut backend = RenderBackend::create(kind::SPINE, stub_registry());
+    let mut backend = RenderBackend::create(kind::VRM, stub_registry());
     assert!(
-        backend.load("/nonexistent/model.bundle").is_err(),
-        "loading a missing bundle must fail"
+        backend.load("/nonexistent/model.vrm").is_err(),
+        "loading a missing model must fail"
     );
 }
 
 #[test]
-fn live2d_is_unavailable_without_cubism_sdk() {
-    let backend = RenderBackend::create(kind::LIVE2D, stub_registry());
+fn inochi2d_has_no_cpp_backend_and_reserved_kinds_are_never_created() {
+    let backend = RenderBackend::create(kind::INOCHI2D, stub_registry());
     assert!(
         !backend.is_available(),
-        "Live2D must report unavailable when the Cubism SDK is absent"
+        "Inochi2D is served by the Rust CPU driver, not the C ABI"
     );
+    for reserved in [1, 2, 3] {
+        assert!(
+            RenderBackend::try_create(reserved, stub_registry()).is_err(),
+            "reserved kind {reserved} must be rejected, never aliased to VRM"
+        );
+    }
 }
 
 #[test]
 fn kind_constants_match_backend_kind() {
     assert_eq!(kind::VRM, 0);
-    assert_eq!(kind::SPINE, 1);
-    assert_eq!(kind::MMD, 2);
-    assert_eq!(kind::LIVE2D, 3);
+    assert_eq!(kind::INOCHI2D, 4);
     assert_eq!(BackendKind::from_wire(kind::VRM), Some(BackendKind::Vrm));
     assert_eq!(
-        BackendKind::from_wire(kind::SPINE),
-        Some(BackendKind::Spine)
+        BackendKind::from_wire(kind::INOCHI2D),
+        Some(BackendKind::Inochi2D)
     );
-    assert_eq!(BackendKind::from_wire(kind::MMD), Some(BackendKind::Mmd));
-    assert_eq!(
-        BackendKind::from_wire(kind::LIVE2D),
-        Some(BackendKind::Live2d)
-    );
+    for reserved in [1, 2, 3, 5] {
+        assert_eq!(BackendKind::from_wire(reserved), None);
+    }
 }
 
 #[test]

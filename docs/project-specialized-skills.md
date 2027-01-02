@@ -78,7 +78,7 @@ The [direct delegation protocol](../AGENTS.md#11-direct-delegation) governs owne
 
 ### Stage and rendering
 
-- [anima-stage-rendering](../.agents/skills/anima-stage-rendering/SKILL.md) — Trace stage composition, stickers, cue overlays, visibility, offscreen PNG readiness, native workers, textures, portraits, Spine motion, lip sync and Live2D Cubism availability.
+- [anima-stage-rendering](../.agents/skills/anima-stage-rendering/SKILL.md) — Trace stage composition, stickers, cue overlays, visibility, offscreen PNG readiness, native workers, textures, portraits, VRM and Inochi2D avatars, lip sync and Tachie layers.
 - [anima-scenes-backgrounds](../.agents/skills/anima-scenes-backgrounds/SKILL.md) — Trace tint and image selection through runtime `scenes.rs`.
 - [anima-controlstrip-customizer](../.agents/skills/anima-controlstrip-customizer/SKILL.md) — Edit dock order and visibility, then verify the saved actions on stage.
 - [anima-model-customizer](../.agents/skills/anima-model-customizer/SKILL.md) — Edit catalog labels, outfit slots and effects without changing the selected character.
@@ -138,10 +138,10 @@ These identifiers remain searchable for readers of older documents. The guides n
 | `airi-daemon-rpc` | `anima-gateway-websocket-protocol` covers RPC migration, admission, consent, cancellation and safe errors. `anima-daemon-events` owns typed invalidations. |
 | `airi-director-orchestration` | `anima-prompt-builder-engine` covers scratchpad context and `anima-settings-ui` covers preferences. No autonomous Director or Production Studio was found. |
 | `airi-gemini-live-api` | Gemini Live is retired. Use `anima-voice-pipeline` for dictation and `anima-voice-pipeline` for spoken replies. Neither is a two-way call. |
-| `airi-generative-motion-vrma` | `anima-stage-rendering` covers playback such as MMD VMD. No VRMA naming in the tree provides a motion generator (the former channel `asset.rs` retired in w7380 Ra). |
+| `airi-generative-motion-vrma` | `anima-stage-rendering` covers VRM motion playback. No VRMA naming in the tree provides a motion generator (the former channel `asset.rs` retired in w7380 Ra); MMD/VMD playback is gone with the MMD backend. |
 | `airi-ipc-eventa` | Use `anima-gateway-websocket-protocol` to trace a former action to Rust or `anima-stage-rendering` for in-process drawing. Eventa IPC is retired. |
 | `airi-jev-decision-engine` | See `anima-provider-system` for supported inference routes. No dedicated Jev classifier was found. |
-| `airi-live2d-dsl-interpreter` | `anima-stage-rendering` preserves the former VM and `change_cos` history. The licensed native backend does not execute DSL commands. |
+| `airi-live2d-dsl-interpreter` | `anima-stage-rendering` preserves the former VM and `change_cos` history. Live2D itself is purged; see [Open Avatar Stage](./design-vrm-only-build.md) for the current formats. |
 | `airi-memory-consolidation-dreaming` | Use `anima-memory-core` for records and `anima-prompt-builder-engine` for compaction. No autonomous dreaming worker was found. |
 | `airi-memory-image-journal` | A composer tool name survives. No dedicated image journal service was found. Use `anima-scenes-backgrounds` for stage images or `anima-memory-core` for text. |
 | `airi-memory-lifetime` | `anima-prompt-builder-engine` covers lifetime text consumed by chat and grounding. No artifact generation pipeline was found. |
@@ -164,7 +164,7 @@ These are expected routing decisions for review. They do not measure harness acc
 | --- | --- | --- |
 | “Continue one pending Flutter-to-Rune parity case.” | `anima-wave-parity` | Follow the selected ledger case end to end with its domain guide; retain coordinator-only gates and separate commit authorization. |
 | “Where does this daemon RPC land in Rune?” | `anima-gateway-websocket-protocol` | Recover the action and permission checks, then follow the owning feature. Route local profile lock failures to `anima-app-entry-wiring`. |
-| “Does a Live2D `change_cos` command load a new model?” | `anima-stage-rendering` | Distinguish retired host callbacks from native loading and the Cubism Core gate. |
+| “Does a Live2D `change_cos` command load a new model?” | `anima-stage-rendering` | Distinguish retired host callbacks from the purged Live2D backend; VRM, Inochi2D and Tachie are the current formats. |
 | “Chat accepted the turn, but the transcript stopped updating.” | `anima-daemon-events` | Check subscription and snapshot reconciliation, then follow the active turn in `anima-chat-pipeline`. |
 | “Stop ends the text stream but speech keeps playing.” | `anima-chat-pipeline` | Trace cancellation to the queue. If it arrived, check intent and PCM cleanup in `anima-voice-pipeline`. |
 | “A thinking phrase talks over the first reply.” | `anima-conversational-pacing` | Check the handoff decision before investigating playback order in `anima-voice-pipeline`. |

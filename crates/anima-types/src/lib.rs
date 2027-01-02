@@ -3,7 +3,7 @@
 //! Transport-neutral values shared by the legacy channel and the in-process
 //! application runtime.
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 
 /// Map any connection failure to the one generic, bounded user-safe message.
@@ -32,23 +32,49 @@ pub use provider::{
 };
 
 /// Format of a catalog asset.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CatalogFormat {
     /// VRM model.
     Vrm,
-    /// Live2D zip archive.
-    Live2dZip,
-    /// Live2D directory.
-    Live2dDirectory,
-    /// Spine zip archive.
-    SpineZip,
-    /// PMX zip archive.
-    PmxZip,
-    /// PMX directory.
-    PmxDirectory,
-    /// PMD model.
-    Pmd,
+    /// Inochi2D model.
+    Inochi2d,
+}
+
+impl Serialize for CatalogFormat {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(match self {
+            Self::Vrm => "vrm",
+            Self::Inochi2d => "inochi2d",
+        })
+    }
+}
+
+impl<'de> Deserialize<'de> for CatalogFormat {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct FormatVisitor;
+
+        impl<'de> serde::de::Visitor<'de> for FormatVisitor {
+            type Value = CatalogFormat;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a model format name")
+            }
+
+            fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<CatalogFormat, E> {
+                // Retired renderer formats stay readable as VRM so a saved
+                // catalog row never fails to load; the canonical name is
+                // written back only on an explicit save.
+                Ok(match value {
+                    "vrm" | "live2d-zip" | "live2d-directory" | "spine-zip" | "pmx-zip"
+                    | "pmx-directory" | "pmd" => CatalogFormat::Vrm,
+                    "inochi2d" => CatalogFormat::Inochi2d,
+                    _ => return Err(E::unknown_variant(value, &["vrm", "inochi2d"])),
+                })
+            }
+        }
+
+        deserializer.deserialize_str(FormatVisitor)
+    }
 }
 
 /// Descriptor of a catalog entry.

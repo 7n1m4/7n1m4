@@ -1453,20 +1453,20 @@ async fn explicit_model_and_background_selections_preserve_mirrors_and_restart()
         .await
         .unwrap();
     let selected = handle
-        .set_card_model(&original.id, "spine", "/private fixture/actor.json")
+        .set_card_model(&original.id, "inochi2d", "/private fixture/actor.inp")
         .await
         .unwrap();
     let selected_doc: Value = serde_json::from_str(&selected.document).unwrap();
     for pointer in ["/extensions/airi", "/data/extensions/airi"] {
         let airi = selected_doc.pointer(pointer).unwrap();
         assert_eq!(
-            airi["spine"],
-            json!({"source": "file", "file": "/private fixture/actor.json"})
+            airi["inochi2d"],
+            json!({"source": "file", "file": "/private fixture/actor.inp"})
         );
         assert_eq!(airi["displayModelId"], "");
         assert_eq!(airi["active_state"]["displayModelId"], "");
         assert_eq!(airi["modules"]["displayModelId"], "");
-        for stale in ["vrm", "live2d", "mmd", "tachie"] {
+        for stale in ["vrm", "tachie"] {
             assert!(airi.get(stale).is_none());
         }
     }
@@ -1485,7 +1485,7 @@ async fn explicit_model_and_background_selections_preserve_mirrors_and_restart()
     let selected_doc: Value = serde_json::from_str(&selected.document).unwrap();
     for pointer in ["/extensions/airi", "/data/extensions/airi"] {
         let airi = selected_doc.pointer(pointer).unwrap();
-        for kind in ["vrm", "live2d", "mmd", "spine", "tachie"] {
+        for kind in ["vrm", "inochi2d", "tachie"] {
             assert!(airi.get(kind).is_none());
         }
         assert_eq!(airi["displayModelId"], "catalog-model");

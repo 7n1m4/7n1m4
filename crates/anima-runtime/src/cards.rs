@@ -351,7 +351,7 @@ impl RuntimeHandle {
     }
 
     /// Save a user-selected local model descriptor without opening or loading
-    /// the file. Supported kinds are `vrm`, `live2d`, `mmd`, `spine`, and `tachie`.
+    /// the file. Supported kinds are `vrm`, `inochi2d`, and `tachie`.
     ///
     /// Replace stale inline descriptors in both AIRI mirrors and clear catalog
     /// selection from `active_state` and `modules`. Paths are stored exactly as
@@ -666,7 +666,7 @@ fn listing_name(name: &str) -> Result<String, CardError> {
     }
 }
 
-const MODEL_KINDS: [&str; 5] = ["vrm", "live2d", "mmd", "spine", "tachie"];
+const MODEL_KINDS: [&str; 3] = ["vrm", "inochi2d", "tachie"];
 
 type Fields = Vec<(&'static str, Edit)>;
 

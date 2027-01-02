@@ -2,11 +2,11 @@
 
 //! Runtime ownership of the stage/rendering settings sections: malformed stored
 //! JSON fails closed without overwriting it, typed maps and catalogs round-trip
-//! with unknown extensions preserved, and non-finite numbers are rejected.
+//! with unknown extensions preserved.
 
 use anima_core::settings::{
-    GeneralSettings, Live2dSettings, PositionScale, PositioningSettings, SettingsSection,
-    SpineSettings, StageModelSettings, StageWindowSettings,
+    GeneralSettings, PositionScale, PositioningSettings, SettingsSection, StageModelSettings,
+    StageWindowSettings,
 };
 use anima_runtime::settings::SettingsError;
 use anima_runtime::{ProfilePaths, Runtime};
@@ -54,7 +54,6 @@ fn stored(paths: &ProfilePaths, key: &str) -> Value {
 #[tokio::test]
 async fn stage_sections_fail_closed_on_wrong_types_and_leave_storage_unchanged() {
     for (key, broken) in [
-        (Live2dSettings::KEY, r#"{"live2dShadowEnabled":"yes"}"#),
         (
             StageWindowSettings::KEY,
             r#"{"visible":"true","extra":"keep-window"}"#,
@@ -63,7 +62,6 @@ async fn stage_sections_fail_closed_on_wrong_types_and_leave_storage_unchanged()
             PositioningSettings::KEY,
             r#"{"models":"not-a-map","extra":"keep-positioning"}"#,
         ),
-        (SpineSettings::KEY, r#"{"scalePos":42}"#),
         (
             StageModelSettings::KEY,
             r#"{"modelId":"vrm-1","catalog":"nope"}"#,
@@ -74,10 +72,8 @@ async fn stage_sections_fail_closed_on_wrong_types_and_leave_storage_unchanged()
         let handle = runtime.handle();
         seed(&paths, key, broken);
         let read = match key {
-            Live2dSettings::KEY => handle.settings::<Live2dSettings>().await.err(),
             StageWindowSettings::KEY => handle.settings::<StageWindowSettings>().await.err(),
             PositioningSettings::KEY => handle.settings::<PositioningSettings>().await.err(),
-            SpineSettings::KEY => handle.settings::<SpineSettings>().await.err(),
             _ => handle.settings::<StageModelSettings>().await.err(),
         };
         assert!(
@@ -101,10 +97,6 @@ async fn stage_sections_fail_closed_on_wrong_types_and_leave_storage_unchanged()
         };
         seed(&paths, sibling.0, sibling.1);
         let update = match key {
-            Live2dSettings::KEY => handle
-                .update::<Live2dSettings>(|s| s.live2d_max_fps = 30)
-                .await
-                .map(|_| ()),
             StageWindowSettings::KEY => handle
                 .update::<StageWindowSettings>(|s| s.visible = true)
                 .await
@@ -113,10 +105,6 @@ async fn stage_sections_fail_closed_on_wrong_types_and_leave_storage_unchanged()
                 .update::<PositioningSettings>(|s| {
                     s.models.insert("z".into(), PositionScale::default());
                 })
-                .await
-                .map(|_| ()),
-            SpineSettings::KEY => handle
-                .update::<SpineSettings>(|s| s.render_scale = 2.0)
                 .await
                 .map(|_| ()),
             _ => handle
@@ -200,47 +188,42 @@ async fn stage_typed_sections_preserve_maps_catalogs_defaults_and_unknown_extens
     assert_eq!(models.model_id, "vrm-1");
     assert_eq!(models.catalog.len(), 2);
 
-    // An absent placement reads as the typed default.
-    handle
-        .update::<SpineSettings>(|spine| spine.render_scale = 2.0)
-        .await
-        .unwrap();
-    let spine = handle.settings::<SpineSettings>().await.unwrap();
-    assert_eq!(spine.scale_pos, PositionScale::default());
-    // A seeded placement keeps unknown nested keys across a typed edit
-    // (legacy scalePos editor case).
+    // A seeded placement keeps unknown nested keys across a typed edit.
     seed(
         &paths,
-        SpineSettings::KEY,
-        r#"{"scalePos":{"x":1.0,"y":2.0,"scale":3.0,"note":"keep"}}"#,
+        PositioningSettings::KEY,
+        r#"{"models":{"a":{"x":1.0,"y":2.0,"scale":3.0,"note":"keep"}}}"#,
     );
     handle
-        .update::<SpineSettings>(|spine| {
-            spine.scale_pos = PositionScale {
-                x: 5.0,
-                y: -3.0,
-                scale: 2.0,
-            };
+        .update::<PositioningSettings>(|positioning| {
+            positioning.models.insert(
+                "a".into(),
+                PositionScale {
+                    x: 5.0,
+                    y: -3.0,
+                    scale: 2.0,
+                },
+            );
         })
         .await
         .unwrap();
-    let saved = stored(&paths, SpineSettings::KEY);
-    assert_eq!(saved["scalePos"]["x"], 5.0);
-    assert_eq!(saved["scalePos"]["y"], -3.0);
-    assert_eq!(saved["scalePos"]["scale"], 2.0);
-    assert_eq!(saved["scalePos"]["note"], "keep");
+    let saved = stored(&paths, PositioningSettings::KEY);
+    assert_eq!(saved["models"]["a"]["x"], 5.0);
+    assert_eq!(saved["models"]["a"]["y"], -3.0);
+    assert_eq!(saved["models"]["a"]["scale"], 2.0);
+    assert_eq!(saved["models"]["a"]["note"], "keep");
 
     // An explicit null is not a placement and fails closed.
-    seed(&paths, SpineSettings::KEY, r#"{"scalePos":null}"#);
+    seed(&paths, PositioningSettings::KEY, r#"{"models":null}"#);
     assert!(matches!(
-        handle.settings::<SpineSettings>().await,
+        handle.settings::<PositioningSettings>().await,
         Err(SettingsError::Storage)
     ));
     runtime.shutdown().await.unwrap();
 }
 
 #[tokio::test]
-async fn stage_numeric_settings_retain_finite_values_and_reject_invalid_types_or_nonfinite() {
+async fn stage_numeric_settings_retain_finite_values_and_reject_invalid_types() {
     let (_directory, paths) = profile();
     let runtime = open(&paths).await;
     let handle = runtime.handle();
@@ -248,52 +231,53 @@ async fn stage_numeric_settings_retain_finite_values_and_reject_invalid_types_or
     // The runtime stores finite out-of-range numbers verbatim; range clamping
     // is the native renderer's responsibility, not an editor rewrite.
     handle
-        .update::<SpineSettings>(|spine| {
-            spine.scale_pos = PositionScale {
-                x: 200_000.0,
-                y: -200_000.0,
-                scale: 99.0,
-            };
-            spine.render_scale = 999.0;
-            spine.max_fps = 999_999;
+        .update::<PositioningSettings>(|positioning| {
+            positioning.models.insert(
+                "hero".into(),
+                PositionScale {
+                    x: 200_000.0,
+                    y: -200_000.0,
+                    scale: 99.0,
+                },
+            );
         })
         .await
         .unwrap();
-    let saved = stored(&paths, SpineSettings::KEY);
-    assert_eq!(saved["scalePos"]["x"], 200_000.0);
-    assert_eq!(saved["scalePos"]["y"], -200_000.0);
-    assert_eq!(saved["scalePos"]["scale"], 99.0);
-    assert_eq!(saved["renderScale"], 999.0);
-    assert_eq!(saved["maxFps"], 999_999);
+    let saved = stored(&paths, PositioningSettings::KEY);
+    assert_eq!(saved["models"]["hero"]["x"], 200_000.0);
+    assert_eq!(saved["models"]["hero"]["y"], -200_000.0);
+    assert_eq!(saved["models"]["hero"]["scale"], 99.0);
 
-    // Zero and integral values stay numeric, not strings.
+    // Zero values stay numeric, not strings.
     handle
-        .update::<SpineSettings>(|spine| spine.render_scale = 0.0)
+        .update::<PositioningSettings>(|positioning| {
+            positioning.models.get_mut("hero").unwrap().scale = 0.0;
+        })
         .await
         .unwrap();
-    let saved = stored(&paths, SpineSettings::KEY);
-    assert_eq!(saved["renderScale"], 0.0);
-    assert!(saved["renderScale"].is_number());
+    let saved = stored(&paths, PositioningSettings::KEY);
+    assert_eq!(saved["models"]["hero"]["scale"], 0.0);
+    assert!(saved["models"]["hero"]["scale"].is_number());
 
-    // Wrong typed shapes and non-finite updates fail closed and leave the
-    // persisted value untouched.
-    assert!(serde_json::from_value::<SpineSettings>(json!({"mixDuration": "abc"})).is_err());
-    assert!(serde_json::from_value::<Live2dSettings>(json!({"live2dMaxFps": -5})).is_err());
-    let original = raw(&paths, SpineSettings::KEY).unwrap();
+    // Wrong typed shapes fail closed and leave the persisted value untouched.
+    assert!(serde_json::from_value::<PositionScale>(json!({"scale": "big"})).is_err());
+    let original = raw(&paths, PositioningSettings::KEY).unwrap();
     let error = handle
-        .update::<SpineSettings>(|spine| spine.render_scale = f64::INFINITY)
+        .update::<PositioningSettings>(|positioning| {
+            positioning.models.get_mut("hero").unwrap().scale = f64::INFINITY;
+        })
         .await
         .unwrap_err();
     assert!(matches!(error, SettingsError::Invalid));
     assert_eq!(
-        raw(&paths, SpineSettings::KEY).as_deref(),
+        raw(&paths, PositioningSettings::KEY).as_deref(),
         Some(original.as_str())
     );
 
     // An unparseable numeric text is not mistaken for a saved value.
-    seed(&paths, Live2dSettings::KEY, r#"{"live2dFollowSpeed":"-"}"#);
+    seed(&paths, PositioningSettings::KEY, r#"{"models":{"a":{"x":"-"}}}"#);
     assert!(matches!(
-        handle.settings::<Live2dSettings>().await,
+        handle.settings::<PositioningSettings>().await,
         Err(SettingsError::Storage)
     ));
     runtime.shutdown().await.unwrap();

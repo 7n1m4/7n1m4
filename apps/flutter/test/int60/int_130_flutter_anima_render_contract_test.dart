@@ -90,19 +90,16 @@ void main() {
       expect(kAnimaRenderNoTexture, 4294967295);
     });
 
-    test(
-      'the channel name for every model kind is prefix + kind',
-      () {
-        for (final kind in <String>['vrm', 'spine', 'mmd', 'live2d']) {
-          final channelName = '$kAnimaRenderChannelPrefix$kind';
-          expect(
-            channelName,
-            'org.moeru.airi/anima/model/$kind',
-            reason: 'the frozen channel contract must not drift',
-          );
-        }
-      },
-    );
+    test('the channel name for the VRM kind is prefix + kind', () {
+      for (final kind in <String>['vrm']) {
+        final channelName = '$kAnimaRenderChannelPrefix$kind';
+        expect(
+          channelName,
+          'org.moeru.airi/anima/model/$kind',
+          reason: 'the frozen channel contract must not drift',
+        );
+      }
+    });
   });
 
   group('method-channel calls and options serialization', () {
@@ -143,82 +140,91 @@ void main() {
       expect(args.containsKey('maxFps'), isFalse);
     });
 
-    test('playMotion serializes loop as -1/1/0 and clamps motion options',
-        () async {
-      final backend = backendFor('vrm', (call) async => null);
+    test(
+      'playMotion serializes loop as -1/1/0 and clamps motion options',
+      () async {
+        final backend = backendFor('vrm', (call) async => null);
 
-      await backend.playMotion(
-        const NativeModelHandle('h-int130', textureId: 42),
-        'wave',
-      );
-      await backend.playMotion(
-        const NativeModelHandle('h-int130', textureId: 42),
-        'wave',
-        loop: true,
-        crossfadeSeconds: 0.25,
-        timeScale: 1.5,
-      );
-      await backend.playMotion(
-        const NativeModelHandle('h-int130', textureId: 42),
-        'wave',
-        loop: false,
-      );
+        await backend.playMotion(
+          const NativeModelHandle('h-int130', textureId: 42),
+          'wave',
+        );
+        await backend.playMotion(
+          const NativeModelHandle('h-int130', textureId: 42),
+          'wave',
+          loop: true,
+          crossfadeSeconds: 0.25,
+          timeScale: 1.5,
+        );
+        await backend.playMotion(
+          const NativeModelHandle('h-int130', textureId: 42),
+          'wave',
+          loop: false,
+        );
 
-      expect(calls.map((call) => call.method),
-          List.filled(3, 'playMotion'));
-      final first = calls[0].arguments as Map<dynamic, dynamic>;
-      expect(first['handle'], 'h-int130');
-      expect(first['name'], 'wave');
-      expect(first['loopMode'], -1, reason: 'no loop argument stays -1');
-      expect(first['crossfadeSeconds'], 0.5, reason: 'default crossfade');
-      expect(first['timeScale'], 1.0);
-      final looping = calls[1].arguments as Map<dynamic, dynamic>;
-      expect(looping['loopMode'], 1);
-      expect(looping['crossfadeSeconds'], 0.25);
-      expect(looping['timeScale'], 1.5);
-      final stopped = calls[2].arguments as Map<dynamic, dynamic>;
-      expect(stopped['loopMode'], 0);
-    });
+        expect(calls.map((call) => call.method), List.filled(3, 'playMotion'));
+        final first = calls[0].arguments as Map<dynamic, dynamic>;
+        expect(first['handle'], 'h-int130');
+        expect(first['name'], 'wave');
+        expect(first['loopMode'], -1, reason: 'no loop argument stays -1');
+        expect(first['crossfadeSeconds'], 0.5, reason: 'default crossfade');
+        expect(first['timeScale'], 1.0);
+        final looping = calls[1].arguments as Map<dynamic, dynamic>;
+        expect(looping['loopMode'], 1);
+        expect(looping['crossfadeSeconds'], 0.25);
+        expect(looping['timeScale'], 1.5);
+        final stopped = calls[2].arguments as Map<dynamic, dynamic>;
+        expect(stopped['loopMode'], 0);
+      },
+    );
 
-    test('playMotion clamps crossfade and timeScale to their ceilings',
-        () async {
-      final backend = backendFor('vrm', (call) async => null);
+    test(
+      'playMotion clamps crossfade and timeScale to their ceilings',
+      () async {
+        final backend = backendFor('vrm', (call) async => null);
 
-      await backend.playMotion(
-        const NativeModelHandle('h-int130', textureId: 42),
-        'wave',
-        crossfadeSeconds: 999,
-        timeScale: 999,
-      );
+        await backend.playMotion(
+          const NativeModelHandle('h-int130', textureId: 42),
+          'wave',
+          crossfadeSeconds: 999,
+          timeScale: 999,
+        );
 
-      final args = calls.single.arguments as Map<dynamic, dynamic>;
-      expect(args['crossfadeSeconds'], 60, reason: 'crossfade ceiling');
-      expect(args['timeScale'], 100, reason: 'timeScale ceiling');
-    });
+        final args = calls.single.arguments as Map<dynamic, dynamic>;
+        expect(args['crossfadeSeconds'], 60, reason: 'crossfade ceiling');
+        expect(args['timeScale'], 100, reason: 'timeScale ceiling');
+      },
+    );
 
     test('setOptions serializes options and extracts maxFps for the native '
         'rate limiter', () async {
-      final backend = backendFor('live2d', (call) async => null,
-          backendKind: ModelKind.live2d);
+      final backend = backendFor(
+        'vrm',
+        (call) async => null,
+        backendKind: ModelKind.vrm,
+      );
 
       await backend.setOptions(
         const NativeModelHandle('h-int130', textureId: 42),
-        <String, dynamic>{'live2dMaxFps': 30, 'idle': true},
+        <String, dynamic>{'maxFps': 30, 'idle': true},
       );
 
       expect(calls.single.method, 'setOptions');
       final args = calls.single.arguments as Map<dynamic, dynamic>;
       expect(args['handle'], 'h-int130');
       expect(jsonDecode(args['optionsJson'] as String), <String, dynamic>{
-        'live2dMaxFps': 30,
+        'maxFps': 30,
         'idle': true,
       });
       expect(args['maxFps'], 30);
     });
 
-    test('setOptions omits maxFps when neither fps key is present', () async {
-      final backend = backendFor('spine', (call) async => null,
-          backendKind: ModelKind.spine);
+    test('setOptions omits maxFps when no fps key is present', () async {
+      final backend = backendFor(
+        'vrm',
+        (call) async => null,
+        backendKind: ModelKind.vrm,
+      );
 
       await backend.setOptions(
         const NativeModelHandle('h-int130', textureId: 42),
@@ -331,20 +337,25 @@ void main() {
   });
 
   group('error surfaces', () {
-    test('a non-positive or sentinel textureId fails the load loudly',
-        () async {
-      final backend = backendFor('vrm', (call) async {
-        return <String, dynamic>{'handle': 'h-int130', 'textureId': 0};
-      });
+    test(
+      'a non-positive or sentinel textureId fails the load loudly',
+      () async {
+        final backend = backendFor('vrm', (call) async {
+          return <String, dynamic>{'handle': 'h-int130', 'textureId': 0};
+        });
 
-      await expectLater(
-        backend.load(_asset),
-        throwsA(
-          isA<ModelBackendException>()
-              .having((error) => error.code, 'code', 'invalid-texture'),
-        ),
-      );
-    });
+        await expectLater(
+          backend.load(_asset),
+          throwsA(
+            isA<ModelBackendException>().having(
+              (error) => error.code,
+              'code',
+              'invalid-texture',
+            ),
+          ),
+        );
+      },
+    );
 
     test('an empty handle fails the load with invalid-handle', () async {
       final backend = backendFor('vrm', (call) async {
@@ -354,30 +365,35 @@ void main() {
       await expectLater(
         backend.load(_asset),
         throwsA(
-          isA<ModelBackendException>()
-              .having((error) => error.code, 'code', 'invalid-handle'),
+          isA<ModelBackendException>().having(
+            (error) => error.code,
+            'code',
+            'invalid-handle',
+          ),
         ),
       );
     });
 
-    test('a PlatformException is surfaced as a typed ModelBackendException',
-        () async {
-      final backend = backendFor('vrm', (call) async {
-        throw PlatformException(
-          code: 'decode-failed',
-          message: 'VRM parse error',
+    test(
+      'a PlatformException is surfaced as a typed ModelBackendException',
+      () async {
+        final backend = backendFor('vrm', (call) async {
+          throw PlatformException(
+            code: 'decode-failed',
+            message: 'VRM parse error',
+          );
+        });
+
+        await expectLater(
+          backend.load(_asset),
+          throwsA(
+            isA<ModelBackendException>()
+                .having((error) => error.code, 'code', 'decode-failed')
+                .having((error) => error.message, 'message', 'VRM parse error'),
+          ),
         );
-      });
-
-      await expectLater(
-        backend.load(_asset),
-        throwsA(
-          isA<ModelBackendException>()
-              .having((error) => error.code, 'code', 'decode-failed')
-              .having((error) => error.message, 'message', 'VRM parse error'),
-        ),
-      );
-    });
+      },
+    );
 
     test('dispose is idempotent: invalid-handle is swallowed, other codes '
         'surface', () async {
@@ -385,9 +401,7 @@ void main() {
         throw PlatformException(code: 'invalid-handle');
       });
 
-      await backend.dispose(
-        const NativeModelHandle('h-int130', textureId: 42),
-      );
+      await backend.dispose(const NativeModelHandle('h-int130', textureId: 42));
       expect(calls.single.method, 'dispose');
 
       final failing = backendFor('vrm', (call) async {
@@ -396,8 +410,11 @@ void main() {
       await expectLater(
         failing.dispose(const NativeModelHandle('h-int130', textureId: 42)),
         throwsA(
-          isA<ModelBackendException>()
-              .having((error) => error.code, 'code', 'gpu-lost'),
+          isA<ModelBackendException>().having(
+            (error) => error.code,
+            'code',
+            'gpu-lost',
+          ),
         ),
       );
     });

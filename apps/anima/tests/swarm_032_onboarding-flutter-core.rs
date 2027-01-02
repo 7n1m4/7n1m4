@@ -306,7 +306,7 @@ fn fresh_casual_setup_shows_six_active_modules_and_keeps_starter_choices_unset()
     assert_eq!(cards[0].name, "ReLU");
     let document: serde_json::Value = serde_json::from_str(&cards[0].document).unwrap();
     let airi = &document["data"]["extensions"]["airi"];
-    assert_eq!(airi["modules"]["displayModelId"], "preset-live2d-2");
+    assert_eq!(airi["modules"]["displayModelId"], "preset-vrm-1");
     assert_eq!(airi["acting"]["pacing"]["enabled"], true);
     assert_eq!(airi["generation"]["known"]["allowedTools"], json!([]));
 }
@@ -418,13 +418,13 @@ fn invalid_delay_and_returning_to_thinking_preserve_the_manual_override() {
 fn restored_archetypes_and_preset_changes_reset_only_their_bound_fields() {
     let executor = tokio::runtime::Runtime::new().unwrap();
     for (restored, selected, canonical, vessel, expected, observing) in [
-        ("", "casual", "casual", None, "preset-live2d-2", false),
+        ("", "casual", "casual", None, "preset-vrm-1", false),
         (
             "performer",
             "swiss-army",
             "swiss-army",
             Some(json!("")),
-            "preset-live2d-2",
+            "preset-vrm-1",
             true,
         ),
         (
@@ -448,16 +448,16 @@ fn restored_archetypes_and_preset_changes_reset_only_their_bound_fields() {
             "roommate",
             "casual",
             None,
-            "preset-live2d-2",
+            "preset-vrm-1",
             true,
         ),
-        ("casual", "muse", "casual", None, "preset-live2d-2", false),
+        ("casual", "muse", "casual", None, "preset-vrm-1", false),
         (
             "casual",
             "muse",
             "casual",
             Some(json!("")),
-            "preset-live2d-2",
+            "preset-vrm-1",
             false,
         ),
         (
@@ -465,7 +465,7 @@ fn restored_archetypes_and_preset_changes_reset_only_their_bound_fields() {
             "muse",
             "casual",
             Some(json!(42)),
-            "preset-live2d-2",
+            "preset-vrm-1",
             false,
         ),
     ] {

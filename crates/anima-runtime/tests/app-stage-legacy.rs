@@ -333,8 +333,8 @@ async fn display_model_catalog_persists_order_and_rejects_invalid_updates_withou
         }))
         .unwrap(),
         serde_json::from_value(json!({
-            "id": "l2d-int118", "name": "Live2D", "format": "live2d-zip", "source": "file",
-            "file": "/tmp/live2d.zip", "url": ""
+            "id": "l2d-int118", "name": "Inochi2D", "format": "inochi2d", "source": "file",
+            "file": "/tmp/inochi2d.inp", "url": ""
         }))
         .unwrap(),
     ];
@@ -359,7 +359,7 @@ async fn display_model_catalog_persists_order_and_rejects_invalid_updates_withou
     assert_eq!(saved.catalog[0].name, "Resolve VRM");
     assert_eq!(
         saved.catalog[1].format,
-        anima_types::CatalogFormat::Live2dZip
+        anima_types::CatalogFormat::Inochi2d
     );
 
     // Invalid descriptors and wrong-typed updates must never replace the catalog.

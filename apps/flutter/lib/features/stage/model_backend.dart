@@ -53,7 +53,7 @@ class ModelLoadProgress {
   }
 }
 
-/// Adapter to one platform model renderer (VRM, Spine, MMD, Live2D).
+/// Adapter to one platform model renderer (VRM).
 abstract class ModelBackend {
   const ModelBackend();
 
@@ -153,10 +153,7 @@ class UnavailableModelBackend extends ModelBackend {
   }) async {
     throw ModelBackendException(
       'runtime-unavailable',
-      blocker == ModelRuntimeBlocker.cubismLicense
-          ? 'Live2D needs a user-fetched Cubism Core; the runtime is not '
-                'available in this build.'
-          : 'The native renderer for ${kind.name} is not available in this build.',
+      'The native renderer for ${kind.name} is not available in this build.',
     );
   }
 

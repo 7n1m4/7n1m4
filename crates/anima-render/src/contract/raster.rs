@@ -1,13 +1,12 @@
 // SPDX-License-Identifier: MIT
-//! Shared CPU rasterisation core for the CPU-shaded drivers (VRM and MMD).
+//! Shared CPU rasterisation core for the CPU-shaded drivers.
 //!
-//! Both drivers z-buffer posed triangles into an RGBA8 output page with the
-//! same orthographic front projection and barycentric fill; they differ only
-//! in where vertex attributes come from and how a fragment is shaded. This
-//! module owns the common loop ([`rasterize_primitive`]), the framebuffer
-//! ([`RasterTarget`]), and the base-colour sampling both shading models
-//! share. Per-format shading (`shade_fragment` in `vrm_native::raster` and
-//! `mmd_native::raster`) stays with its driver.
+//! Drivers z-buffer posed triangles into an RGBA8 output page with the same
+//! orthographic front projection and barycentric fill; they differ only in
+//! where vertex attributes come from and how a fragment is shaded. This module
+//! owns the common loop ([`rasterize_primitive`]), the framebuffer
+//! ([`RasterTarget`]), and base-colour sampling. Per-format shading
+//! (`shade_fragment` in `vrm_native::raster`) stays with its driver.
 
 /// A tightly packed RGBA8 image.
 #[derive(Debug, Clone, PartialEq, Eq)]

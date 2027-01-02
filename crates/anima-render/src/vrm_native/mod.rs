@@ -2160,12 +2160,13 @@ mod tdd_w144_tests {
             BackendKind::from_wire(BackendKind::Vrm.to_wire()),
             Some(BackendKind::Vrm)
         );
-        // Neighbouring kinds must not alias onto Vrm, and out-of-range wire
-        // values must fail loudly (None) instead of guessing a format.
-        assert_eq!(BackendKind::from_wire(1), Some(BackendKind::Spine));
-        assert_eq!(BackendKind::from_wire(2), Some(BackendKind::Mmd));
-        assert_eq!(BackendKind::from_wire(3), Some(BackendKind::Live2d));
-        assert_eq!(BackendKind::from_wire(4), None);
+        // Reserved 1-3 never alias onto Vrm, and out-of-range wire values
+        // must fail loudly (None) instead of guessing a format.
+        assert_eq!(BackendKind::from_wire(1), None);
+        assert_eq!(BackendKind::from_wire(2), None);
+        assert_eq!(BackendKind::from_wire(3), None);
+        assert_eq!(BackendKind::from_wire(4), Some(BackendKind::Inochi2D));
+        assert_eq!(BackendKind::from_wire(5), None);
         assert_eq!(BackendKind::from_wire(-1), None);
     }
 

@@ -19,7 +19,6 @@ ui-test = ["rune/devtools", "dep:tempfile"]
 whisper-local = ["anima-runtime/whisper-local"]
 kokoro = ["anima-runtime/kokoro"]
 local-llm = ["anima-runtime/local-llm"]
-live2d = ["anima-render/live2d"]
 
 [dependencies]
 anima-runtime = { path = "../../crates/anima-runtime" }

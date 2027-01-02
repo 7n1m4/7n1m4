@@ -118,10 +118,9 @@ Map<String, dynamic> _request(_Harness harness, String action) {
 }
 
 /// Answer every pending `settings.get` the surface issued at mount/reload
-/// with an empty section. NativeModelSurface awaits `settings/spine|mmd|
-/// live2d` + `settings/positioning` before load (fail-soft defaults apply),
-/// so the scripted daemon must reply or the load never starts and the RPC
-/// timeout timers leak past test end.
+/// with an empty section. NativeModelSurface awaits `settings/positioning`
+/// before load (fail-soft defaults apply), so the scripted daemon must reply
+/// or the load never starts and the RPC timeout timers leak past test end.
 void _replySettingsGets(_Harness harness) {
   for (final frame in harness.transport.sent) {
     final decoded = jsonDecode(frame) as Map<String, dynamic>;
@@ -132,9 +131,7 @@ void _replySettingsGets(_Harness harness) {
         'type': 'rpc',
         'action': 'settings.get',
         'ok': true,
-        'data': <String, dynamic>{
-          'settings': <String, dynamic>{},
-        },
+        'data': <String, dynamic>{'settings': <String, dynamic>{}},
         'id': id,
       }),
     );
@@ -223,8 +220,10 @@ void main() {
       _replySettingsGets(harness);
       await tester.pump();
       await tester.pump();
-      final surface = tester.widget<NativeModelSurface>(find.byType(NativeModelSurface));
-      expect(surface.model.kind, ModelKind.live2d);
+      final surface = tester.widget<NativeModelSurface>(
+        find.byType(NativeModelSurface),
+      );
+      expect(surface.model.kind, ModelKind.vrm);
       expect(surface.model.asset?.value, descriptor['file']);
       expect(find.text('No display model'), findsNothing);
     },
@@ -316,11 +315,16 @@ void main() {
         ),
       );
 
-      await tester.pumpWidget(surfaceFor(modelFor(descriptor['file'] as String)));
+      await tester.pumpWidget(
+        surfaceFor(modelFor(descriptor['file'] as String)),
+      );
       await tester.pump();
       _replySettingsGets(harness);
       await tester.pump();
-      expect(find.bySemanticsLabel(RegExp('Native model ready')), findsOneWidget);
+      expect(
+        find.bySemanticsLabel(RegExp('Native model ready')),
+        findsOneWidget,
+      );
       expect(backend.loaded.single.originalValue, descriptor['file']);
       expect(backend.loaded.single.path, pathA);
       expect(backend.disposed, isEmpty);
@@ -333,9 +337,15 @@ void main() {
       expect(backend.loaded, hasLength(2));
       expect(backend.loaded.last.originalValue, 'swapped-asset.model');
       expect(backend.loaded.last.path, pathB);
-      expect(backend.disposed, hasLength(1),
-          reason: 'previous handle disposed on reload');
-      expect(find.bySemanticsLabel(RegExp('Native model ready')), findsOneWidget);
+      expect(
+        backend.disposed,
+        hasLength(1),
+        reason: 'previous handle disposed on reload',
+      );
+      expect(
+        find.bySemanticsLabel(RegExp('Native model ready')),
+        findsOneWidget,
+      );
     },
     timeout: const Timeout(Duration(seconds: 60)),
   );

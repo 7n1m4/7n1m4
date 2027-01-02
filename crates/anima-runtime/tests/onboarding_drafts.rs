@@ -848,15 +848,17 @@ async fn quiet_and_an_explicit_empty_vessel_override_the_starter_but_absence_doe
     for (archetype, vessel, expected) in [
         ("quiet", Some("preset-vrm-1"), ""),
         ("muse", Some(""), ""),
-        ("muse", None, "preset-live2d-2"),
+        ("muse", None, "preset-vrm-1"),
         ("muse", Some("preset-vrm-1"), "preset-vrm-1"),
+        // A retired Live2D preset resolves to its VRM replacement on read.
+        ("muse", Some("preset-live2d-2"), "preset-vrm-1"),
     ] {
         let mut draft = json!({"experienceArchetype":archetype});
         if let Some(id) = vessel {
             draft["vesselDisplayModelId"] = json!(id);
         }
         let (_directory, paths) = profile(&json!({(DRAFT):draft}));
-        let runtime = Runtime::open(paths).unwrap();
+        let runtime = Runtime::open(paths.clone()).unwrap();
         let handle = runtime.handle();
         let id = handle.commit_starter("default", "").await.unwrap();
         let document: Value =
@@ -864,6 +866,11 @@ async fn quiet_and_an_explicit_empty_vessel_override_the_starter_but_absence_doe
         let airi = &document["data"]["extensions"]["airi"];
         assert_eq!(airi["modules"]["displayModelId"], expected);
         assert_eq!(airi["active_state"]["displayModelId"], expected);
+        // The authored ID survives in storage; no passive read rewrote it.
+        let stored: Value = row(&paths);
+        if let Some(id) = vessel {
+            assert_eq!(stored[DRAFT]["vesselDisplayModelId"], id);
+        }
         close(runtime).await;
     }
 }

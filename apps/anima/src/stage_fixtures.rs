@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 use anima_core::settings::{
     AudioDeviceSettings, CaptionLayoutMode, CaptionsSettings, CardsSettings, ChatSendMode,
     ChatSettings, ChatSuggestMode, ControlStripButton, ControlStripDockedEdge,
-    ControlStripSettings, LocalLlmSettings, OnboardingSettings, SpineSettings, StageModelSettings,
-    UserProfileSettings, onboarding_module_preset,
+    ControlStripSettings, LocalLlmSettings, OnboardingSettings, StageModelSettings,
+    StageWindowSettings, UserProfileSettings, onboarding_module_preset,
 };
 use anima_runtime::{
     ProfilePaths, Runtime, RuntimeHandle, downloads::ModelId, integrations::DiscordEdit,
@@ -334,7 +334,7 @@ pub(super) async fn seed(h: &RuntimeHandle, scene: &str) {
             h.update_local_inference(expected, draft).await.unwrap();
         }
         "render-options" => {
-            h.update::<SpineSettings>(|s| s.render_scale = 1.25)
+            h.update::<StageWindowSettings>(|s| s.visible = false)
                 .await
                 .unwrap();
         }
@@ -403,13 +403,10 @@ pub(super) async fn seed(h: &RuntimeHandle, scene: &str) {
                     motion_capabilities: Some(vec![json!({"rawKey":"Wave"})]),
                     ..vrm(&s.model_id, "Aria", SAMPLE_VRM.into())
                 }];
-                // Only Aria is installed. Keep the other formats visible as missing files.
+                // Only Aria is installed. Keep the other format visible as a missing file.
                 if let Some(directory) = missing {
                     for (id, name, format, file) in [
-                        ("nova", "Nova", CatalogFormat::Live2dZip, "nova.zip"),
-                        ("sol", "Sol", CatalogFormat::SpineZip, "sol.zip"),
-                        ("lyra", "Lyra", CatalogFormat::PmxZip, "lyra.zip"),
-                        ("vega", "Vega", CatalogFormat::Pmd, "vega.pmd"),
+                        ("nova", "Nova", CatalogFormat::Inochi2d, "nova.inp"),
                     ] {
                         s.catalog.push(CatalogDescriptor {
                             format,

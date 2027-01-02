@@ -1,11 +1,7 @@
 // SPDX-License-Identifier: MIT
 
-// Live2D Linux availability (`docs/design-live2d-legal-gate.md`): on Linux
-// the kind loads through the user-fetched C++ Cubism SDK, so it is no longer
-// hard-blocked; Cubism Core is user-fetched after accepting Live2D terms and
-// never committed or bundled. `UnavailableModelBackend` with the
-// `cubismLicense` blocker still fails loudly when constructed directly.
-// No GPU, no daemon, no Cubism Core on disk.
+// The Open Avatar Stage is VRM-only: Linux registers the one VRM channel and
+// no other kind has a runtime entry. No GPU, no daemon, no model on disk.
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -15,21 +11,13 @@ import 'package:anima_control/features/stage/model_runtime.dart';
 import 'package:anima_control/ui/model_stage.dart';
 
 void main() {
-  test('the maintainer gate note states every clause of the policy', () {
-    expect(kLive2DLegalGateNote, contains('maintainer'));
-    expect(kLive2DLegalGateNote, contains('legal/release approval'));
-    expect(kLive2DLegalGateNote, contains('3D ships first'));
-    expect(kLive2DLegalGateNote, contains('after accepting the terms'));
-    expect(kLive2DLegalGateNote, contains('never committed'));
-  });
+  test('VRM is the one available runtime', () {
+    final vrm = runtimeFor(ModelKind.vrm);
+    expect(vrm.blocker, isNull);
+    expect(vrm.isAvailable, isTrue);
+    expect(vrm.licenseNote, contains('no model is bundled'));
 
-  test('Live2D is available on Linux through the user-fetched Cubism SDK', () {
-    final live2d = runtimeFor(ModelKind.live2d);
-    expect(live2d.blocker, isNull);
-    expect(live2d.isAvailable, isTrue);
-    expect(live2d.licenseNote, contains('user-fetched'));
-    expect(live2d.licenseNote, contains('never committed'));
-
+    expect(kModelRuntimes.map((info) => info.kind), <ModelKind>[ModelKind.vrm]);
     for (final info in kModelRuntimes) {
       expect(
         info.blocker,
@@ -40,23 +28,13 @@ void main() {
     }
   });
 
-  test('supportedModelKinds on Linux includes all four kinds', () {
-    expect(
-      supportedModelKinds(TargetPlatform.linux).toSet(),
-      <ModelKind>{
-        ModelKind.vrm,
-        ModelKind.spine,
-        ModelKind.mmd,
-        ModelKind.live2d,
-      },
-    );
-    for (final kind in <ModelKind>[
+  test('supportedModelKinds on Linux is VRM-only', () {
+    expect(supportedModelKinds(TargetPlatform.linux).toSet(), <ModelKind>{
       ModelKind.vrm,
-      ModelKind.spine,
-      ModelKind.mmd,
-      ModelKind.live2d,
-    ]) {
-      expect(modelKindSupported(TargetPlatform.linux, kind), isTrue);
+    });
+    expect(modelKindSupported(TargetPlatform.linux, ModelKind.vrm), isTrue);
+    for (final kind in <ModelKind>[ModelKind.none, ModelKind.tachie]) {
+      expect(modelKindSupported(TargetPlatform.linux, kind), isFalse);
     }
   });
 
@@ -76,19 +54,19 @@ void main() {
   });
 
   test(
-    'a directly constructed cubismLicense backend still fails loudly',
+    'a directly constructed missingRuntime backend still fails loudly',
     () async {
       const backend = UnavailableModelBackend(
-        ModelKind.live2d,
-        ModelRuntimeBlocker.cubismLicense,
+        ModelKind.vrm,
+        ModelRuntimeBlocker.missingRuntime,
       );
-      expect(backend.blocker, ModelRuntimeBlocker.cubismLicense);
+      expect(backend.blocker, ModelRuntimeBlocker.missingRuntime);
       await expectLater(
         backend.load(
           const ResolvedModelAsset(
-            path: '/nonexistent/user-fetched/model.moc3',
+            path: '/nonexistent/character.vrm',
             source: 'file',
-            originalValue: 'model.moc3',
+            originalValue: 'character.vrm',
             fingerprint: 'test',
             byteLength: 0,
           ),
@@ -99,7 +77,7 @@ void main() {
               .having(
                 (error) => error.message,
                 'message',
-                contains('Cubism Core'),
+                'The native renderer for vrm is not available in this build.',
               ),
         ),
       );
@@ -118,15 +96,10 @@ void main() {
     for (final kind in supportedModelKinds(defaultTargetPlatform)) {
       expect(registry.backendFor(kind), isA<RecordingModelBackend>());
     }
-    // On Linux every kind is now registered. On any other host no kind is
-    // supported, so every kind stays an unavailable backend.
+    // On Linux VRM is registered. On any other host no kind is supported, so
+    // VRM stays an unavailable backend.
     if (defaultTargetPlatform != TargetPlatform.linux) {
-      for (final kind in <ModelKind>[
-        ModelKind.live2d,
-        ModelKind.mmd,
-        ModelKind.spine,
-        ModelKind.vrm,
-      ]) {
+      for (final kind in <ModelKind>[ModelKind.vrm]) {
         expect(
           registry.backendFor(kind),
           isA<UnavailableModelBackend>(),
@@ -141,33 +114,32 @@ void main() {
       supportedKinds: const <ModelKind>{ModelKind.vrm},
       create: (info) => RecordingModelBackend(info.kind),
     );
-    expect(
-      registry.backendFor(ModelKind.vrm),
-      isA<RecordingModelBackend>(),
-    );
-    for (final kind in <ModelKind>[
-      ModelKind.live2d,
-      ModelKind.mmd,
-      ModelKind.spine,
-    ]) {
+    expect(registry.backendFor(ModelKind.vrm), isA<RecordingModelBackend>());
+    for (final kind in <ModelKind>[ModelKind.none, ModelKind.tachie]) {
       expect(
-        registry.backendFor(kind),
-        isA<UnavailableModelBackend>(),
-        reason: '${kind.name} has no renderer on this host',
+        () => registry.backendFor(kind),
+        throwsA(
+          isA<ModelBackendException>().having(
+            (error) => error.code,
+            'code',
+            'unknown-kind',
+          ),
+        ),
+        reason: '${kind.name} has no runtime entry',
       );
     }
   });
 
-  test('a Live2D load fails loudly and never yields a handle', () async {
+  test('a VRM load without a platform renderer fails loudly', () async {
     final backend = ModelBackendRegistry.fromRuntimes().backendFor(
-      ModelKind.live2d,
+      ModelKind.vrm,
     );
     await expectLater(
       backend.load(
         const ResolvedModelAsset(
-          path: '/nonexistent/user-fetched/model.moc3',
+          path: '/nonexistent/character.vrm',
           source: 'file',
-          originalValue: 'model.moc3',
+          originalValue: 'character.vrm',
           fingerprint: 'test',
           byteLength: 0,
         ),

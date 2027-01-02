@@ -1981,12 +1981,23 @@ const APP_LICENSE: Notice = Notice {
     covers: Some("Anima source code and MIT-licensed components."),
     text: include_str!("../../../LICENSE"),
 };
-const LIVE2D_POLICY: Notice = Notice {
-    key: "about-live2d",
-    title: "Live2D release policy",
-    source: "docs/design-live2d-legal-gate.md",
-    covers: None,
-    text: include_str!("../../../docs/design-live2d-legal-gate.md"),
+const INOCHI2D_NOTICE: Notice = Notice {
+    key: "about-inochi2d",
+    title: "Inochi2D",
+    source: "BSD-2-Clause",
+    covers: Some("Inochi2D runtime (inox2d), BSD-2-Clause."),
+    text: r#"BSD-2-Clause License
+
+Copyright (c) 2020-2026, Inochi2D Project / Kitsunebi Games
+Copyright (c) 2022 Speykious <speykious@gmail.com> and Inochi2D Project
+
+Redistribution and use in source and binary forms, with or without modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice, this list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright notice, this list of conditions and the following disclaimer in the documentation and/or other materials provided with the distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE."#,
 };
 
 /// Open the offline catalog from the About overview.
@@ -2112,12 +2123,10 @@ fn about(s: &State) -> El {
             ("About", body.child(health::view(s)))
         }
         AboutPage::Notices => {
-            let mut body = col().w_full().gap(16.0)
-                 .child(theme::hint(t, "Spine Runtimes are not bundled or enabled in this build. Every user of a build that embeds the Spine Runtimes must hold their own Spine Editor license. Redistribution must include the copyright notice and full agreement.").key("about-spine"))
-                 .child(theme::hint(t, "VRM is the native avatar format. No character model is bundled. Character assets are user-supplied, and you are responsible for the license of every asset you load.").key("about-models"))
-                 .child(theme::hint(t, "Live2D Cubism is not enabled in this build. Cubism Core is not bundled. Live2D requires a user-supplied Core and the maintainer’s legal review before release. Live2D and Cubism notices are not shipped.").key("about-cubism"))
+            let body = col().w_full().gap(16.0)
+                 .child(theme::hint(t, "VRM and Inochi2D are the native avatar formats. No character model is bundled. Character assets are user-supplied, and you are responsible for the license of every asset you load.").key("about-models"))
                 .child(notice_row(t, &APP_LICENSE))
-                .child(notice_row(t, &LIVE2D_POLICY));
+                .child(notice_row(t, &INOCHI2D_NOTICE));
             ("Third-party notices", body)
         }
         AboutPage::Reading(notice) => (notice.title, notice_reader(t, notice)),

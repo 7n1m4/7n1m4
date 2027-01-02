@@ -5,8 +5,8 @@
 
 use anima_core::acting::CueParser;
 use anima_core::settings::{
-    CaptionsSettings, ControlStripSettings, Live2dSettings, MmdSettings, PositioningSettings,
-    SettingsSection, SpineSettings, StageModelSettings, StageWindowSettings,
+    CaptionsSettings, ControlStripSettings, PositioningSettings, SettingsSection,
+    StageModelSettings, StageWindowSettings,
 };
 use anima_runtime::settings::SettingsError;
 use anima_runtime::{ProfilePaths, Runtime};
@@ -49,7 +49,7 @@ fn stored(paths: &ProfilePaths, key: &str) -> Value {
 }
 
 #[tokio::test]
-async fn six_stage_sections_round_trip_and_preserve_unknown_keys() {
+async fn stage_sections_round_trip_and_preserve_unknown_keys() {
     let (_dir, paths) = profile();
     let runtime = open(&paths);
     let handle = runtime.handle();
@@ -57,18 +57,6 @@ async fn six_stage_sections_round_trip_and_preserve_unknown_keys() {
         (
             StageModelSettings::KEY,
             json!({"modelId": "vrm-1", "extra": "keep-stage"}),
-        ),
-        (
-            Live2dSettings::KEY,
-            json!({"live2dFollowSpeed": 0.5, "extra": "keep-live2d"}),
-        ),
-        (
-            SpineSettings::KEY,
-            json!({"renderScale": 1.0, "extra": "keep-spine"}),
-        ),
-        (
-            MmdSettings::KEY,
-            json!({"mmdRenderScale": 1.0, "extra": "keep-mmd"}),
         ),
         (
             PositioningSettings::KEY,
@@ -85,18 +73,6 @@ async fn six_stage_sections_round_trip_and_preserve_unknown_keys() {
         .update::<StageModelSettings>(|s| s.model_id = "vrm-2".into())
         .await
         .unwrap();
-    handle
-        .update::<Live2dSettings>(|s| s.live2d_follow_speed = 0.9)
-        .await
-        .unwrap();
-    handle
-        .update::<SpineSettings>(|s| s.render_scale = 2.0)
-        .await
-        .unwrap();
-    handle
-        .update::<MmdSettings>(|s| s.mmd_render_scale = 1.5)
-        .await
-        .unwrap();
     handle.update::<PositioningSettings>(|_| {}).await.unwrap();
     handle
         .update::<StageWindowSettings>(|s| s.visible = true)
@@ -108,15 +84,6 @@ async fn six_stage_sections_round_trip_and_preserve_unknown_keys() {
         stored(&paths, StageModelSettings::KEY)["extra"],
         "keep-stage"
     );
-    assert_eq!(
-        stored(&paths, Live2dSettings::KEY)["live2dFollowSpeed"],
-        0.9
-    );
-    assert_eq!(stored(&paths, Live2dSettings::KEY)["extra"], "keep-live2d");
-    assert_eq!(stored(&paths, SpineSettings::KEY)["renderScale"], 2.0);
-    assert_eq!(stored(&paths, SpineSettings::KEY)["extra"], "keep-spine");
-    assert_eq!(stored(&paths, MmdSettings::KEY)["mmdRenderScale"], 1.5);
-    assert_eq!(stored(&paths, MmdSettings::KEY)["extra"], "keep-mmd");
     assert_eq!(
         stored(&paths, PositioningSettings::KEY)["extra"],
         "keep-positioning"
@@ -130,51 +97,20 @@ async fn six_stage_sections_round_trip_and_preserve_unknown_keys() {
 }
 
 #[tokio::test]
-async fn out_of_range_follow_speed_is_stored_verbatim_for_renderer_clamping() {
-    let (_dir, paths) = profile();
-    let runtime = open(&paths);
-    let handle = runtime.handle();
-    handle
-        .update::<Live2dSettings>(|s| s.live2d_follow_speed = 5.0)
-        .await
-        .unwrap();
-    assert_eq!(
-        stored(&paths, Live2dSettings::KEY)["live2dFollowSpeed"],
-        5.0
-    );
-    runtime.shutdown().await.unwrap();
-}
-
-#[tokio::test]
 async fn wrong_type_present_value_fails_closed_without_writing() {
     let (_dir, paths) = profile();
     let runtime = open(&paths);
     let handle = runtime.handle();
-    seed(
-        &paths,
-        Live2dSettings::KEY,
-        json!({"live2dShadowEnabled": "oops"}),
-    );
     seed(&paths, StageWindowSettings::KEY, json!({"visible": "oops"}));
-    let live2d = raw(&paths, Live2dSettings::KEY).unwrap();
     let window = raw(&paths, StageWindowSettings::KEY).unwrap();
     assert!(matches!(
-        handle.settings::<Live2dSettings>().await,
-        Err(SettingsError::Storage)
-    ));
-    assert!(matches!(
         handle.settings::<StageWindowSettings>().await,
-        Err(SettingsError::Storage)
-    ));
-    assert!(matches!(
-        handle.update::<Live2dSettings>(|_| {}).await,
         Err(SettingsError::Storage)
     ));
     assert!(matches!(
         handle.update::<StageWindowSettings>(|_| {}).await,
         Err(SettingsError::Storage)
     ));
-    assert_eq!(raw(&paths, Live2dSettings::KEY), Some(live2d));
     assert_eq!(raw(&paths, StageWindowSettings::KEY), Some(window));
     runtime.shutdown().await.unwrap();
 }
@@ -184,26 +120,19 @@ async fn failed_second_save_keeps_the_first_write_and_blocks_the_second() {
     let (_dir, paths) = profile();
     let runtime = open(&paths);
     let handle = runtime.handle();
-    seed(
-        &paths,
-        Live2dSettings::KEY,
-        json!({"live2dShadowEnabled": "oops"}),
-    );
+    seed(&paths, StageWindowSettings::KEY, json!({"visible": "oops"}));
     handle
-        .update::<SpineSettings>(|s| s.render_scale = 1.25)
+        .update::<StageModelSettings>(|s| s.model_id = "vrm-1".into())
         .await
         .unwrap();
     assert!(matches!(
         handle
-            .update::<Live2dSettings>(|s| s.live2d_follow_speed = 0.75)
+            .update::<StageWindowSettings>(|s| s.visible = false)
             .await,
         Err(SettingsError::Storage)
     ));
-    assert_eq!(stored(&paths, SpineSettings::KEY)["renderScale"], 1.25);
-    assert_eq!(
-        stored(&paths, Live2dSettings::KEY)["live2dShadowEnabled"],
-        "oops"
-    );
+    assert_eq!(stored(&paths, StageModelSettings::KEY)["modelId"], "vrm-1");
+    assert_eq!(stored(&paths, StageWindowSettings::KEY)["visible"], "oops");
     runtime.shutdown().await.unwrap();
 }
 
@@ -214,48 +143,52 @@ async fn editing_two_sections_preserves_unknown_nested_siblings() {
     let handle = runtime.handle();
     seed(
         &paths,
-        SpineSettings::KEY,
+        PositioningSettings::KEY,
         json!({
-            "renderScale": 1.0,
-            "customSpine": {"nested": {"deep": "keep-deep-spine"}},
-            "scalePos": {"custom": "keep-scale-custom"}
+            "models": {"hero": {"x": 1.0}},
+            "customPositioning": {"nested": {"deep": "keep-deep-positioning"}}
         }),
     );
     seed(
         &paths,
-        Live2dSettings::KEY,
+        StageWindowSettings::KEY,
         json!({
-            "live2dFollowSpeed": 0.5,
-            "customLive2d": {"nested": {"deep": "keep-deep-live2d"}}
+            "visible": true,
+            "customWindow": {"nested": {"deep": "keep-deep-window"}}
         }),
     );
     handle
-        .update::<Live2dSettings>(|s| s.live2d_follow_speed = 0.75)
+        .update::<StageWindowSettings>(|s| s.visible = false)
         .await
         .unwrap();
     handle
-        .update::<SpineSettings>(|s| s.render_scale = 1.25)
+        .update::<PositioningSettings>(|s| s.models.clear())
         .await
         .unwrap();
-    let spine = stored(&paths, SpineSettings::KEY);
-    let live2d = stored(&paths, Live2dSettings::KEY);
-    assert_eq!(live2d["live2dFollowSpeed"], 0.75);
-    assert_eq!(live2d["customLive2d"]["nested"]["deep"], "keep-deep-live2d");
-    assert_eq!(spine["renderScale"], 1.25);
-    assert_eq!(spine["customSpine"]["nested"]["deep"], "keep-deep-spine");
-    assert_eq!(spine["scalePos"]["custom"], "keep-scale-custom");
+    let positioning = stored(&paths, PositioningSettings::KEY);
+    let window = stored(&paths, StageWindowSettings::KEY);
+    assert_eq!(window["visible"], false);
+    assert_eq!(window["customWindow"]["nested"]["deep"], "keep-deep-window");
+    assert!(positioning["models"]
+        .as_object()
+        .unwrap()
+        .is_empty());
+    assert_eq!(
+        positioning["customPositioning"]["nested"]["deep"],
+        "keep-deep-positioning"
+    );
     runtime.shutdown().await.unwrap();
 }
 
 #[test]
-fn display_model_catalog_descriptors_preserve_vrm_and_live2d_entries() {
+fn display_model_catalog_descriptors_preserve_vrm_and_inochi2d_entries() {
     let entries: Vec<CatalogDescriptor> = serde_json::from_value(json!([
         {"id": "model-1", "name": "Alpha", "format": "vrm", "source": "preset", "file": "alpha.vrm", "url": "https://example.invalid/alpha.vrm"},
-        {"id": "model-2", "name": "Beta", "format": "live2d-zip", "source": "daemon", "file": "beta.model3.json", "url": "https://example.invalid/beta"}
+        {"id": "model-2", "name": "Beta", "format": "inochi2d", "source": "daemon", "file": "beta.inp", "url": "https://example.invalid/beta"}
     ])).unwrap();
     assert_eq!(entries.len(), 2);
     assert_eq!(entries[0].format, CatalogFormat::Vrm);
-    assert_eq!(entries[1].format, CatalogFormat::Live2dZip);
+    assert_eq!(entries[1].format, CatalogFormat::Inochi2d);
     assert_eq!(entries[0].file, "alpha.vrm");
     assert_eq!(entries[1].url, "https://example.invalid/beta");
     assert!(serde_json::from_value::<CatalogDescriptor>(json!({

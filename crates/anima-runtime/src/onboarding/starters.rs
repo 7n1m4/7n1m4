@@ -53,7 +53,7 @@ pub(super) static STARTERS: [Starter; 3] = [
     Starter {
         id: "default",
         name: "ReLU",
-        vessel: "preset-live2d-2",
+        vessel: "preset-vrm-1",
         kokoro_voice: "af_bella",
         pocket_voice: "airi_relu",
         moss_voice: "airi_relu",
@@ -116,7 +116,7 @@ mod tests {
             (
                 "default",
                 "ReLU",
-                "preset-live2d-2",
+                "preset-vrm-1",
                 "af_bella",
                 "airi_relu",
                 "kitten-girl",

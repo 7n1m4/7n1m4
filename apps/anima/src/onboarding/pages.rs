@@ -116,7 +116,7 @@ fn experience(s: &State) -> El {
 }
 
 const STARTERS: [(&str, &str, &str); 3] = [
-    ("default", "Live2D", "Playful, curious and warm."),
+    ("default", "VRM", "Playful, curious and warm."),
     ("aria", "VRM", "Analytical, witty and thoughtful."),
     ("lupin", "VRM", "Quiet, loyal and grounding."),
 ];

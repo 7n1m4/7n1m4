@@ -95,9 +95,7 @@ impl RendererBackend for StubBackend {
 fn backend_kind_wire_round_trip_for_every_variant() {
     let cases = [
         (BackendKind::Vrm, 0),
-        (BackendKind::Spine, 1),
-        (BackendKind::Mmd, 2),
-        (BackendKind::Live2d, 3),
+        (BackendKind::Inochi2D, 4),
     ];
     for (kind, wire) in cases {
         assert_eq!(kind.to_wire(), wire, "to_wire mismatch for {kind:?}");
@@ -109,21 +107,16 @@ fn backend_kind_wire_round_trip_for_every_variant() {
         assert_eq!(BackendKind::from_wire(kind.to_wire()), Some(kind));
     }
 
-    let wires: Vec<i32> = [
-        BackendKind::Vrm.to_wire(),
-        BackendKind::Spine.to_wire(),
-        BackendKind::Mmd.to_wire(),
-        BackendKind::Live2d.to_wire(),
-    ]
-    .into();
-    assert_eq!(wires, vec![0, 1, 2, 3]);
+    // 1-3 stay reserved, so the wire values are never contiguous or reused.
+    let wires: Vec<i32> = [BackendKind::Vrm.to_wire(), BackendKind::Inochi2D.to_wire()].into();
+    assert_eq!(wires, vec![0, 4]);
 }
 
 /// Unknown/unsupported backend errors: `from_wire` rejects every value outside
 /// the frozen wire range, including negatives and i32 extremes.
 #[test]
 fn backend_kind_from_wire_rejects_unknown_indices() {
-    for invalid in [-1, -2, -100, i32::MIN, 4, 5, 100, i32::MAX] {
+    for invalid in [-1, -2, -100, i32::MIN, 1, 2, 3, 5, 100, i32::MAX] {
         assert_eq!(
             BackendKind::from_wire(invalid),
             None,
@@ -131,19 +124,19 @@ fn backend_kind_from_wire_rejects_unknown_indices() {
         );
     }
 
-    // Boundary: 0 and 3 decode; -1 and 4 do not.
+    // Boundary: 0 and 4 decode; -1 and 3 do not.
     assert_eq!(BackendKind::from_wire(0), Some(BackendKind::Vrm));
-    assert_eq!(BackendKind::from_wire(3), Some(BackendKind::Live2d));
+    assert_eq!(BackendKind::from_wire(4), Some(BackendKind::Inochi2D));
     assert_eq!(BackendKind::from_wire(-1), None);
-    assert_eq!(BackendKind::from_wire(4), None);
+    assert_eq!(BackendKind::from_wire(3), None);
 }
 
 /// Default/fallback capabilities: `is_available` defaults to `true` and
 /// `kind()` reports the backend's model kind.
 #[test]
 fn default_is_available_is_true_and_kind_is_reported() {
-    let backend = StubBackend::new(BackendKind::Mmd);
-    assert_eq!(backend.kind(), BackendKind::Mmd);
+    let backend = StubBackend::new(BackendKind::Inochi2D);
+    assert_eq!(backend.kind(), BackendKind::Inochi2D);
     assert!(backend.is_available());
 }
 
@@ -166,17 +159,17 @@ fn default_get_emotion_bails_with_not_implemented_message() {
 /// `load` for both `Some` and `None` options, ignoring the options payload.
 #[test]
 fn default_load_with_options_delegates_to_load() {
-    let mut backend = StubBackend::new(BackendKind::Spine);
+    let mut backend = StubBackend::new(BackendKind::Vrm);
     let (loaded, frame) = backend
-        .load_with_options("models/hero.spine", Some("{\"scale\":2}"))
+        .load_with_options("models/hero.vrm", Some("{\"scale\":2}"))
         .expect("default load_with_options must delegate to load");
     assert_eq!(loaded, handle(1));
-    assert_eq!(backend.loaded_paths, ["models/hero.spine"]);
+    assert_eq!(backend.loaded_paths, ["models/hero.vrm"]);
     assert_eq!(frame, RenderFrame::default());
 
     // None options must also delegate (backend defaults).
     let (second, _) = backend
-        .load_with_options("models/other.spine", None)
+        .load_with_options("models/other.vrm", None)
         .expect("load_with_options(None) must delegate to load");
     assert_eq!(second, handle(2));
     assert_eq!(backend.loaded_paths.len(), 2);
@@ -186,12 +179,12 @@ fn default_load_with_options_delegates_to_load() {
 /// returns `Ok(())` without touching state.
 #[test]
 fn default_set_options_is_noop_ok() {
-    let mut backend = StubBackend::new(BackendKind::Live2d);
+    let mut backend = StubBackend::new(BackendKind::Vrm);
     backend
         .set_options(handle(3), "{\"anything\":true}")
         .expect("default set_options must be Ok(())");
     assert!(backend.loaded_paths.is_empty());
-    assert_eq!(backend.kind(), BackendKind::Live2d);
+    assert_eq!(backend.kind(), BackendKind::Vrm);
 }
 
 /// Trait invariants: `CueStamp` carries seq/ts_ms verbatim, defaults to zero,

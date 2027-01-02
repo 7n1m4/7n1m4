@@ -8,7 +8,6 @@
 
 #![allow(missing_docs)]
 mod head;
-mod spine_motion;
 
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::os::raw::c_int;
@@ -33,7 +32,7 @@ pub struct airi_render_handle {
 }
 
 /// One uploaded texture page as the C ABI reports it (pixels may be null at
-/// the contract level; the Spine phase fills real pixels).
+/// the contract level; drivers fill real pixels).
 #[derive(Clone)]
 #[repr(C)]
 pub struct airi_render_page {
@@ -221,6 +220,17 @@ impl TextureRegistry {
             ctx,
         }
     }
+
+    /// Mint a platform texture id for a `(width, height)` page.
+    pub(crate) fn register(&self, width: u32, height: u32) -> Option<u32> {
+        let id = unsafe { (self.register)(self.ctx, width, height) };
+        (id != u32::MAX).then_some(id)
+    }
+
+    /// Release a platform texture id.
+    pub(crate) fn release(&self, id: u32) {
+        unsafe { (self.release)(self.ctx, id) };
+    }
 }
 
 // The callbacks are the platform's and are only invoked on the render thread
@@ -345,6 +355,10 @@ impl RenderBackend {
     /// Returns an error if the native constructor returns null instead of
     /// panicking.
     pub fn try_create(kind: i32, registry: TextureRegistry) -> anyhow::Result<Self> {
+        anyhow::ensure!(
+            kind == kind::VRM || kind == kind::INOCHI2D,
+            "airi_render_create: unsupported model kind {kind}"
+        );
         let handle =
             unsafe { airi_render_create(kind, registry.register, registry.release, registry.ctx) };
         Self::from_raw(handle, kind, registry)
@@ -403,7 +417,7 @@ impl RenderBackend {
         cstr_to_string(unsafe { airi_render_last_error(self.handle.as_ptr()) })
     }
 
-    /// Load the self-contained spine bundle at `asset_path`.
+    /// Load the self-contained model at `asset_path`.
     pub fn load(&mut self, asset_path: &str) -> anyhow::Result<airi_render_handle> {
         self.load_with_options(asset_path, None)
     }
@@ -828,7 +842,7 @@ use super::backend::{BackendKind, CueStamp, RendererBackend};
 
 impl RendererBackend for RenderBackend {
     fn kind(&self) -> BackendKind {
-        BackendKind::from_wire(self.wire_kind).unwrap_or(BackendKind::Spine)
+        BackendKind::from_wire(self.wire_kind).unwrap_or(BackendKind::Vrm)
     }
 
     fn load(&mut self, path: &str) -> anyhow::Result<(airi_render_handle, RenderFrame)> {
@@ -907,9 +921,7 @@ impl RendererBackend for RenderBackend {
 /// The frozen kind wire indices, mirrored from `BackendKind`.
 pub mod kind {
     pub const VRM: i32 = 0;
-    pub const SPINE: i32 = 1;
-    pub const MMD: i32 = 2;
-    pub const LIVE2D: i32 = 3;
+    pub const INOCHI2D: i32 = 4;
 }
 
 #[cfg(test)]
@@ -958,7 +970,7 @@ mod tdd_w150_tests {
 
     #[test]
     fn cstring_round_trips_through_cstr_to_string() {
-        for value in ["", "hello", "model/spine/atlas.atlas", "ünïcödé ✓"] {
+        for value in ["", "hello", "models/avatar/scene.bin", "ünïcödé ✓"] {
             let c = cstring(value);
             assert_eq!(cstr_to_string(c.as_ptr()), value);
             assert_eq!(
@@ -993,8 +1005,8 @@ mod tdd_w150_tests {
     fn texture_registry_invokes_callbacks_with_its_opaque_ctx() {
         let (ctx, registry) = counting_registry();
         let (other_ctx, other_registry) = counting_registry();
-        let mut backend = RenderBackend::try_create(kind::SPINE, registry).unwrap();
-        let mut other = RenderBackend::try_create(kind::SPINE, other_registry).unwrap();
+        let mut backend = RenderBackend::try_create(kind::VRM, registry).unwrap();
+        let mut other = RenderBackend::try_create(kind::VRM, other_registry).unwrap();
 
         let first = backend.register_texture(64, 32).unwrap();
         let other_id = other.register_texture(48, 16).unwrap();
@@ -1050,14 +1062,12 @@ mod tdd_w150_tests {
     fn kind_wire_constants_agree_with_backend_kind() {
         for (wire, expected) in [
             (kind::VRM, BackendKind::Vrm),
-            (kind::SPINE, BackendKind::Spine),
-            (kind::MMD, BackendKind::Mmd),
-            (kind::LIVE2D, BackendKind::Live2d),
+            (kind::INOCHI2D, BackendKind::Inochi2D),
         ] {
             assert_eq!(BackendKind::from_wire(wire), Some(expected));
             assert_eq!(expected.to_wire(), wire);
         }
-        for unknown in [-1, 4, i32::MIN, i32::MAX] {
+        for unknown in [-1, 1, 2, 3, 5, i32::MIN, i32::MAX] {
             assert_eq!(BackendKind::from_wire(unknown), None);
         }
     }
@@ -1065,13 +1075,25 @@ mod tdd_w150_tests {
     #[test]
     fn try_create_succeeds_and_from_raw_rejects_null_without_panicking() {
         let (_ctx, registry) = counting_registry();
-        let backend = RenderBackend::try_create(kind::SPINE, registry)
+        let backend = RenderBackend::try_create(kind::VRM, registry)
             .expect("try_create for valid kind must succeed");
-        assert_eq!(RendererBackend::kind(&backend), BackendKind::Spine);
+        assert_eq!(RendererBackend::kind(&backend), BackendKind::Vrm);
         drop(backend);
 
+        // Reserved 1-3 never create a backend and never fall back to VRM.
+        for reserved in [1, 2, 3] {
+            let (_ctx, registry) = counting_registry();
+            let err = RenderBackend::try_create(reserved, registry)
+                .err()
+                .expect("reserved kind must be rejected");
+            assert!(
+                err.to_string().contains("unsupported model kind"),
+                "unexpected error: {err}"
+            );
+        }
+
         let (_ctx2, registry2) = counting_registry();
-        let err = RenderBackend::from_raw(std::ptr::null_mut(), kind::SPINE, registry2)
+        let err = RenderBackend::from_raw(std::ptr::null_mut(), kind::VRM, registry2)
             .err()
             .expect("null native pointer must return Err instead of panicking");
         assert!(
@@ -1098,7 +1120,7 @@ mod tdd_w150_tests {
 
     #[test]
     fn premultiplied_rgba_unpremultiplication_handles_named_alpha_examples() {
-        // Spine's real raster emits half-alpha red as [128, 0, 0, 128].
+        // A premultiplied raster emits half-alpha red as [128, 0, 0, 128].
         let mut pixels = [
             128, 0, 0, 128, // premultiplied half-red
             0, 0, 0, 0, // transparent output stays transparent black

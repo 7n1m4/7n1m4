@@ -159,11 +159,7 @@ class MethodChannelModelBackend implements ModelBackend {
     'handle': handle.id,
     'name': name,
     'loopMode': loop == null ? -1 : (loop ? 1 : 0),
-    'crossfadeSeconds': _motionOption(
-      crossfadeSeconds,
-      kind == ModelKind.mmd ? 0.4 : 0.5,
-      60,
-    ),
+    'crossfadeSeconds': _motionOption(crossfadeSeconds, 0.5, 60),
     'timeScale': _motionOption(timeScale, 1, 100),
   });
 
@@ -240,12 +236,8 @@ class MethodChannelModelBackend implements ModelBackend {
       );
 
   static int? _maxFpsOf(Map<String, dynamic>? options) {
-    if (options == null) return null;
-    final direct = options['maxFps'];
-    if (direct is int) return direct;
-    final live2d = options['live2dMaxFps'];
-    if (live2d is int) return live2d;
-    return null;
+    final direct = options?['maxFps'];
+    return direct is int ? direct : null;
   }
 
   Future<T> _call<T>(String method, Map<String, dynamic> arguments) async {

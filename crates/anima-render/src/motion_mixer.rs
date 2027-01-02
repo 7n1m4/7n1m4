@@ -11,8 +11,6 @@ use std::sync::Arc;
 
 /// Default VRM transient fade, in seconds.
 pub const VRM_CROSSFADE_SECS: f32 = 0.5;
-/// Default MMD transient fade, in seconds.
-pub const MMD_CROSSFADE_SECS: f32 = 0.4;
 /// Default idle/cycle fade, in seconds.
 pub const IDLE_CROSSFADE_SECS: f32 = 0.8;
 /// Default explicit stop fade, in seconds.
@@ -117,14 +115,6 @@ impl Default for MotionPlayOptions {
 }
 
 impl MotionPlayOptions {
-    /// MMD's equivalent defaults, with a 0.4-second transient fade.
-    pub fn for_mmd() -> Self {
-        Self {
-            crossfade_secs: MMD_CROSSFADE_SECS,
-            ..Self::default()
-        }
-    }
-
     /// Replace nonfinite options with defaults and clamp finite values.
     pub fn sanitized(self) -> Self {
         Self {

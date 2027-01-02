@@ -279,24 +279,16 @@ dependencies = [
 ]
 
 [[package]]
-name = "anima-mmd"
-version = "0.1.0"
-dependencies = [
- "encoding_rs",
- "thiserror 1.0.69",
- "zip",
-]
-
-[[package]]
 name = "anima-render"
 version = "0.1.0"
 dependencies = [
- "anima-mmd",
  "anyhow",
  "cc",
  "dirs",
+ "glam",
  "gltf",
  "image",
+ "inox2d",
  "serde",
  "serde_json",
  "sha2",
@@ -1643,6 +1635,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "glam"
+version = "0.29.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8babf46d4c1c9d92deac9f7be466f76dfc4482b6452fc5024b5e8daf6ffeb3ee"
+
+[[package]]
 name = "glob"
 version = "0.3.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2036,6 +2034,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "indextree"
+version = "4.9.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3662f57019121dcb767b3d68df6868daf61c8e2ec8205709aea7e75b301a4ecc"
+dependencies = [
+ "indextree-macros",
+ "serde",
+]
+
+[[package]]
+name = "indextree-macros"
+version = "0.1.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "275f822f43b20b95514c355642157dd8e8214ac62592969e8339d3ebcdacb808"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
+]
+
+[[package]]
 name = "inflections"
 version = "1.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2048,6 +2067,20 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3a580c13f0ffc335ef42dd3f6b1a41b726051c5e1656d9a3aa6fddb3c5dfbbf9"
 dependencies = [
  "hybrid-array",
+]
+
+[[package]]
+name = "inox2d"
+version = "0.3.0"
+source = "git+https://github.com/Inochi2D/inox2d?rev=d4dd9dd7f16b775042cbda44370570abf9a8cf81#d4dd9dd7f16b775042cbda44370570abf9a8cf81"
+dependencies = [
+ "glam",
+ "image",
+ "indextree",
+ "json",
+ "simple-tga-reader",
+ "thiserror 1.0.69",
+ "tracing",
 ]
 
 [[package]]
@@ -2155,6 +2188,12 @@ dependencies = [
  "futures-util",
  "wasm-bindgen",
 ]
+
+[[package]]
+name = "json"
+version = "0.12.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "078e285eafdfb6c4b434e0d31e8cfcb5115b651496faca5749b88fafd4f23bfd"
 
 [[package]]
 name = "lazy_static"
@@ -4566,6 +4605,12 @@ name = "similar"
 version = "2.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "bbbb5d9659141646ae647b42fe094daf6c6192d1620870b449d9557f748b2daa"
+
+[[package]]
+name = "simple-tga-reader"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bad547583b5ef3f75a69312acb93a12c5df278de0540b76196247a313de48d89"
 
 [[package]]
 name = "slab"

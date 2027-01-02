@@ -16,7 +16,8 @@ serde_json = { workspace = true }
 zip = { workspace = true }
 dirs = { workspace = true }
 sha2 = { workspace = true }
-anima-mmd = { path = "../anima-mmd" }
+inox2d = { workspace = true }
+glam = "0.29"
 
 [dev-dependencies]
 tempfile = { workspace = true }
@@ -26,6 +27,3 @@ cc = "1"
 
 [lib]
 crate-type = ["staticlib", "rlib"]
-
-[features]
-live2d = []

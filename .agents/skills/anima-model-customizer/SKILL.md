@@ -37,8 +37,11 @@ never recreate or retarget it. Preserve unknown fields and unrelated edits.
   portrait layers. Native model playback receives no generic catalog-editor
   command.
 - Placement and per-kind render options are read as typed settings in
-  `Stage::refresh` (`PositioningSettings`, `SpineSettings`, `MmdSettings`, and
-  `Live2dSettings`). They control the active surface, not catalog metadata.
+  `Stage::refresh` (`PositioningSettings` and the active `Vrm`/`Inochi2d`
+  options from `render_options.rs`). They control the active surface, not
+  catalog metadata. The deleted `settings/spine`, `settings/mmd` and
+  `settings/live2d` sections are intentionally unreadable: old rows survive
+  through ignored-unknown-keys and are never passively rewritten.
 
 ## Editing invariants
 
@@ -57,15 +60,24 @@ are comparison sources. Check these rules in the current editor:
    back to it. A malformed catalog disables editing and preserves the stored
    row; a refused write leaves the committed row and its unknown fields intact
    until a successful retry. Typed format families choose the supported tabs;
-   do not require legacy Flutter literal labels; both formats still exist in their separate consumers.
-- Keep saved metadata separate from active playback. Renaming or disabling a
-  catalog row changes future cue resolution, not a currently running backend
-  frame. Card outfits are not model-catalog rows.
-- Preserve licensing and asset ownership. Metadata cannot grant a renderer,
-  download a model, or supply Cubism Core.
+   do not require legacy Flutter literal labels. `CatalogFormat` is only `Vrm` or
+   `Inochi2d` and `ModelKind` is only `Vrm`, `Inochi2d` or `Tachie`; Tachie rows
+   have no editable catalog format.
+ - Keep saved metadata separate from active playback. Renaming or disabling a
+   catalog row changes future cue resolution, not a currently running backend
+   frame. Card outfits are not model-catalog rows.
+ - Preserve licensing and asset ownership. Metadata cannot grant a renderer,
+  download a model, or re-add a purged engine. Live2D/Cubism, Spine and
+  MMD/PMX/VMD are no longer catalog formats and must not reappear as
+  unavailable-but-selectable rows.
+ - `supports_outfits()` is VRM-only; `supports_vfx()` accepts `Vrm | Inochi2d`.
+   Do not widen outfits to Inochi2D.
 
 Check the model format before diagnosing a missing tab. Unsupported formats
-are not editable. For outfits verify the eight-slot limit, parsed mesh names,
+are not editable. The live formats are VRM (glTF 2.0) and Inochi2D
+(`.inp`/`.inx` via pure-Rust `inox2d`, pinned rev
+`d4dd9dd7f16b775042cbda44370570abf9a8cf81`, BSD-2-Clause); Tachie portraits are
+card-level, not catalog rows. For outfits verify the eight-slot limit, parsed mesh names,
 default selection and deletion confirmation. For effects verify a reset after
 reloading and check that another binding survived unchanged. Missing effect
 mappings display defaults but must remain absent on unrelated edits. Only an
@@ -86,8 +98,15 @@ Motion and VFX labels never become facial morphs. A catalog label has no effect
 on native playback unless it participates in this explicit cue path.
 
 Read [`../../../AGENTS.md`](../../../AGENTS.md#12-repository-and-dependency-direction) for typed ownership and
-privacy rules. For active renderer lifecycle use
+privacy rules. For active renderer lifecycle and the authoritative
+`docs/design-vrm-only-build.md` architecture record use
 [`anima-stage-rendering`](../anima-stage-rendering/SKILL.md).
+
+Inochi2D attribution lives in the `INOCHI2D_NOTICE` literal in
+`apps/anima/src/settings.rs`. Never restore the purged
+`third-party/spine-runtimes`, root `THIRD_PARTY_NOTICES.md` or root `LICENSES/`,
+and never run `scripts/anima_notices.py` as a gate (it hard-fails on those
+intentionally absent root files).
 
 ## Focused checks for the coordinator
 

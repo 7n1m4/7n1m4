@@ -112,6 +112,62 @@ fn tablet_format_sheet_commits_a_portrait_manifest_and_its_relative_image() {
 }
 
 #[test]
+fn choosing_a_synthetic_inochi2d_puppet_commits_and_displays_a_frame() {
+    let size = (390.0, 844.0);
+    let mut runtime =
+        anima_app::test_app("phone", size).headless_runtime(size, Env::new(true, 1.0));
+    wait_for_element(&mut runtime, "stage-choose-model");
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbaImage::from_pixel(8, 8, image::Rgba([240, 120, 60, 255]))
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    let png = png.into_inner();
+    let payload = r#"{
+        "meta":{"name":"Probe","version":"1.0","rigger":null,"artist":null,
+                "copyright":null,"licenseURL":null,"contact":null,"reference":null,
+                "preservePixels":false},
+        "physics":{"pixelsPerMeter":1000.0,"gravity":9.8},
+        "param":[{"name":"Mouth::Open","uuid":1,"is_vec2":false,"min":[0,0],"max":[1,1],
+                  "defaults":[0,0],"axis_points":[[0,1],[0,1]],"bindings":[]}],
+        "nodes":{"uuid":1,"name":"Root","enabled":true,"zsort":0.0,"type":"Node",
+            "transform":{"trans":[0,0,0],"rot":[0,0,0],"scale":[1,1]},
+            "lockToRoot":false,
+            "children":[{"uuid":2,"name":"Body","enabled":true,"zsort":1.0,"type":"Part",
+                "transform":{"trans":[0,0,0],"rot":[0,0,0],"scale":[1,1]},
+                "lockToRoot":false,"blend_mode":"Normal","tint":[1,1,1],
+                "screenTint":[0,0,0],"opacity":1.0,"textures":[0],
+                "mesh":{"verts":[-256,-256,-256,256,256,-256,256,256],
+                        "uvs":[0,0,0,1,1,0,1,1],
+                        "indices":[0,1,2,0,2,3],"origin":[0,0]}}]}
+    }"#;
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(b"TRNSRTS\0");
+    bytes.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+    bytes.extend_from_slice(payload.as_bytes());
+    bytes.extend_from_slice(b"TEX_SECT");
+    bytes.extend_from_slice(&1u32.to_be_bytes());
+    bytes.extend_from_slice(&(png.len() as u32).to_be_bytes());
+    bytes.push(0);
+    bytes.extend_from_slice(&png);
+    runtime.click("mobile-menu");
+    runtime.click("mobile-menu-model");
+    runtime
+        .resolve_file_dialog_handle(Some(rune::FileHandle::from_bytes("vessel.inp", bytes)))
+        .unwrap();
+    wait_for_element(&mut runtime, "stage-pick-inochi2d");
+    runtime.click("stage-pick-inochi2d");
+    wait_for_element(&mut runtime, "stage-model-frame");
+    runtime.frame(1.0 / 60.0);
+    let painted = runtime
+        .capture_subtree_pixels("stage-model-frame")
+        .unwrap()
+        .with_rgba(|_, _, pixels| pixels.chunks_exact(4).any(|px| px[3] != 0))
+        .unwrap();
+    assert!(painted, "the selected Inochi2D puppet must paint a visible frame");
+    assert!(keyed(&runtime.accessibility_json(), "stage-model-error").is_none());
+}
+
+#[test]
 fn phone_pathless_selection_can_be_cancelled_or_imported_without_a_second_picker() {
     use anima_core::settings::CardsSettings;
     use rune::FileHandle;
@@ -133,11 +189,11 @@ fn phone_pathless_selection_can_be_cancelled_or_imported_without_a_second_picker
     runtime.click("mobile-menu-model");
     runtime
         .resolve_file_dialog_handle(Some(FileHandle::from_bytes(
-            "vessel.zip",
+            "vessel.inp",
             b"unopened".to_vec(),
         )))
         .unwrap();
-    wait_for_element(&mut runtime, "stage-pick-spine");
+    wait_for_element(&mut runtime, "stage-pick-inochi2d");
     assert!(runtime.back_gesture(BackGestureEvent::Committed));
     runtime.frame(0.0);
     assert!(keyed(&runtime.accessibility_json(), "mobile-model-format").is_none());
@@ -158,7 +214,7 @@ fn phone_pathless_selection_can_be_cancelled_or_imported_without_a_second_picker
         runtime
             .accessibility_json()
             .to_string()
-            .contains("self-contained")
+            .contains("Choose a matching VRM, Inochi2D or portrait image")
     );
     assert_eq!(executor.block_on(h.export_card(&card)).unwrap(), before);
     runtime.click("dismiss-notice");

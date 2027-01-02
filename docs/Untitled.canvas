@@ -517,7 +517,7 @@
 		{"id":"f398838aff3efd60","x":1613,"y":9493,"width":400,"height":400,"type":"file","file":"docs/memory_lab/design-prospective-rich-journal.md"},
 		{"id":"ffe4a21a184b905b","x":2058,"y":9493,"width":400,"height":400,"type":"file","file":"docs/design-scenes-and-backgrounds-system.md"},
 		{"id":"a6d242b38144f0b4","x":2503,"y":9493,"width":400,"height":400,"type":"file","file":"docs/design-semantic-search-browser-native.md"},
-		{"id":"0babe1df9853f9a6","x":2948,"y":9493,"width":400,"height":400,"type":"file","file":"docs/design-spine-model.md"},
+		{"id":"0babe1df9853f9a6","x":2948,"y":9493,"width":400,"height":400,"type":"file","file":"docs/design-vrm-only-build.md"},
 		{"id":"dab3e320f656d6e0","x":3393,"y":9493,"width":400,"height":400,"type":"file","file":"docs/design-stage-ui-context-bridge-control-island.md"},
 		{"id":"e0e28a5300dd1da9","x":-167,"y":9048,"width":400,"height":400,"type":"file","file":"docs/design-live2d-dsl-interpreter-spec.md"},
 		{"id":"ad93c5e90221c93f","x":278,"y":9048,"width":400,"height":400,"type":"file","file":"docs/design-live2d-dsl-test-cases.md"},

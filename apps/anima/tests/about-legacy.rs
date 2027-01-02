@@ -8,30 +8,6 @@ use rune::{BackGestureEvent, Env, Key, KeyEvent, Runtime};
 const SIZE: (f32, f32) = (800.0, 1400.0);
 const DT: f64 = 1.0 / 60.0;
 
-const PINNED_NOTICES: [(&str, &str); 9] = [
-    ("MIT.txt", "Anima source code and MIT-licensed components"),
-    ("BSD-3-Clause.txt", "retained notices for the Flutter SDK"),
-    (
-        "Apache-2.0.txt",
-        "Apache-2.0 components, including a2ui_core",
-    ),
-    (
-        "MPL-2.0.txt",
-        "MPL-2.0 components, including the dbus package",
-    ),
-    ("ISC.txt", "legacy yaml package"),
-    ("OFL-1.1.txt", "Bundled fonts"),
-    (
-        "Spine-Runtimes-License-Agreement-2025-04-05.txt",
-        "Spine Runtimes 4.2",
-    ),
-    (
-        "Spine-Runtimes-License-Agreement-2019-05-01.txt",
-        "Spine Runtimes 4.0 and 4.1",
-    ),
-    ("GPL-3.0-or-later.txt", "Alternative license for JSZip"),
-];
-
 fn node<'a>(tree: &'a Value, key: &str) -> Option<&'a Value> {
     if tree.get("key").and_then(Value::as_str) == Some(key) {
         return Some(tree);
@@ -92,14 +68,6 @@ fn reveal(rt: &mut Runtime<State>, key: &str) {
     rt.frame(DT);
 }
 
-fn open_license(rt: &mut Runtime<State>, file: &str) {
-    let key = format!("about-license-{file}");
-    reveal(rt, &key);
-    rt.click(&key);
-    rt.frame(DT);
-    assert_eq!(name(&rt.accessibility_json(), "settings-title"), file);
-}
-
 fn select_document(rt: &mut Runtime<State>, key: &str, expected: &str) {
     rt.update(|_, tx| tx.select_all_text(key));
     rt.frame(DT);
@@ -111,89 +79,48 @@ fn select_document(rt: &mut Runtime<State>, key: &str, expected: &str) {
 }
 
 #[test]
-fn about_notices_lists_pinned_license_inventory_in_order() {
+fn about_notices_lists_bundled_documents_and_opens_the_inochi2d_notice() {
     let mut rt = about_notices();
     let tree = rt.accessibility_json();
     assert_eq!(name(&tree, "settings-title"), "Third-party notices");
-    assert_eq!(
-        description(&tree, "about-distribution"),
-        "THIRD_PARTY_NOTICES.md"
-    );
-    assert!(name(&tree, "about-sources").contains("LICENSES/"));
-    // These are all actions, not just rows with an expected key prefix. There
-    // is no free-form path to trim, interpolate or follow outside the bundle.
     let mut actions = Vec::new();
     document_actions(&tree, &mut actions);
-    assert_eq!(
-        &actions[..2],
-        ["Distribution notice set", "Live2D release policy"]
-    );
-    assert_eq!(&actions[2..], PINNED_NOTICES.map(|(file, _)| file));
-    for (file, covers) in PINNED_NOTICES {
-        let key = format!("about-license-{file}");
-        assert_eq!(name(&tree, &key), file);
-        assert!(
-            description(&tree, &key).contains(covers),
-            "missing coverage for {file}: {covers}"
-        );
-    }
-    let spine = name(&tree, "about-spine");
-    assert!(spine.contains("Every user of a build that embeds the Spine Runtimes must hold their own Spine Editor license"));
-    assert!(spine.contains("Redistribution must include the copyright notice and full agreement"));
+    assert_eq!(actions, ["Anima license", "Inochi2D"]);
     let models = name(&tree, "about-models");
     assert!(models.contains("No character model is bundled. Character assets are user-supplied"));
     assert!(models.contains("responsible for the license of every asset you load"));
-    let policy = name(&tree, "about-cubism");
-    assert!(policy.contains("Cubism Core is not bundled. Live2D requires a user-supplied Core"));
-    assert!(policy.contains("legal review before release"));
-    assert!(policy.contains("Live2D and Cubism notices are not shipped"));
-    assert_eq!(
-        description(&tree, "about-live2d"),
-        "docs/design-live2d-legal-gate.md"
-    );
-    rt.click("about-live2d");
+    assert!(description(&tree, "about-license").contains("Anima source code"));
+    reveal(&mut rt, "about-inochi2d");
+    rt.click("about-inochi2d");
     let tree = rt.accessibility_json();
-    assert_eq!(
-        name(&tree, "about-source"),
-        "docs/design-live2d-legal-gate.md"
-    );
-    assert!(
-        name(&tree, "about-notice-text").contains("user's consent does not substitute for it.")
-    );
-    select_document(
-        &mut rt,
-        "about-notice-text",
-        include_str!("../../../docs/design-live2d-legal-gate.md"),
-    );
+    assert_eq!(name(&tree, "about-source"), "BSD-2-Clause");
+    assert!(name(&tree, "about-coverage").contains("BSD-2-Clause"));
+    let notice = name(&tree, "about-license-text");
+    assert!(notice.contains("Copyright (c) 2020-2026, Inochi2D Project / Kitsunebi Games"));
+    assert!(notice.contains("Redistributions of source code must retain the above copyright notice"));
+    assert!(notice.contains("THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS"));
+    select_document(&mut rt, "about-license-text", notice);
     rt.click("settings-back");
     rt.frame(DT);
-    assert_eq!(rt.presented_focus_key(), Some("about-live2d"));
+    assert_eq!(rt.presented_focus_key(), Some("about-inochi2d"));
     assert!(rt.selected_text().is_none());
-    assert!(node(&rt.accessibility_json(), "about-notice-text").is_none());
+    assert!(node(&rt.accessibility_json(), "about-license-text").is_none());
 }
 
 #[test]
-fn about_notice_selection_opens_verbatim_mit_and_gpl_texts_then_returns() {
+fn about_notice_selection_opens_the_verbatim_mit_text_then_returns() {
     let mut rt = about_notices();
+    reveal(&mut rt, "about-license");
+    rt.click("about-license");
     let tree = rt.accessibility_json();
-    assert_eq!(
-        description(&tree, "about-distribution"),
-        "THIRD_PARTY_NOTICES.md"
-    );
-    assert!(name(&tree, "about-sources").contains("LICENSES/"));
-    assert!(description(&tree, "about-license-MIT.txt").contains("Anima source code"));
-    open_license(&mut rt, "MIT.txt");
-    let tree = rt.accessibility_json();
-    assert_eq!(name(&tree, "about-source"), "LICENSES/MIT.txt");
+    assert_eq!(name(&tree, "about-source"), "LICENSE");
     assert!(name(&tree, "about-coverage").contains("Anima source code"));
     let mit_text = name(&tree, "about-license-text");
-    assert_eq!(mit_text, include_str!("../../../LICENSES/MIT.txt"));
+    assert_eq!(mit_text, include_str!("../../../LICENSE"));
     select_document(&mut rt, "about-license-text", mit_text);
     for clause in [
         "MIT License",
-        "Copyright (c) 2024-PRESENT Neko Ayaka",
         "Permission is hereby granted, free of charge",
-        "copies or substantial portions of the Software.",
         "THE SOFTWARE IS PROVIDED \"AS IS\"",
     ] {
         assert!(mit_text.contains(clause), "MIT text must contain: {clause}");
@@ -201,136 +128,41 @@ fn about_notice_selection_opens_verbatim_mit_and_gpl_texts_then_returns() {
     rt.click("settings-back");
     rt.frame(DT);
     assert!(
-        node(&rt.accessibility_json(), "about-license-MIT.txt").is_some(),
-        "Back must restore the MIT notice row"
+        node(&rt.accessibility_json(), "about-license").is_some(),
+        "Back must restore the license notice row"
     );
     assert!(node(&rt.accessibility_json(), "about-license-text").is_none());
     assert!(rt.selected_text().is_none());
-    assert_eq!(rt.presented_focus_key(), Some("about-license-MIT.txt"));
-
-    open_license(&mut rt, "GPL-3.0-or-later.txt");
-    let detail = rt.accessibility_json();
-    assert!(name(&detail, "about-coverage").contains("JSZip"));
-    let tree = name(&detail, "about-license-text");
-    assert!(tree == include_str!("../../../LICENSES/GPL-3.0-or-later.txt"));
-    assert!(
-        tree.contains("GNU GENERAL PUBLIC LICENSE"),
-        "GPL text must be shown verbatim"
-    );
-    assert!(
-        tree.contains("Version 3, 29 June 2007"),
-        "GPL text must include its version line"
-    );
-    rt.click("settings-back");
-    rt.frame(DT);
-    assert!(
-        node(
-            &rt.accessibility_json(),
-            "about-license-GPL-3.0-or-later.txt"
-        )
-        .is_some(),
-        "Back restores the GPL notice row"
-    );
-
-    assert_eq!(
-        rt.presented_focus_key(),
-        Some("about-license-GPL-3.0-or-later.txt")
-    );
-    let tree = rt.accessibility_json();
-    assert_eq!(name(&tree, "settings-title"), "Third-party notices");
-    assert!(node(&tree, "about-license-text").is_none());
-    reveal(&mut rt, "about-distribution");
-    rt.click("about-distribution");
-    rt.frame(DT);
-    let tree = rt.accessibility_json();
-    assert_eq!(rt.state.screen, Screen::About);
-    assert_eq!(name(&tree, "about-source"), "THIRD_PARTY_NOTICES.md");
-    let text = name(&tree, "about-notice-text");
-    assert!(
-        text.contains("JSZip"),
-        "distribution notice set must name JSZip"
-    );
-    assert!(text.contains(
-        "The [MIT License](LICENSES/MIT.txt) covers Anima's own code and documentation."
-    ));
-    assert!(text == include_str!("../../../THIRD_PARTY_NOTICES.md"));
-    select_document(&mut rt, "about-notice-text", text);
-
-    rt.click("settings-back");
-    rt.frame(DT);
-    assert_eq!(rt.state.screen, Screen::About);
-    assert_eq!(rt.presented_focus_key(), Some("about-distribution"));
-    assert!(rt.selected_text().is_none());
-    assert!(
-        node(&rt.accessibility_json(), "about-distribution").is_some(),
-        "Back from distribution restores the notices row"
-    );
-    assert!(
-        node(
-            &rt.accessibility_json(),
-            "about-license-GPL-3.0-or-later.txt"
-        )
-        .is_some(),
-        "Back from distribution restores the notices list"
-    );
-    assert!(
-        node(&rt.accessibility_json(), "about-notice-text").is_none(),
-        "distribution detail must clear after Back"
-    );
-
-    rt.click("settings-back");
-    rt.frame(DT);
-    assert_eq!(rt.state.screen, Screen::About);
-    assert!(
-        node(&rt.accessibility_json(), "about-notices").is_some(),
-        "Back from notices restores the About overview"
-    );
-    assert!(
-        node(&rt.accessibility_json(), "about-notice-text").is_none(),
-        "distribution detail must stay cleared on About"
-    );
-    assert!(
-        node(&rt.accessibility_json(), "about-distribution").is_none(),
-        "leaving notices must clear the notices list"
-    );
+    assert_eq!(rt.presented_focus_key(), Some("about-license"));
 }
 
 #[test]
 fn about_notices_are_loaded_synchronously_without_a_pending_asset_request() {
     let mut rt = about_notices();
-    // A committed Back can leave immediately without a later asset callback
-    // re-opening BSD over the list, the overview or a different selection.
-    reveal(&mut rt, "about-license-BSD-3-Clause.txt");
-    rt.click("about-license-BSD-3-Clause.txt");
-    let bsd = include_str!("../../../LICENSES/BSD-3-Clause.txt");
-    assert_eq!(name(&rt.accessibility_json(), "about-license-text"), bsd);
-    select_document(&mut rt, "about-license-text", bsd);
+    reveal(&mut rt, "about-inochi2d");
+    rt.click("about-inochi2d");
     assert!(rt.back_gesture(BackGestureEvent::Committed));
     rt.frame(DT);
-    assert_eq!(
-        rt.presented_focus_key(),
-        Some("about-license-BSD-3-Clause.txt")
-    );
+    assert_eq!(rt.presented_focus_key(), Some("about-inochi2d"));
     assert!(rt.selected_text().is_none());
     assert!(node(&rt.accessibility_json(), "about-license-text").is_none());
     rt.key(KeyEvent::from(Key::Escape));
     rt.frame(DT);
     assert_eq!(rt.presented_focus_key(), Some("about-notices"));
     let tree = rt.accessibility_json();
-    assert!(node(&tree, "about-distribution").is_none());
-    assert!(node(&tree, "about-license-text").is_none());
+    assert!(node(&tree, "about-inochi2d").is_none());
     rt.click("about-notices");
     assert!(node(&rt.accessibility_json(), "about-license-text").is_none());
-    open_license(&mut rt, "Apache-2.0.txt");
+    reveal(&mut rt, "about-license");
+    rt.click("about-license");
     let tree = rt.accessibility_json();
-    assert_eq!(name(&tree, "about-source"), "LICENSES/Apache-2.0.txt");
-    assert!(name(&tree, "about-license-text") == include_str!("../../../LICENSES/Apache-2.0.txt"));
+    assert_eq!(name(&tree, "about-source"), "LICENSE");
     assert!(rt.selected_text().is_none());
     assert!(rt.take_url_requests().is_empty());
 }
 
 #[test]
-fn narrow_about_keeps_the_policy_and_long_license_names_readable() {
+fn narrow_about_keeps_the_notice_names_readable() {
     let size = (360., 720.);
     let mut rt =
         anima_app::test_app("phone", size).headless_runtime_with_on_ready(size, Env::new(true, 1.));
@@ -354,16 +186,8 @@ fn narrow_about_keeps_the_policy_and_long_license_names_readable() {
         );
     };
     for (key, title, source) in [
-        (
-            "about-live2d",
-            "Live2D release policy",
-            "docs/design-live2d-legal-gate.md",
-        ),
-        (
-            "about-license-Spine-Runtimes-License-Agreement-2025-04-05.txt",
-            "Spine-Runtimes-License-Agreement-2025-04-05.txt",
-            "LICENSES/Spine-Runtimes-License-Agreement-2025-04-05.txt",
-        ),
+        ("about-license", "Anima license", "LICENSE"),
+        ("about-inochi2d", "Inochi2D", "BSD-2-Clause"),
     ] {
         reveal(&mut rt, key);
         rt.settle_all();

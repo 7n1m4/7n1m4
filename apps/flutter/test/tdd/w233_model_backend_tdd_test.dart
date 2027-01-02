@@ -50,14 +50,16 @@ class _MinimalBackend extends ModelBackend {
   Future<NativeModelHandle> load(
     ResolvedModelAsset asset, {
     Map<String, dynamic>? options,
-  }) async =>
-      NativeModelHandle('minimal-${asset.path}');
+  }) async => NativeModelHandle('minimal-${asset.path}');
 
   @override
   Future<void> setLipSync(NativeModelHandle handle, double weight) async {}
 
   @override
-  Future<void> setEmotion(NativeModelHandle handle, StageExpressionCue cue) async {}
+  Future<void> setEmotion(
+    NativeModelHandle handle,
+    StageExpressionCue cue,
+  ) async {}
 
   @override
   Future<void> setAmbientPhase(NativeModelHandle handle, double phase) async {}
@@ -86,7 +88,7 @@ void main() {
   group('UnavailableModelBackend no-op sinks (118, 124, 127, 133, 136)', () {
     test('every sink completes silently for missingRuntime blocker', () async {
       const backend = UnavailableModelBackend(
-        ModelKind.mmd,
+        ModelKind.vrm,
         ModelRuntimeBlocker.missingRuntime,
       );
 
@@ -98,7 +100,7 @@ void main() {
       // Idempotent: a second dispose is also a no-op.
       await backend.dispose(_handle);
 
-      expect(backend.kind, ModelKind.mmd);
+      expect(backend.kind, ModelKind.vrm);
       expect(backend.blocker, ModelRuntimeBlocker.missingRuntime);
     });
 
@@ -110,49 +112,37 @@ void main() {
       expect(await backend.loadProgress.toList(), isEmpty);
     });
 
-    test('cubismLicense load throws Cubism-specific runtime-unavailable', () async {
-      const backend = UnavailableModelBackend(
-        ModelKind.live2d,
-        ModelRuntimeBlocker.cubismLicense,
-      );
+    test(
+      'missingRuntime load throws generic message naming the kind',
+      () async {
+        const backend = UnavailableModelBackend(
+          ModelKind.vrm,
+          ModelRuntimeBlocker.missingRuntime,
+        );
 
-      Object? caught;
-      try {
-        await backend.load(_asset);
-      } catch (e) {
-        caught = e;
-      }
-      expect(caught, isA<ModelBackendException>());
-      expect(caught, isA<ModelFailure>());
-      final failure = caught! as ModelBackendException;
-      expect(failure.code, 'runtime-unavailable');
-      expect(failure.message, contains('Cubism Core'));
-      expect(failure.message, contains('user-fetched'));
-      expect(failure.toString(), contains('runtime-unavailable'));
-    });
-
-    test('missingRuntime load throws generic message naming the kind', () async {
-      const backend = UnavailableModelBackend(
-        ModelKind.spine,
-        ModelRuntimeBlocker.missingRuntime,
-      );
-
-      await expectLater(
-        backend.load(_asset, options: const {'k': true}),
-        throwsA(
-          isA<ModelBackendException>()
-              .having((e) => e.code, 'code', 'runtime-unavailable')
-              .having((e) => e.message, 'message',
-                  contains('spine')),
-        ),
-      );
-    });
+        Object? caught;
+        try {
+          await backend.load(_asset, options: const {'k': true});
+        } catch (e) {
+          caught = e;
+        }
+        expect(caught, isA<ModelBackendException>());
+        expect(caught, isA<ModelFailure>());
+        final failure = caught! as ModelBackendException;
+        expect(failure.code, 'runtime-unavailable');
+        expect(failure.message, contains('vrm'));
+        expect(failure.toString(), contains('runtime-unavailable'));
+      },
+    );
   });
 
   group('ModelBackendException.toString (153-154)', () {
     test('formats as ModelBackendException(code): message', () {
       const e = ModelBackendException('unknown-kind', 'Nope for none.');
-      expect(e.toString(), 'ModelBackendException(unknown-kind): Nope for none.');
+      expect(
+        e.toString(),
+        'ModelBackendException(unknown-kind): Nope for none.',
+      );
       expect(e.code, 'unknown-kind');
       expect(e.message, 'Nope for none.');
       expect(e, isA<ModelFailure>());
@@ -190,47 +180,56 @@ void main() {
       expect(received.last.label, 'aoi.vrm · texture 512x1024');
     });
 
-    test('sequential loads mint increasing ids/textures and record options', () async {
-      final h1 = await backend.load(_asset, options: const {'scale': 1.5});
-      expect(h1.id, 'recording-vrm-0');
-      expect(h1.textureId, 1);
-      expect(backend.lastLoadOptions, const {'scale': 1.5});
-      expect(backend.loaded, [_asset]);
+    test(
+      'sequential loads mint increasing ids/textures and record options',
+      () async {
+        final h1 = await backend.load(_asset, options: const {'scale': 1.5});
+        expect(h1.id, 'recording-vrm-0');
+        expect(h1.textureId, 1);
+        expect(backend.lastLoadOptions, const {'scale': 1.5});
+        expect(backend.loaded, [_asset]);
 
-      final h2 = await backend.load(_asset);
-      expect(h2.id, 'recording-vrm-1');
-      expect(h2.textureId, 2);
-      expect(backend.lastLoadOptions, isNull);
-      expect(backend.loaded, [_asset, _asset]);
-    });
+        final h2 = await backend.load(_asset);
+        expect(h2.id, 'recording-vrm-1');
+        expect(h2.textureId, 2);
+        expect(backend.lastLoadOptions, isNull);
+        expect(backend.loaded, [_asset, _asset]);
+      },
+    );
 
-    test('onLoad throwing prevents loaded entry but records options first', () async {
-      backend.onLoad = (_) async => throw StateError('gpu gone');
+    test(
+      'onLoad throwing prevents loaded entry but records options first',
+      () async {
+        backend.onLoad = (_) async => throw StateError('gpu gone');
 
-      await expectLater(
-        backend.load(_asset, options: const {'dry': true}),
-        throwsStateError,
-      );
-      expect(backend.loaded, isEmpty);
-      expect(backend.lastLoadOptions, const {'dry': true});
-    });
+        await expectLater(
+          backend.load(_asset, options: const {'dry': true}),
+          throwsStateError,
+        );
+        expect(backend.loaded, isEmpty);
+        expect(backend.lastLoadOptions, const {'dry': true});
+      },
+    );
 
-    test('sinks record weights, cues, phases, options, disposals verbatim', () async {
-      final handle = await backend.load(_asset);
-      await backend.setLipSync(handle, 0.25);
-      await backend.setEmotion(handle, _cue);
-      await backend.setAmbientPhase(handle, 0.75);
-      await backend.setOptions(handle, const {'ambient': 0.3});
-      await backend.dispose(handle);
+    test(
+      'sinks record weights, cues, phases, options, disposals verbatim',
+      () async {
+        final handle = await backend.load(_asset);
+        await backend.setLipSync(handle, 0.25);
+        await backend.setEmotion(handle, _cue);
+        await backend.setAmbientPhase(handle, 0.75);
+        await backend.setOptions(handle, const {'ambient': 0.3});
+        await backend.dispose(handle);
 
-      expect(backend.lipSyncWeights, [0.25]);
-      expect(backend.emotions, [_cue]);
-      expect(backend.ambientPhases, [0.75]);
-      expect(backend.optionsUpdates, [
-        const {'ambient': 0.3},
-      ]);
-      expect(backend.disposed, [handle]);
-    });
+        expect(backend.lipSyncWeights, [0.25]);
+        expect(backend.emotions, [_cue]);
+        expect(backend.ambientPhases, [0.75]);
+        expect(backend.optionsUpdates, [
+          const {'ambient': 0.3},
+        ]);
+        expect(backend.disposed, [handle]);
+      },
+    );
   });
 
   group('ModelBackendRegistry branches around uncovered sinks', () {
@@ -246,72 +245,91 @@ void main() {
       );
     });
 
-    test('fromRuntimes without create falls back to Unavailable for all', () async {
-      final registry = ModelBackendRegistry.fromRuntimes();
-      final backend = registry.backendFor(ModelKind.vrm);
-      expect(backend, isA<UnavailableModelBackend>());
-      await expectLater(
-        backend.load(_asset),
-        throwsA(
-          isA<ModelBackendException>().having(
-            (e) => e.code,
-            'code',
-            'runtime-unavailable',
+    test(
+      'fromRuntimes without create falls back to Unavailable for all',
+      () async {
+        final registry = ModelBackendRegistry.fromRuntimes();
+        final backend = registry.backendFor(ModelKind.vrm);
+        expect(backend, isA<UnavailableModelBackend>());
+        await expectLater(
+          backend.load(_asset),
+          throwsA(
+            isA<ModelBackendException>().having(
+              (e) => e.code,
+              'code',
+              'runtime-unavailable',
+            ),
           ),
-        ),
-      );
-      // Fallback backends still accept the no-op sinks.
-      await backend.setOptions(_handle, const {});
-      await backend.dispose(_handle);
-    });
+        );
+        // Fallback backends still accept the no-op sinks.
+        await backend.setOptions(_handle, const {});
+        await backend.dispose(_handle);
+      },
+    );
 
-    test('fromRuntimes honors supportedKinds and create only for unblocked', () async {
-      final createdFor = <ModelKind>[];
-      final registry = ModelBackendRegistry.fromRuntimes(
-        supportedKinds: const {ModelKind.vrm},
-        create: (info) {
-          createdFor.add(info.kind);
-          return RecordingModelBackend(info.kind);
-        },
-      );
-      addTearDown(() {
-        for (final info in kModelRuntimes) {
-          final b = registry.backendFor(info.kind);
-          if (b is RecordingModelBackend) {
-            b.progressController.close();
+    test(
+      'fromRuntimes honors supportedKinds and create only for unblocked',
+      () async {
+        final createdFor = <ModelKind>[];
+        final registry = ModelBackendRegistry.fromRuntimes(
+          supportedKinds: const {ModelKind.vrm},
+          create: (info) {
+            createdFor.add(info.kind);
+            return RecordingModelBackend(info.kind);
+          },
+        );
+        addTearDown(() {
+          for (final info in kModelRuntimes) {
+            final b = registry.backendFor(info.kind);
+            if (b is RecordingModelBackend) {
+              b.progressController.close();
+            }
           }
-        }
-      });
+        });
 
-      expect(createdFor, [ModelKind.vrm]);
-      expect(registry.backendFor(ModelKind.vrm), isA<RecordingModelBackend>());
-      expect(registry.backendFor(ModelKind.mmd), isA<UnavailableModelBackend>());
-      await expectLater(
-        registry.backendFor(ModelKind.mmd).load(_asset),
-        throwsA(isA<ModelBackendException>()),
-      );
-    });
+        expect(createdFor, [ModelKind.vrm]);
+        expect(
+          registry.backendFor(ModelKind.vrm),
+          isA<RecordingModelBackend>(),
+        );
 
-    test('merged loadProgress is cached and forwards emitProgress + errors', () async {
-      final recording = RecordingModelBackend(ModelKind.spine);
-      addTearDown(recording.progressController.close);
-      final registry = ModelBackendRegistry({ModelKind.spine: recording});
+        final blocked = ModelBackendRegistry.fromRuntimes(
+          supportedKinds: const <ModelKind>{},
+        );
+        expect(
+          blocked.backendFor(ModelKind.vrm),
+          isA<UnavailableModelBackend>(),
+        );
+        await expectLater(
+          blocked.backendFor(ModelKind.vrm).load(_asset),
+          throwsA(isA<ModelBackendException>()),
+        );
+      },
+    );
 
-      expect(identical(registry.loadProgress, registry.loadProgress), isTrue);
+    test(
+      'merged loadProgress is cached and forwards emitProgress + errors',
+      () async {
+        final recording = RecordingModelBackend(ModelKind.vrm);
+        addTearDown(recording.progressController.close);
+        final registry = ModelBackendRegistry({ModelKind.vrm: recording});
 
-      const event = ModelLoadProgress(path: '/x/bg.png', stage: 'loaded');
-      final next = registry.loadProgress.first;
-      await pumpEventQueue();
-      recording.emitProgress(event);
-      expect(await next, event);
+        expect(identical(registry.loadProgress, registry.loadProgress), isTrue);
 
-      final errFuture = registry.loadProgress.first.then<Object?>(
-        (_) => null,
-        onError: (Object e) => e,
-      );
-      await pumpEventQueue();
-      recording.progressController.addError(StateError('stream broke'));
-      expect(await errFuture, isA<StateError>());
-    });
+        const event = ModelLoadProgress(path: '/x/bg.png', stage: 'loaded');
+        final next = registry.loadProgress.first;
+        await pumpEventQueue();
+        recording.emitProgress(event);
+        expect(await next, event);
+
+        final errFuture = registry.loadProgress.first.then<Object?>(
+          (_) => null,
+          onError: (Object e) => e,
+        );
+        await pumpEventQueue();
+        recording.progressController.addError(StateError('stream broke'));
+        expect(await errFuture, isA<StateError>());
+      },
+    );
   });
 }

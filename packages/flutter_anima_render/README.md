@@ -50,13 +50,12 @@ The wire methods the app client drives (implemented by the Linux host):
 
 **The only plugin host implemented today is Linux**
 (`pubspec.yaml` declares only `linux`, plugin class
-`FlutterAnimaRenderPlugin`), and it registers the VRM, Spine and MMD
-channels (`org.moeru.airi/anima/model/{vrm,spine,mmd}` in
-`linux/flutter_anima_render_plugin.cc`). Live2D has no registered channel on
-any host (Cubism licensing gate; see `docs/design-live2d-legal-gate.md`), and
-calling an unregistered channel fails loudly (`runtime-unavailable`) rather
-than returning a fabricated texture. macOS/Windows/Android/iOS have no
-implementation.
+`FlutterAnimaRenderPlugin`), and it registers the VRM channel
+(`org.moeru.airi/anima/model/vrm` in `linux/flutter_anima_render_plugin.cc`).
+Live2D/Cubism, Spine and MMD are not part of the Open Avatar Stage (see
+`docs/design-vrm-only-build.md`); calling an unregistered channel fails loudly
+(`runtime-unavailable`) rather than returning a fabricated texture.
+macOS/Windows/Android/iOS have no implementation.
 
 ### Native surface (`crates/anima-render`)
 
@@ -68,10 +67,10 @@ implementation.
   registry (`register_texture`/`release_texture` at create time); the backend
   never fabricates ids.
 * `src/contract/frame.rs` — the renderer-agnostic frame shape (`TexturePayload`,
-  `Vertex`, `DrawCommand`/`BlendMode`, `FrameGeometry`, `RenderFrame`). 2D
-  (Spine/Live2D) and 3D (VRM/MMD) scenes both reduce to it.
-* `src/contract/backend.rs` — `BackendKind` (wire indices 0–3) and the
-  `RendererBackend` trait every per-OS GPU backend implements.
+  `Vertex`, `DrawCommand`/`BlendMode`, `FrameGeometry`, `RenderFrame`).
+* `src/contract/backend.rs` — `BackendKind` (`Vrm = 0`, `Inochi2D = 4`; wire
+  indices 1–3 are reserved forever and never reused) and the `RendererBackend`
+  trait every per-OS GPU backend implements.
 * `src/contract/ffi.rs` — safe Rust wrapper (`RenderBackend`, `TextureRegistry`)
   over the C ABI.
 
@@ -80,27 +79,22 @@ Dart never sees vertices, draws or pages — only the integer `textureId`.
 ## Per-OS GPU backends (beneath the contract)
 
 The C ABI is implemented once (`cpp/render_contract.cpp`). The Linux plugin
-links the Rust staticlib `libanima_render.a` plus the C++ backend archives
-(`libairi_render_backends.a`, `libairi_spine_cpp.a`). Before building the
+links the Rust staticlib `libanima_render.a` plus the C++ VRM backend archive
+`libairi_render_backends.a` (built by `crates/anima-render/build.rs` from
+`cpp/render_contract.cpp` and `cpp/vrm_backend.cpp`). Before building the
 Linux app, run `cargo build --locked -p anima-render --lib` from the repository
 root. Add `--release` for release archives. If both profiles exist, CMake
 selects the debug archives first.
 
-The live host registers a backend per implemented kind: VRM
-(`cpp/vrm_backend.*`, a Rust-driven CPU rasterizer writing RGBA into
-platform-minted `FlTexture`s), Spine (`cpp/spine_shell.*` over the vendored
-spine-cpp runtime, dispatched through `AIRI_RENDER_KIND_SPINE`), and MMD
-(`cpp/mmd_backend.*`, the Rust-side `anima_render::mmd_native` driver behind
-`AIRI_RENDER_KIND_MMD`). Each kind gets its own backend instance, method
-channel and model table inside the plugin; handle ids are minted per backend,
-so models are scoped per kind. The app's VRM desktop integration test proves
-real frame output through this path; the Spine and MMD channels are registered
-the same way but have no end-to-end desktop integration coverage yet. Live2D
-has no native backend and no registered channel. The GPU layer (texture
-mint/release, raster) is injected by the platform, so the contract is designed
-to back other OSes. **Follow-ups:** macOS/Windows/Android/iOS hosts,
-Metal/Vulkan/EGL backends, and the gated Live2D renderer land in their own
-phases (see `docs/plan-flutter-native-model-rendering.md`).
+The Open Avatar Stage is VRM-only. The live host registers exactly one kind:
+VRM (`cpp/vrm_backend.*`, a Rust-driven CPU rasterizer writing RGBA into
+platform-minted `FlTexture`s, dispatched through `AIRI_RENDER_KIND_VRM`). It
+gets its own backend instance, method channel and model table inside the
+plugin. The app's VRM desktop integration test proves real frame output through
+this path. The GPU layer (texture mint/release, raster) is injected by the
+platform, so the contract is designed to back other OSes. **Follow-ups:**
+macOS/Windows/Android/iOS hosts and Metal/Vulkan/EGL backends (see
+`docs/design-vrm-only-build.md`).
 
 ## Testing
 
@@ -117,10 +111,10 @@ progress, loud failures) is covered app-side by
 `MethodChannelModelBackend` against mock and recording platform channels.
 
 Native-side tests live in `crates/anima-render/tests/render_contract.rs`
-(end-to-end load/render/dispose through the C ABI with a synthetic spine bundle)
-and the wire-stability test in `src/contract/wire.rs`.
+(end-to-end load/render/dispose through the C ABI) and the wire-stability test
+in `src/contract/wire.rs`.
 
 ## License
 
-MIT. See [LICENSE](LICENSE). Third-party Spine runtime notices are shipped
-separately.
+MIT. See [LICENSE](LICENSE). VRM assets and Inochi2D models are user-supplied;
+no third-party avatar runtime is vendored or shipped.

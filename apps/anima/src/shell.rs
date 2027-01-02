@@ -11,10 +11,9 @@ use anima_core::{
     settings::{
         AudioDeviceSettings, CaptionsSettings, CardsSettings, ChatProviderSettings, ChatSettings,
         ConsciousnessSettings, ControlStripSettings, DatingSimSettings, FactorioSettings,
-        GeneralSettings, HearingSettings, Live2dSettings, LocalLlmSettings, MmdSettings,
-        OnboardingSettings, PositioningSettings, SettingsSection, SpeechSettings, SpineSettings,
-        StageModelSettings, StageWindowSettings, ThemeSettings, UserProfileSettings,
-        VisionSettings,
+        GeneralSettings, HearingSettings, LocalLlmSettings, OnboardingSettings,
+        PositioningSettings, SettingsSection, SpeechSettings, StageModelSettings,
+        StageWindowSettings, ThemeSettings, UserProfileSettings, VisionSettings,
     },
 };
 use anima_runtime::{
@@ -814,7 +813,6 @@ impl State {
         {
             return;
         }
-        self.stage.stop_motion(&self.chat_card_id);
         self.cancel_pending_speech();
     }
 
@@ -1156,11 +1154,7 @@ impl State {
                     );
                     render_editor |= matches!(
                         key.as_str(),
-                        PositioningSettings::KEY
-                            | StageWindowSettings::KEY
-                            | Live2dSettings::KEY
-                            | MmdSettings::KEY
-                            | SpineSettings::KEY
+                        PositioningSettings::KEY | StageWindowSettings::KEY
                     );
                     setup_profile |= key == UserProfileSettings::KEY;
                     setup_tools |= key == "settings/mcp";
@@ -5309,7 +5303,6 @@ mod tests {
 
         // The same card resolves back to its stored no-model selection. A live
         // ticket from the replaced skeleton must not drive the new actor.
-        s.stage.prepare_spine_test();
         let (old_pose, cancelled) = playing(s);
         old_pose.send((0, 0, a, 1)).unwrap();
         assert!(s.poll_speech(false));
@@ -5489,15 +5482,8 @@ mod tests {
             .await
             .unwrap()
         });
-        ui.state.stage.prepare_spine_test();
-        let [motion]: [ActCue; 1] = anima_runtime::events::CueParser::default()
-            .feed("<|ACT:motion=Wave#loop|>", true)
-            .try_into()
-            .unwrap();
-        stage::cue(&mut ui.state, motion);
         ui.state.stop_reply_effects(&session_id, "stale");
         ui.state.stop_reply_effects("other", &message_id);
-        assert_eq!(ui.state.stage.pending_motion(), (false, 1));
         ui.click("stop");
         ui.frame(0.);
         assert!(!ui.state.chat.accepts_effects());
@@ -5536,7 +5522,6 @@ mod tests {
                     t.message_id == message_id && t.outcome == Some(TurnOutcome::Cancelled)
                 })
         });
-        assert_eq!(ui.state.stage.pending_motion(), (true, 0));
         ui.update(|s, _| s.apply_events(vec![admission, cue, finish]));
         ui.frame(0.);
         assert!(ui.find("stage-cue").is_none());

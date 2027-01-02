@@ -31,12 +31,12 @@ import 'package:anima_control/ui/model_stage.dart';
 import '../support/fakes.dart';
 
 Map<String, dynamic> _card(Map<String, dynamic> airi) => <String, dynamic>{
-      'spec': 'chara_card_v3',
-      'data': <String, dynamic>{
-        'name': 'Stage Card',
-        'extensions': <String, dynamic>{'airi': airi},
-      },
-    };
+  'spec': 'chara_card_v3',
+  'data': <String, dynamic>{
+    'name': 'Stage Card',
+    'extensions': <String, dynamic>{'airi': airi},
+  },
+};
 
 /// Pumps [ModelStage] for [cardId] under a [MaterialApp] and flushes the
 /// single fake-RPC hop the widget makes before settling on its final face.
@@ -88,24 +88,23 @@ FakeChatClient _catalogClient({
   Map<String, dynamic>? resolveData,
   String resolveCode = 'model-not-found',
   String resolveMessage = 'No such display model.',
-}) =>
-    _clientWith((action, payload) {
-      if (action == 'cards.get') {
-        return RpcReply(
-          action: action,
-          ok: true,
-          data: <String, dynamic>{'card': card},
-        );
-      }
-      if (resolveData != null) {
-        return RpcReply(action: action, ok: true, data: resolveData);
-      }
-      return RpcReply(
-        action: action,
-        ok: false,
-        error: RpcError(code: resolveCode, message: resolveMessage),
-      );
-    });
+}) => _clientWith((action, payload) {
+  if (action == 'cards.get') {
+    return RpcReply(
+      action: action,
+      ok: true,
+      data: <String, dynamic>{'card': card},
+    );
+  }
+  if (resolveData != null) {
+    return RpcReply(action: action, ok: true, data: resolveData);
+  }
+  return RpcReply(
+    action: action,
+    ok: false,
+    error: RpcError(code: resolveCode, message: resolveMessage),
+  );
+});
 
 Map<String, dynamic> _resolveReply({
   required String format,
@@ -113,15 +112,14 @@ Map<String, dynamic> _resolveReply({
   String file = '',
   String url = '',
   String id = 'cat-1',
-}) =>
-    <String, dynamic>{
-      'id': id,
-      'name': 'Catalog model',
-      'format': format,
-      'source': source,
-      'file': file,
-      'url': url,
-    };
+}) => <String, dynamic>{
+  'id': id,
+  'name': 'Catalog model',
+  'format': format,
+  'source': source,
+  'file': file,
+  'url': url,
+};
 
 const ModelAssetRef _presentVrm = ModelAssetRef(
   kind: ModelKind.vrm,
@@ -134,12 +132,13 @@ void main() {
     test('each wire alias maps to its canonical kind', () {
       expect(ModelKind.fromWireName('none'), ModelKind.none);
       expect(ModelKind.fromWireName('vrm'), ModelKind.vrm);
-      expect(ModelKind.fromWireName('live2d-zip'), ModelKind.live2d);
-      expect(ModelKind.fromWireName('live2d-directory'), ModelKind.live2d);
-      expect(ModelKind.fromWireName('pmx-zip'), ModelKind.mmd);
-      expect(ModelKind.fromWireName('pmx-directory'), ModelKind.mmd);
-      expect(ModelKind.fromWireName('pmd'), ModelKind.mmd);
-      expect(ModelKind.fromWireName('spine-zip'), ModelKind.spine);
+      // Retired catalog formats degrade to VRM; they never name a purged kind.
+      expect(ModelKind.fromWireName('live2d-zip'), ModelKind.vrm);
+      expect(ModelKind.fromWireName('live2d-directory'), ModelKind.vrm);
+      expect(ModelKind.fromWireName('pmx-zip'), ModelKind.vrm);
+      expect(ModelKind.fromWireName('pmx-directory'), ModelKind.vrm);
+      expect(ModelKind.fromWireName('pmd'), ModelKind.vrm);
+      expect(ModelKind.fromWireName('spine-zip'), ModelKind.vrm);
     });
 
     test('unknown, empty and null wire names fall back to none', () {
@@ -151,9 +150,7 @@ void main() {
     test('wireName round-trips the enum name for every kind', () {
       expect(ModelKind.none.wireName, 'none');
       expect(ModelKind.vrm.wireName, 'vrm');
-      expect(ModelKind.live2d.wireName, 'live2d');
-      expect(ModelKind.mmd.wireName, 'mmd');
-      expect(ModelKind.spine.wireName, 'spine');
+      expect(ModelKind.tachie.wireName, 'tachie');
     });
   });
 
@@ -176,10 +173,7 @@ void main() {
           value: '/models/a.vrm',
         ),
       );
-      expect(
-        model.problem,
-        'Invalid model asset: unknown source "magnet".',
-      );
+      expect(model.problem, 'Invalid model asset: unknown source "magnet".');
       expect(model.problemCode, DisplayModel.invalidAssetCode);
     });
 
@@ -194,9 +188,9 @@ void main() {
       // branch is covered by 'an unknown-source asset is a loud
       // invalid-asset error' below.
       const model = DisplayModel(
-        kind: ModelKind.mmd,
+        kind: ModelKind.vrm,
         asset: ModelAssetRef(
-          kind: ModelKind.mmd,
+          kind: ModelKind.vrm,
           source: 'magnet',
           value: 'magnet:?xt=urn:btih:abc',
         ),
@@ -209,7 +203,10 @@ void main() {
   group('ModelStageError', () {
     test('toString names the code and message', () {
       const error = ModelStageError('missing-asset', 'No file or URL.');
-      expect(error.toString(), 'ModelStageError(missing-asset): No file or URL.');
+      expect(
+        error.toString(),
+        'ModelStageError(missing-asset): No file or URL.',
+      );
       expect(error.code, 'missing-asset');
       expect(error.message, 'No file or URL.');
     });
@@ -226,17 +223,17 @@ void main() {
       expect(resolved.kind, ModelKind.vrm);
     });
 
-    test('a whitespace-only displayModelId returns the model untouched', () async {
-      final client = _clientWith((action, payload) {
-        throw StateError('must not be called');
-      });
-      const model = DisplayModel(
-        kind: ModelKind.none,
-        displayModelId: '   ',
-      );
-      final resolved = await resolveDisplayModel(client, model);
-      expect(identical(resolved, model), isTrue);
-    });
+    test(
+      'a whitespace-only displayModelId returns the model untouched',
+      () async {
+        final client = _clientWith((action, payload) {
+          throw StateError('must not be called');
+        });
+        const model = DisplayModel(kind: ModelKind.none, displayModelId: '   ');
+        final resolved = await resolveDisplayModel(client, model);
+        expect(identical(resolved, model), isTrue);
+      },
+    );
 
     test('a catalog RPC failure becomes a typed ModelStageError', () async {
       final client = _catalogClient(
@@ -244,83 +241,84 @@ void main() {
         resolveCode: 'model-not-found',
         resolveMessage: 'Catalog has no such model.',
       );
-      const model = DisplayModel(
-        kind: ModelKind.none,
-        displayModelId: 'gone',
-      );
+      const model = DisplayModel(kind: ModelKind.none, displayModelId: 'gone');
       await expectLater(
         resolveDisplayModel(client, model),
         throwsA(
           isA<ModelStageError>()
               .having((e) => e.code, 'code', 'model-not-found')
-              .having((e) => e.message, 'message', 'Catalog has no such model.'),
+              .having(
+                (e) => e.message,
+                'message',
+                'Catalog has no such model.',
+              ),
         ),
       );
     });
 
-    test('a catalog RPC failure without a code uses the fallback code', () async {
-      // A protocol failure (malformed reply) carries no code, so
-      // resolveDisplayModel must substitute 'display-model-unresolved'.
-      final client = _clientWith((action, payload) {
-        if (action == 'display-model.resolve') {
-          // Missing required string fields -> protocol DaemonClientException
-          // with a null code.
-          return RpcReply(
-            action: action,
-            ok: true,
-            data: <String, dynamic>{'id': 'x'},
-          );
-        }
-        return RpcReply(action: action, ok: true, data: <String, dynamic>{});
-      });
-      const model = DisplayModel(
-        kind: ModelKind.none,
-        displayModelId: 'x',
-      );
-      await expectLater(
-        resolveDisplayModel(client, model),
-        throwsA(
-          isA<ModelStageError>().having(
-            (e) => e.code,
-            'code',
-            'display-model-unresolved',
+    test(
+      'a catalog RPC failure without a code uses the fallback code',
+      () async {
+        // A protocol failure (malformed reply) carries no code, so
+        // resolveDisplayModel must substitute 'display-model-unresolved'.
+        final client = _clientWith((action, payload) {
+          if (action == 'display-model.resolve') {
+            // Missing required string fields -> protocol DaemonClientException
+            // with a null code.
+            return RpcReply(
+              action: action,
+              ok: true,
+              data: <String, dynamic>{'id': 'x'},
+            );
+          }
+          return RpcReply(action: action, ok: true, data: <String, dynamic>{});
+        });
+        const model = DisplayModel(kind: ModelKind.none, displayModelId: 'x');
+        await expectLater(
+          resolveDisplayModel(client, model),
+          throwsA(
+            isA<ModelStageError>().having(
+              (e) => e.code,
+              'code',
+              'display-model-unresolved',
+            ),
           ),
-        ),
-      );
-    });
+        );
+      },
+    );
 
-    test('an unknown catalog format fails as display-model-unresolved', () async {
-      final client = _catalogClient(
-        card: _card(<String, dynamic>{'displayModelId': 'cat-1'}),
-        resolveData: _resolveReply(
-          format: 'gltf',
-          source: 'file',
-          file: '/models/a.gltf',
-        ),
-      );
-      const model = DisplayModel(
-        kind: ModelKind.none,
-        displayModelId: 'cat-1',
-      );
-      await expectLater(
-        resolveDisplayModel(client, model),
-        throwsA(
-          isA<ModelStageError>()
-              .having((e) => e.code, 'code', 'display-model-unresolved')
-              .having((e) => e.message, 'message', 'unknown model kind'),
-        ),
-      );
-    });
+    test(
+      'an unknown catalog format fails as display-model-unresolved',
+      () async {
+        final client = _catalogClient(
+          card: _card(<String, dynamic>{'displayModelId': 'cat-1'}),
+          resolveData: _resolveReply(
+            format: 'gltf',
+            source: 'file',
+            file: '/models/a.gltf',
+          ),
+        );
+        const model = DisplayModel(
+          kind: ModelKind.none,
+          displayModelId: 'cat-1',
+        );
+        await expectLater(
+          resolveDisplayModel(client, model),
+          throwsA(
+            isA<ModelStageError>()
+                .having((e) => e.code, 'code', 'display-model-unresolved')
+                .having((e) => e.message, 'message', 'unknown model kind'),
+          ),
+        );
+      },
+    );
 
     test('a catalog entry with neither file nor url fails loudly', () async {
       final client = _catalogClient(
         card: _card(<String, dynamic>{'displayModelId': 'cat-1'}),
         resolveData: _resolveReply(format: 'vrm', source: 'file'),
       );
-      const model = DisplayModel(
-        kind: ModelKind.none,
-        displayModelId: 'cat-1',
-      );
+      const model = DisplayModel(kind: ModelKind.none, displayModelId: 'cat-1');
       await expectLater(
         resolveDisplayModel(client, model),
         throwsA(
@@ -340,12 +338,9 @@ void main() {
           file: '/models/m.pmx',
         ),
       );
-      const model = DisplayModel(
-        kind: ModelKind.none,
-        displayModelId: 'cat-1',
-      );
+      const model = DisplayModel(kind: ModelKind.none, displayModelId: 'cat-1');
       final resolved = await resolveDisplayModel(client, model);
-      expect(resolved.kind, ModelKind.mmd);
+      expect(resolved.kind, ModelKind.vrm);
       expect(resolved.asset?.value, '/models/m.pmx');
       expect(resolved.asset?.source, 'file');
       expect(resolved.displayModelId, 'cat-1');
@@ -361,12 +356,9 @@ void main() {
           url: 'https://example.com/m.zip',
         ),
       );
-      const model = DisplayModel(
-        kind: ModelKind.none,
-        displayModelId: 'cat-1',
-      );
+      const model = DisplayModel(kind: ModelKind.none, displayModelId: 'cat-1');
       final resolved = await resolveDisplayModel(client, model);
-      expect(resolved.kind, ModelKind.live2d);
+      expect(resolved.kind, ModelKind.vrm);
       expect(resolved.asset?.value, 'https://example.com/m.zip');
       expect(resolved.asset?.source, 'url');
       expect(resolved.problem, isNull);
@@ -375,12 +367,13 @@ void main() {
     test('every catalog format alias resolves to its kind', () async {
       final cases = <String, ModelKind>{
         'vrm': ModelKind.vrm,
-        'live2d-zip': ModelKind.live2d,
-        'live2d-directory': ModelKind.live2d,
-        'pmx-zip': ModelKind.mmd,
-        'pmx-directory': ModelKind.mmd,
-        'pmd': ModelKind.mmd,
-        'spine-zip': ModelKind.spine,
+        // Retired formats degrade to VRM instead of naming a purged kind.
+        'live2d-zip': ModelKind.vrm,
+        'live2d-directory': ModelKind.vrm,
+        'pmx-zip': ModelKind.vrm,
+        'pmx-directory': ModelKind.vrm,
+        'pmd': ModelKind.vrm,
+        'spine-zip': ModelKind.vrm,
       };
       for (final entry in cases.entries) {
         final client = _catalogClient(
@@ -408,20 +401,17 @@ void main() {
     ) async {
       final client = _catalogClient(
         card: _card(<String, dynamic>{
-          'vrm': <String, dynamic>{
-            'source': 'magnet',
-            'file': '/models/a.vrm',
-          },
+          'vrm': <String, dynamic>{'source': 'magnet', 'file': '/models/a.vrm'},
         }),
       );
       await _pumpStage(tester, client, 'card-1');
 
       expect(find.byIcon(Icons.error_outline), findsOneWidget);
+      expect(find.textContaining('unknown source "magnet"'), findsOneWidget);
       expect(
-        find.textContaining('unknown source "magnet"'),
+        find.textContaining(DisplayModel.invalidAssetCode),
         findsOneWidget,
       );
-      expect(find.textContaining(DisplayModel.invalidAssetCode), findsOneWidget);
       expect(find.text('No display model'), findsNothing);
       expect(find.byType(NativeModelSurface), findsNothing);
     });
@@ -497,8 +487,9 @@ void main() {
       expect(find.textContaining('load-failed'), findsOneWidget);
     });
 
-    testWidgets('a catalog-resolved pmx-directory reaches the native surface',
-        (tester) async {
+    testWidgets('a catalog-resolved pmx-directory reaches the native surface', (
+      tester,
+    ) async {
       final client = _catalogClient(
         card: _card(<String, dynamic>{'displayModelId': 'cat-1'}),
         resolveData: _resolveReply(
@@ -509,62 +500,67 @@ void main() {
       );
       await _pumpStage(tester, client, 'card-1');
 
-      final surface =
-          tester.widget<NativeModelSurface>(find.byType(NativeModelSurface));
-      expect(surface.model.kind, ModelKind.mmd);
+      final surface = tester.widget<NativeModelSurface>(
+        find.byType(NativeModelSurface),
+      );
+      // Retired catalog format degrades to VRM on the native surface.
+      expect(surface.model.kind, ModelKind.vrm);
       expect(surface.model.asset?.value, '/models/m.pmx');
     });
   });
 
   group('ModelStage default backend registry', () {
     testWidgets(
-        'without injected backends a valid model still builds a surface '
-        'whose default registry registers a backend per supported kind',
-        (tester) async {
-      final client = _catalogClient(
-        card: _card(<String, dynamic>{
-          'vrm': <String, dynamic>{
-            'source': 'url',
-            'url': 'https://example.com/m.vrm',
-          },
-        }),
-      );
-      // No `backends`/`resolver` injected: initState must construct the
-      // default MethodChannel-backed registry (line 340) and the default
-      // resolver. `debugDefaultTargetPlatformOverride` is set to linux so
-      // the create-arm (supported kinds) is the branch under test; on the
-      // bare test host the passage would take the unavailable arm instead.
-      // The channel has no handler in tests, so the surface reports the
-      // remote-asset/downloader face rather than crashing.
-      debugDefaultTargetPlatformOverride = TargetPlatform.linux;
-      addTearDown(() => debugDefaultTargetPlatformOverride = null);
-      await _pumpStage(tester, client, 'card-1');
-
-      final surface =
-          tester.widget<NativeModelSurface>(find.byType(NativeModelSurface));
-      expect(surface.model.kind, ModelKind.vrm);
-      expect(surface.backends, isNotNull);
-      for (final kind in supportedModelKinds(defaultTargetPlatform)) {
-        expect(
-          surface.backends.backendFor(kind).kind,
-          kind,
-          reason: 'default registry backend for $kind',
+      'without injected backends a valid model still builds a surface '
+      'whose default registry registers a backend per supported kind',
+      (tester) async {
+        final client = _catalogClient(
+          card: _card(<String, dynamic>{
+            'vrm': <String, dynamic>{
+              'source': 'url',
+              'url': 'https://example.com/m.vrm',
+            },
+          }),
         );
-        expect(
-          surface.backends.backendFor(kind),
-          isA<MethodChannelModelBackend>(),
-          reason: 'default create arm for $kind',
-        );
-      }
-      // Frames/actor/render/onStatus pass straight through the router.
-      expect(surface.frames, isNull);
-      expect(surface.actorId, isNull);
-      expect(surface.render, isNull);
-      expect(surface.onStatus, isNull);
-    });
+        // No `backends`/`resolver` injected: initState must construct the
+        // default MethodChannel-backed registry (line 340) and the default
+        // resolver. `debugDefaultTargetPlatformOverride` is set to linux so
+        // the create-arm (supported kinds) is the branch under test; on the
+        // bare test host the passage would take the unavailable arm instead.
+        // The channel has no handler in tests, so the surface reports the
+        // remote-asset/downloader face rather than crashing.
+        debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+        addTearDown(() => debugDefaultTargetPlatformOverride = null);
+        await _pumpStage(tester, client, 'card-1');
 
-    testWidgets('frames, actorId, render and onStatus are forwarded verbatim',
-        (tester) async {
+        final surface = tester.widget<NativeModelSurface>(
+          find.byType(NativeModelSurface),
+        );
+        expect(surface.model.kind, ModelKind.vrm);
+        expect(surface.backends, isNotNull);
+        for (final kind in supportedModelKinds(defaultTargetPlatform)) {
+          expect(
+            surface.backends.backendFor(kind).kind,
+            kind,
+            reason: 'default registry backend for $kind',
+          );
+          expect(
+            surface.backends.backendFor(kind),
+            isA<MethodChannelModelBackend>(),
+            reason: 'default create arm for $kind',
+          );
+        }
+        // Frames/actor/render/onStatus pass straight through the router.
+        expect(surface.frames, isNull);
+        expect(surface.actorId, isNull);
+        expect(surface.render, isNull);
+        expect(surface.onStatus, isNull);
+      },
+    );
+
+    testWidgets('frames, actorId, render and onStatus are forwarded verbatim', (
+      tester,
+    ) async {
       final frames = StreamController<LipSyncRmsData>();
       addTearDown(frames.close);
       final render = StageRenderState(actorId: 'actor-9');
@@ -594,8 +590,9 @@ void main() {
         onStatus: (status) => seen = status,
       );
 
-      final surface =
-          tester.widget<NativeModelSurface>(find.byType(NativeModelSurface));
+      final surface = tester.widget<NativeModelSurface>(
+        find.byType(NativeModelSurface),
+      );
       expect(surface.frames, isNotNull);
       expect(surface.actorId, 'actor-9');
       expect(identical(surface.render, render), isTrue);

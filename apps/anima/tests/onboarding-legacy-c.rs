@@ -711,7 +711,7 @@ fn module_toggle_prunes_and_restores_its_real_step() {
         &executor,
         json!({
             "currentStep": "experience", "experienceArchetype": "casual",
-            "vesselDisplayModelId": "preset-live2d-2", "screenWatcherEnabled": true
+            "vesselDisplayModelId": "preset-vrm-1", "screenWatcherEnabled": true
         }),
     );
     let before = rt.accessibility_json();

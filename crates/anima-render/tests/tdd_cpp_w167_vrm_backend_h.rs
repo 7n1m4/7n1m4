@@ -1041,38 +1041,42 @@ fn cleanup_public(backend: RenderBackend, state: *mut State) {
 
 #[test]
 fn w167_public_availability_reports_compiled_kinds_and_rejects_unknown() {
-    // airi_render_is_available: null -> 0, VRM/SPINE/MMD -> 1, unknown -> 0.
+    // airi_render_is_available: null -> 0, VRM -> 1, everything else -> 0.
     assert_eq!(
         unsafe { airi_render_is_available(core::ptr::null_mut()) },
         0
     );
     for (k, expected) in [
         (KIND_VRM, true),
-        (KIND_SPINE, true),
-        (kind::MMD, true),
-        (99, false),
-        (-1, false),
+        (kind::INOCHI2D, false),
     ] {
         let (backend, state) = public_backend(k);
         assert_eq!(backend.is_available(), expected, "kind {k} availability");
         cleanup_public(backend, state);
     }
+    for unsupported in [KIND_SPINE, 99, -1] {
+        let state = Box::into_raw(Box::new(State::new()));
+        let registry = TextureRegistry::new(register, release, state as *mut c_void);
+        assert!(
+            RenderBackend::try_create(unsupported, registry).is_err(),
+            "kind {unsupported} must be rejected"
+        );
+        unsafe { drop(Box::from_raw(state)) };
+    }
 }
 
 #[test]
 fn w167_public_create_with_unknown_kind_is_unavailable_and_fails_load() {
-    let (mut backend, state) = public_backend(99);
-    assert!(!backend.is_available());
-    let file = minimal_vrm::expression_fixture();
-    let err = backend
-        .load(file.path().to_str().unwrap())
-        .expect_err("unknown kind must fail load loudly");
+    let state = Box::into_raw(Box::new(State::new()));
+    let registry = TextureRegistry::new(register, release, state as *mut c_void);
+    let err = RenderBackend::try_create(99, registry)
+        .err()
+        .expect("unknown kind must fail loudly");
     assert!(
-        err.to_string()
-            .contains("no native backend for this model kind"),
+        err.to_string().contains("unsupported model kind"),
         "got: {err}"
     );
-    cleanup_public(backend, state);
+    unsafe { drop(Box::from_raw(state)) };
 }
 
 #[test]

@@ -20,9 +20,6 @@ fn preset(model: &str) -> Option<[&'static str; 6]> {
         "preset-vrm-1" | "preset-vrm-2" => {
             Some(["Fun", "Joy", "Angry", "Surprised", "Blink_L", "Sorrow"])
         }
-        "preset-live2d-1" | "preset-live2d-2" => {
-            Some(["exp_01", "exp_02", "exp_03", "exp_04", "exp_05", "exp_06"])
-        }
         _ => None,
     }
 }

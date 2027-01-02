@@ -136,9 +136,9 @@ fn filtering_out_a_selected_vessel_never_checks_its_namesake_or_changes_the_stag
     let (_root, settings, mut ui) = open(json!([
         model("first", "vrm", "Amber"),
         model("twin", "vrm", "Amber"),
-        model("moss", "live2d-directory", "Moss"),
-        model("sky", "spine-zip", "Sky"),
-        model("leaf", "pmx-zip", "Leaf"),
+        model("moss", "inochi2d", "Moss"),
+        model("sky", "vrm", "Sky"),
+        model("leaf", "vrm", "Leaf"),
         model("sun", "vrm", "Sun"),
         model("iris", "vrm", "Iris")
     ]));
@@ -151,11 +151,7 @@ fn filtering_out_a_selected_vessel_never_checks_its_namesake_or_changes_the_stag
     press(&mut ui, &twin);
     press(&mut ui, "setup-vessel-more");
     choice(&ui.accessibility_json(), "Select Iris · VRM (iris)", false);
-    for (key, label, only) in [
-        ("live2d", "Live2D", "Select Moss · Live2D (moss)"),
-        ("spine", "Spine", "Select Sky · Spine (sky)"),
-        ("mmd", "MMD", "Select Leaf · MMD (leaf)"),
-    ] {
+    for (key, label, only) in [("inochi2d", "Inochi2D", "Select Moss · Inochi2D (moss)")] {
         let filter = format!("setup-vessel-filter-{key}");
         press(&mut ui, &filter);
         let tree = ui.accessibility_json();
@@ -204,9 +200,9 @@ fn filtering_out_a_selected_vessel_never_checks_its_namesake_or_changes_the_stag
 #[test]
 fn local_and_cached_models_filter_by_format_and_cache_loss_keeps_the_named_draft() {
     let (root, settings, mut ui) = open(json!([]));
-    let local = root.path().join("PRIVATE-local.zip");
+    let local = root.path().join("PRIVATE-local.inp");
     std::fs::write(&local, b"local bytes").unwrap();
-    let mut first = model("first", "live2d-zip", "Sprout");
+    let mut first = model("first", "inochi2d", "Sprout");
     first["file"] = json!(local);
     let mut remote = model("remote", "vrm", "Fern");
     remote["source"] = json!("url");
@@ -222,8 +218,8 @@ fn local_and_cached_models_filter_by_format_and_cache_loss_keeps_the_named_draft
     std::fs::create_dir_all(&cache).unwrap();
     let cached = cache.join("beb53838690f136e11e7b1d0775c6741.bin");
     std::fs::write(&cached, b"cached bytes").unwrap();
-    let mut absent = model("other", "spine-zip", "Fern");
-    absent["file"] = json!(root.path().join("PRIVATE-missing.zip"));
+    let mut absent = model("other", "vrm", "Fern");
+    absent["file"] = json!(root.path().join("PRIVATE-missing.vrm"));
     let stage = json!({"modelId":"first", "catalog":[first, remote, absent]});
     settings.set(StageModelSettings::KEY, &stage).unwrap();
 
@@ -232,16 +228,15 @@ fn local_and_cached_models_filter_by_format_and_cache_loss_keeps_the_named_draft
     let tree = ui.accessibility_json();
     choice(&tree, "Any availability", true);
     named(&tree, "setup-vessel-filter-all", "All formats");
-    named(&tree, "setup-vessel-filter-live2d", "Live2D");
+    named(&tree, "setup-vessel-filter-inochi2d", "Inochi2D");
     named(&tree, "setup-vessel-filter-vrm", "VRM");
-    named(&tree, "setup-vessel-filter-spine", "Spine");
     named(&tree, "setup-vessel-import", "Import local model");
     named(&tree, "setup-vessel-count", "3 matching models");
     press(&mut ui, "setup-vessel-available");
     let available = ui.accessibility_json();
     choice(&available, "Available locally", true);
     named(&available, "setup-vessel-count", "2 matching models");
-    choice(&available, "Select Sprout · Live2D (first)", false);
+    choice(&available, "Select Sprout · Inochi2D (first)", false);
     choice(&available, "Select Fern · VRM (remote)", false);
     assert!(available.to_string().contains("Cached file"));
     assert!(available.to_string().contains("Local file"));
@@ -255,10 +250,10 @@ fn local_and_cached_models_filter_by_format_and_cache_loss_keeps_the_named_draft
     press(&mut ui, &remote);
     press(&mut ui, "setup-vessel-missing");
     assert!(find(&ui.accessibility_json(), "key", "setup-vessel-no-matches").is_some());
-    press(&mut ui, "setup-vessel-filter-spine");
+    press(&mut ui, "setup-vessel-filter-vrm");
     let missing = ui.accessibility_json();
     choice(&missing, "Missing locally", true);
-    choice(&missing, "Select Fern · Spine (other)", false);
+    choice(&missing, "Select Fern · VRM (other)", false);
     assert!(missing.to_string().contains("Not available locally"));
     named(
         &missing,
@@ -423,7 +418,7 @@ fn failed_cancelled_and_stale_picker_answers_do_not_replace_an_existing_choice()
     assert_eq!(error.get("role").and_then(Node::as_str), Some("alert"));
     let message = error.get("name").and_then(Node::as_str).unwrap();
     assert!(message.contains("FBX is not supported") && message.contains("VRM"));
-    assert!(message.contains("Live2D, Spine or MMD ZIP"));
+    assert!(message.contains("VRM or Inochi2D"));
     assert!(!rejected.to_string().contains("PRIVATE-"));
     choice(&rejected, "Selected Amber · VRM (first)", true);
     named(
@@ -445,11 +440,11 @@ fn failed_cancelled_and_stale_picker_answers_do_not_replace_an_existing_choice()
     press(&mut ui, "setup-all-steps");
     press(&mut ui, "setup-all-steps");
     wait(&mut ui, "setup-vessel-import");
-    ui.resolve_file_dialog_handle(Some(FileHandle::from_bytes("PRIVATE-late.zip", vec![1])))
+    ui.resolve_file_dialog_handle(Some(FileHandle::from_bytes("PRIVATE-late.inp", vec![1])))
         .unwrap();
     ui.frame(DT);
     let returned = ui.accessibility_json();
-    assert!(find(&returned, "name", "Import Spine").is_none());
+    assert!(find(&returned, "name", "Import Inochi2D").is_none());
     assert!(find(&returned, "key", "setup-vessel-import-error").is_none());
     named(
         &returned,
@@ -460,25 +455,16 @@ fn failed_cancelled_and_stale_picker_answers_do_not_replace_an_existing_choice()
 }
 
 #[test]
-fn a_desktop_zip_needs_an_explicit_format_and_review_rejects_a_changed_row() {
+fn a_local_inochi2d_file_imports_without_a_format_prompt_and_review_rejects_a_changed_row() {
     let (root, settings, mut ui) = open(json!([]));
-    let path = root.path().join("PRIVATE-archive.ZIP");
-    std::fs::write(&path, b"archive bytes").unwrap();
+    let path = root.path().join("PRIVATE-archive.inp");
+    std::fs::write(&path, b"inochi bytes").unwrap();
     press(&mut ui, "setup-vessel-import");
     ui.resolve_file_dialog(Some(path.clone())).unwrap();
-    ui.frame(DT);
-    let tree = ui.accessibility_json();
-    assert!(!tree.to_string().contains("PRIVATE-"));
-    assert_eq!(
-        saved(&settings, StageModelSettings::KEY)["catalog"],
-        json!([])
-    );
-    let choose = find(&tree, "name", "Import Spine").unwrap();
-    press(&mut ui, choose.get("key").and_then(Node::as_str).unwrap());
     wait(&mut ui, "setup-vessel-added");
     let stage = saved(&settings, StageModelSettings::KEY);
     let row = &stage["catalog"][0];
-    assert_eq!(row["format"], "spine-zip");
+    assert_eq!(row["format"], "inochi2d");
     assert_eq!(row["file"], json!(path));
     assert_eq!(stage["modelId"], "first");
     let id = row["id"].as_str().unwrap();
@@ -486,12 +472,12 @@ fn a_desktop_zip_needs_an_explicit_format_and_review_rejects_a_changed_row() {
     named(
         &added,
         "setup-selected-model",
-        &format!("Selected model: Local model · Spine ({id})"),
+        &format!("Selected model: Local model · Inochi2D ({id})"),
     );
     assert!(!added.to_string().contains("PRIVATE-"));
 
     let mut changed = stage;
-    changed["catalog"][0]["file"] = json!(root.path().join("PRIVATE-replacement.zip"));
+    changed["catalog"][0]["file"] = json!(root.path().join("PRIVATE-replacement.inp"));
     settings.set(StageModelSettings::KEY, &changed).unwrap();
     review(&mut ui);
     wait(&mut ui, "setup-review-vessel-missing");

@@ -12,8 +12,8 @@
 
 use anima_core::settings::{
     default_control_strip_buttons, CaptionLayoutMode, CaptionsSettings, ControlStripSettings,
-    HeadTetheredCaptionOffset, Live2dSettings, MmdSettings, PositionScale, SettingsSection,
-    SpineSettings, StageModelSettings, StageWindowSettings,
+    HeadTetheredCaptionOffset, PositionScale, SettingsSection, StageModelSettings,
+    StageWindowSettings,
 };
 use anima_runtime::settings::{valid_captions, PublicSection, SettingsError};
 use anima_runtime::{ProfilePaths, Runtime, RuntimeHandle};
@@ -79,28 +79,12 @@ async fn assert_malformed_section_preserved<S: PublicSection>(
 }
 
 #[test]
-fn per_kind_render_settings_defaults_and_rejected_wrong_types() {
-    let spine: SpineSettings = serde_json::from_value(json!({})).unwrap();
-    assert_eq!(spine.max_fps, 0);
-    assert_eq!(spine.render_scale, 1.0);
-    assert_eq!(spine.mix_duration, 0.2);
-    assert_eq!(spine.animation_speed, 1.0);
-    assert!(spine.idle_animation_enabled);
-
-    let mmd: MmdSettings = serde_json::from_value(json!({})).unwrap();
-    assert!(mmd.mmd_idle_animation_enabled);
-    assert_eq!(mmd.mmd_render_scale, 1.0);
-
-    let live2d: Live2dSettings = serde_json::from_value(json!({})).unwrap();
-    assert_eq!(live2d.live2d_follow_speed, 0.5);
-    assert_eq!(live2d.live2d_max_fps, 0);
-    assert!(live2d.live2d_idle_animation_enabled);
-    assert!(live2d.live2d_auto_blink_enabled);
+fn stage_sections_parse_defaults_and_reject_wrong_types() {
+    let window: StageWindowSettings = serde_json::from_value(json!({})).unwrap();
+    assert!(window.visible);
 
     // Wrong shapes fail closed rather than silently clamping.
-    assert!(serde_json::from_value::<SpineSettings>(json!({"maxFps": "fast"})).is_err());
-    assert!(serde_json::from_value::<MmdSettings>(json!({"mmdIdleAnimationEnabled": 1})).is_err());
-    assert!(serde_json::from_value::<Live2dSettings>(json!({"live2dMaxFps": -1})).is_err());
+    assert!(serde_json::from_value::<StageWindowSettings>(json!({"visible": 1})).is_err());
 }
 
 #[test]
@@ -140,30 +124,30 @@ async fn stage_model_catalog_round_trips_descriptors_and_rejects_unknown_format(
     }))
     .unwrap();
     let entry2: CatalogDescriptor = serde_json::from_value(json!({
-        "id": "live2d-2", "name": "Live2 Two", "format": "live2d-zip",
+        "id": "inochi-2", "name": "Inochi Two", "format": "inochi2d",
         "source": "url", "file": "", "url": "https://example.invalid/l2"
     }))
     .unwrap();
 
     handle
         .update::<StageModelSettings>(|models| {
-            models.model_id = "live2d-2".into();
+            models.model_id = "inochi-2".into();
             models.catalog = vec![entry, entry2];
         })
         .await
         .unwrap();
 
     let saved = handle.settings::<StageModelSettings>().await.unwrap();
-    assert_eq!(saved.model_id, "live2d-2");
+    assert_eq!(saved.model_id, "inochi-2");
     assert_eq!(saved.catalog.len(), 2);
     assert_eq!(saved.catalog[0].format, CatalogFormat::Vrm);
-    assert_eq!(saved.catalog[1].format, CatalogFormat::Live2dZip);
+    assert_eq!(saved.catalog[1].format, CatalogFormat::Inochi2d);
 
     assert_malformed_section_preserved::<StageModelSettings>(
         &paths,
         &handle,
         r#"{"modelId": "vrm-1", "catalog": "not-a-list"}"#,
-        |models| models.model_id = "live2d-2".into(),
+        |models| models.model_id = "inochi-2".into(),
     )
     .await;
 

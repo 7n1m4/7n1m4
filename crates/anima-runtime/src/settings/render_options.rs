@@ -3,10 +3,7 @@
 //! Safe renderer preferences shared by the stage and the settings editor.
 
 use super::{changed_fields, deep_merge, display_fields, PublicSection, SettingsError};
-use anima_core::settings::{
-    Live2dSettings, MmdSettings, PositionScale, PositioningSettings, SettingsSection,
-    SpineSettings, StageModelSettings, StageWindowSettings,
-};
+use anima_core::settings::{PositioningSettings, StageModelSettings, StageWindowSettings};
 use anima_core::SettingsStore;
 use serde_json::{Map, Value};
 
@@ -15,23 +12,11 @@ use serde_json::{Map, Value};
 pub enum RenderSection {
     /// Read-only profile selection and catalog count.
     StageModel,
-    /// Live2D tracking, motion, shadow and cadence.
-    Live2d,
-    /// Spine playback, raster scale, placement and cadence.
-    Spine,
-    /// MMD idle playback and raster scale.
-    Mmd,
     /// Read-only per-model placement count.
     Positioning,
     /// Character visibility.
     StageWindow,
 }
-
-/// Only the stage's native renderer sections support a normalized playback read.
-pub trait RendererSettings: PublicSection {}
-impl RendererSettings for Live2dSettings {}
-impl RendererSettings for SpineSettings {}
-impl RendererSettings for MmdSettings {}
 
 /// Editor snapshot without file paths, catalog rows, placement keys or extension blobs.
 #[derive(Clone, Debug, PartialEq)]
@@ -40,12 +25,6 @@ pub struct RenderOptions {
     pub model_id: String,
     /// Number of saved catalog entries, not necessarily available on this device.
     pub known_models: usize,
-    /// Live2D preferences.
-    pub live2d: Live2dSettings,
-    /// Spine preferences.
-    pub spine: SpineSettings,
-    /// MMD preferences.
-    pub mmd: MmdSettings,
     /// Number of saved per-model placements.
     pub placements: usize,
     /// Whether the character is shown on stage.
@@ -58,9 +37,6 @@ impl Default for RenderOptions {
         Self {
             model_id: String::new(),
             known_models: 0,
-            live2d: Live2dSettings::default(),
-            spine: SpineSettings::default(),
-            mmd: MmdSettings::default(),
             placements: 0,
             visible: StageWindowSettings::default().visible,
             invalid: Vec::new(),
@@ -92,61 +68,9 @@ fn model_summary(store: &SettingsStore) -> Result<(String, usize), SettingsError
     Ok((id.to_owned(), count))
 }
 
-// Invalid scalar numbers have a defined recovery. Never flatten a container
-// into a number: it may be carrying settings this version cannot interpret.
-fn number(
-    row: &mut Value,
-    key: &str,
-    default: f64,
-    min: f64,
-    max: f64,
-) -> Result<(), SettingsError> {
-    if let Some(value) = row.get_mut(key) {
-        if value.is_object() || value.is_array() {
-            return Err(SettingsError::Invalid);
-        }
-        let n = value.as_f64().filter(|n| n.is_finite()).unwrap_or(default);
-        *value = n.clamp(min, max).into();
-    }
-    Ok(())
-}
-
-fn fps(row: &mut Value, key: &str) -> Result<(), SettingsError> {
-    number(row, key, 0.0, 0.0, 100_000.0)?;
-    if let Some(value) = row.get_mut(key) {
-        *value = (value.as_f64().ok_or(SettingsError::Invalid)? as u32).into();
-    }
-    Ok(())
-}
-
 // Keep the raw object for a possible explicit save. Serde validates all
-// present booleans, but absent fields inherit defaults without being inserted.
+// present fields, but absent fields inherit defaults without being inserted.
 fn normalize<S: PublicSection>(row: &mut Value) -> Result<S, SettingsError> {
-    match S::KEY {
-        Live2dSettings::KEY => {
-            number(row, "live2dFollowSpeed", 0.5, 0.0, 1.0)?;
-            fps(row, "live2dMaxFps")?;
-        }
-        SpineSettings::KEY => {
-            fps(row, "maxFps")?;
-            number(row, "renderScale", 1.0, 0.1, 8.0)?;
-            number(row, "mixDuration", 0.2, 0.0, 60.0)?;
-            number(row, "animationSpeed", 1.0, 0.0, 16.0)?;
-            let placement = &mut row["scalePos"];
-            if placement.is_null() {
-                *placement = serde_json::to_value(PositionScale::default())
-                    .map_err(|_| SettingsError::Invalid)?;
-            } else if !placement.is_object() {
-                return Err(SettingsError::Invalid);
-            } else {
-                number(placement, "x", 0.0, -100_000.0, 100_000.0)?;
-                number(placement, "y", 0.0, -100_000.0, 100_000.0)?;
-                number(placement, "scale", 1.0, 0.1, 8.0)?;
-            }
-        }
-        MmdSettings::KEY => number(row, "mmdRenderScale", 1.0, 0.1, 4.0)?,
-        _ => {}
-    }
     S::deserialize(&*row).map_err(|_| SettingsError::Invalid)
 }
 
@@ -211,12 +135,6 @@ fn save<S: PublicSection>(
 }
 
 impl crate::RuntimeHandle {
-    /// Load only the active renderer, with the same numeric recovery as the editor.
-    pub async fn renderer_for_stage<S: RendererSettings>(&self) -> Result<S, SettingsError> {
-        self.read(|services| load::<S>(&services.core.settings()))
-            .await
-    }
-
     /// Read editor values without repairing storage or exposing private extensions.
     pub async fn render_options(&self) -> Result<RenderOptions, SettingsError> {
         self.read(|services| {
@@ -240,21 +158,6 @@ impl crate::RuntimeHandle {
             Ok(RenderOptions {
                 model_id,
                 known_models,
-                live2d: isolate(
-                    &mut invalid,
-                    RenderSection::Live2d,
-                    editable(&store).map(|(_, s)| s),
-                )?,
-                spine: isolate(
-                    &mut invalid,
-                    RenderSection::Spine,
-                    editable(&store).map(|(_, s)| s),
-                )?,
-                mmd: isolate(
-                    &mut invalid,
-                    RenderSection::Mmd,
-                    editable(&store).map(|(_, s)| s),
-                )?,
                 placements,
                 visible: window.visible,
                 invalid,
@@ -280,11 +183,6 @@ impl crate::RuntimeHandle {
                 RenderSection::StageModel | RenderSection::Positioning => {
                     return Err(SettingsError::Invalid);
                 }
-                RenderSection::Live2d => {
-                    edited.live2d = save(&store, &before.live2d, &edited.live2d)?
-                }
-                RenderSection::Spine => edited.spine = save(&store, &before.spine, &edited.spine)?,
-                RenderSection::Mmd => edited.mmd = save(&store, &before.mmd, &edited.mmd)?,
                 RenderSection::StageWindow => {
                     edited.visible = save(
                         &store,

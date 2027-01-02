@@ -120,13 +120,6 @@ void main() {
   test(
     'renderer defaults and nonfinite options cannot poison native animation',
     () async {
-      final mmd = MethodChannelModelBackend(
-        ModelKind.mmd,
-        channel.name,
-        channel: channel,
-      );
-      await mmd.playMotion(handle, 'wave');
-      expect(calls.last.arguments['crossfadeSeconds'], 0.4);
       await backend.playMotion(
         handle,
         'wave',

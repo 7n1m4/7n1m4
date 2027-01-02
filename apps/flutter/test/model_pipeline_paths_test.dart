@@ -4,7 +4,7 @@
 // ModelStageRuntime (stale loads, seq guards, setOptions, failures),
 // MethodChannelModelBackend (missing-plugin/PlatformException mapping,
 // malformed replies, load-progress callback), and NativeModelSurface
-// placement/settings/paused behavior across VRM, Spine, MMD and Live2D.
+// placement/settings/paused behavior for the VRM-only stage.
 // No GPU, no daemon, no platform channel beyond mocks.
 
 import 'dart:async';
@@ -148,24 +148,42 @@ void main() {
         expect(backend.lipSyncWeights, isEmpty);
       });
 
-      test('drops equal and lower seq frames, forwards monotonic seq', () async {
-        await runtime.load(_model(ModelKind.vrm, file.path));
-        await runtime.lipSync(
-          const LipSyncRmsData(actorId: 'pet-1', level: 0.5, seq: 10, tsMs: 1),
-        );
-        await runtime.lipSync(
-          const LipSyncRmsData(actorId: 'pet-1', level: 1.0, seq: 10, tsMs: 2),
-        );
-        await runtime.lipSync(
-          const LipSyncRmsData(actorId: 'pet-1', level: 1.0, seq: 9, tsMs: 3),
-        );
-        expect(backend.lipSyncWeights, hasLength(1));
+      test(
+        'drops equal and lower seq frames, forwards monotonic seq',
+        () async {
+          await runtime.load(_model(ModelKind.vrm, file.path));
+          await runtime.lipSync(
+            const LipSyncRmsData(
+              actorId: 'pet-1',
+              level: 0.5,
+              seq: 10,
+              tsMs: 1,
+            ),
+          );
+          await runtime.lipSync(
+            const LipSyncRmsData(
+              actorId: 'pet-1',
+              level: 1.0,
+              seq: 10,
+              tsMs: 2,
+            ),
+          );
+          await runtime.lipSync(
+            const LipSyncRmsData(actorId: 'pet-1', level: 1.0, seq: 9, tsMs: 3),
+          );
+          expect(backend.lipSyncWeights, hasLength(1));
 
-        await runtime.lipSync(
-          const LipSyncRmsData(actorId: 'pet-1', level: 0.5, seq: 11, tsMs: 4),
-        );
-        expect(backend.lipSyncWeights, hasLength(2));
-      });
+          await runtime.lipSync(
+            const LipSyncRmsData(
+              actorId: 'pet-1',
+              level: 0.5,
+              seq: 11,
+              tsMs: 4,
+            ),
+          );
+          expect(backend.lipSyncWeights, hasLength(2));
+        },
+      );
     });
 
     group('emotion(cue)', () {
@@ -308,25 +326,22 @@ void main() {
       channels.clear();
     });
 
-    test(
-      'MissingPluginException on load throws runtime-unavailable',
-      () async {
-        final backend = backendFor(
-          'missing-load',
-          (call) async => throw MissingPluginException('no plugin'),
-        );
-        await expectLater(
-          backend.load(asset),
-          throwsA(
-            isA<ModelBackendException>().having(
-              (e) => e.code,
-              'code',
-              'runtime-unavailable',
-            ),
+    test('MissingPluginException on load throws runtime-unavailable', () async {
+      final backend = backendFor(
+        'missing-load',
+        (call) async => throw MissingPluginException('no plugin'),
+      );
+      await expectLater(
+        backend.load(asset),
+        throwsA(
+          isA<ModelBackendException>().having(
+            (e) => e.code,
+            'code',
+            'runtime-unavailable',
           ),
-        );
-      },
-    );
+        ),
+      );
+    });
 
     test('MissingPluginException on setOptions is silently ignored', () async {
       final backend = backendFor(
@@ -410,10 +425,8 @@ void main() {
         <String, dynamic>{'handle': '', 'textureId': 7}: 'invalid-handle',
         <String, dynamic>{'textureId': 7}: 'invalid-handle',
         <String, dynamic>{'handle': 'h-1'}: 'invalid-texture',
-        <String, dynamic>{
-          'handle': 'h-1',
-          'textureId': kAnimaRenderNoTexture,
-        }: 'invalid-texture',
+        <String, dynamic>{'handle': 'h-1', 'textureId': kAnimaRenderNoTexture}:
+            'invalid-texture',
       };
       var i = 0;
       for (final entry in cases.entries) {
@@ -426,9 +439,7 @@ void main() {
             isA<ModelBackendException>().having(
               (e) => e.code,
               'code',
-              entry.value == 'invalid'
-                  ? anything
-                  : entry.value,
+              entry.value == 'invalid' ? anything : entry.value,
             ),
           ),
           reason: 'reply: $reply',
@@ -521,16 +532,15 @@ void main() {
     void expectBareTexture() {
       expect(find.byType(Texture), findsOneWidget);
       expect(
-        find.ancestor(of: find.byType(Texture), matching: find.byType(Transform)),
+        find.ancestor(
+          of: find.byType(Texture),
+          matching: find.byType(Transform),
+        ),
         findsNothing,
       );
     }
 
-    for (final kind in <ModelKind>[
-      ModelKind.vrm,
-      ModelKind.mmd,
-      ModelKind.live2d,
-    ]) {
+    for (final kind in <ModelKind>[ModelKind.vrm]) {
       testWidgets(
         '${kind.name} applies positioning via Transform when non-identity',
         (tester) async {
@@ -557,38 +567,31 @@ void main() {
         },
       );
 
-      testWidgets(
-        '${kind.name} renders bare SizedBox.expand when identity',
-        (tester) async {
-          final backend = RecordingModelBackend(kind);
-          final client = _SettingsClient(<String, Map<String, dynamic>>{});
-          addTearDown(client.dispose);
+      testWidgets('${kind.name} renders bare SizedBox.expand when identity', (
+        tester,
+      ) async {
+        final backend = RecordingModelBackend(kind);
+        final client = _SettingsClient(<String, Map<String, dynamic>>{});
+        addTearDown(client.dispose);
 
-          await pumpSurface(
-            tester,
-            client: client,
-            model: _model(kind, file.path),
-            backends: <ModelKind, ModelBackend>{kind: backend},
-          );
+        await pumpSurface(
+          tester,
+          client: client,
+          model: _model(kind, file.path),
+          backends: <ModelKind, ModelBackend>{kind: backend},
+        );
 
-          expectBareTexture();
-          expect(backend.loaded, hasLength(1));
-        },
-      );
+        expectBareTexture();
+        expect(backend.loaded, hasLength(1));
+      });
     }
 
     testWidgets(
-      'didUpdateWidget swapping Spine to MMD reloads with settings/mmd, '
-      'disposes Spine handle and updates placement',
+      'didUpdateWidget swapping models reloads, disposes the previous handle '
+      'and updates placement',
       (tester) async {
-        final spineBackend = RecordingModelBackend(ModelKind.spine);
-        final mmdBackend = RecordingModelBackend(ModelKind.mmd);
+        final backend = RecordingModelBackend(ModelKind.vrm);
         final client = _SettingsClient(<String, Map<String, dynamic>>{
-          'spine': <String, dynamic>{'maxFps': 30},
-          'mmd': <String, dynamic>{
-            'mmdIdleAnimationEnabled': false,
-            'mmdRenderScale': 2.0,
-          },
           'positioning': <String, dynamic>{
             'models': <String, dynamic>{
               'hero': <String, dynamic>{'x': 1, 'y': 1, 'scale': 1},
@@ -596,21 +599,18 @@ void main() {
           },
         });
         addTearDown(client.dispose);
-        final backends = <ModelKind, ModelBackend>{
-          ModelKind.spine: spineBackend,
-          ModelKind.mmd: mmdBackend,
-        };
+        final backends = <ModelKind, ModelBackend>{ModelKind.vrm: backend};
 
         await pumpSurface(
           tester,
           client: client,
-          model: _model(ModelKind.spine, file.path),
+          model: _model(ModelKind.vrm, file.path),
           backends: backends,
         );
-        expect(spineBackend.loaded, hasLength(1));
-        expect(client.requestedSections, contains('spine'));
+        expect(backend.loaded, hasLength(1));
+        expect(client.requestedSections, contains('positioning'));
 
-        // Swap kind (same asset value / model key), new placement in effect.
+        // Swap asset value (same model key), new placement in effect.
         client.sections['positioning'] = <String, dynamic>{
           'models': <String, dynamic>{
             'hero': <String, dynamic>{'x': 33, 'y': -7, 'scale': 2.0},
@@ -619,17 +619,20 @@ void main() {
         await pumpSurface(
           tester,
           client: client,
-          model: _model(ModelKind.mmd, file.path),
+          model: DisplayModel(
+            kind: ModelKind.vrm,
+            asset: ModelAssetRef(
+              kind: ModelKind.vrm,
+              source: 'file',
+              value: '${file.path}-swapped',
+            ),
+            displayModelId: 'hero',
+          ),
           backends: backends,
         );
 
-        expect(client.requestedSections, contains('mmd'));
-        expect(mmdBackend.loaded, hasLength(1));
-        expect(mmdBackend.lastLoadOptions, <String, dynamic>{
-          'mmdIdleAnimationEnabled': false,
-          'mmdRenderScale': 2.0,
-        });
-        expect(spineBackend.disposed, hasLength(1));
+        expect(backend.loaded, hasLength(2));
+        expect(backend.disposed, hasLength(1));
         expect(hasTransformAtX(tester, 33), isTrue);
       },
     );
@@ -637,17 +640,15 @@ void main() {
     testWidgets(
       'settingsChanged for unrelated sections triggers zero setOptions calls',
       (tester) async {
-        final backend = RecordingModelBackend(ModelKind.mmd);
-        final client = _SettingsClient(<String, Map<String, dynamic>>{
-          'mmd': <String, dynamic>{'mmdRenderScale': 1.5},
-        });
+        final backend = RecordingModelBackend(ModelKind.vrm);
+        final client = _SettingsClient(<String, Map<String, dynamic>>{});
         addTearDown(client.dispose);
 
         await pumpSurface(
           tester,
           client: client,
-          model: _model(ModelKind.mmd, file.path),
-          backends: <ModelKind, ModelBackend>{ModelKind.mmd: backend},
+          model: _model(ModelKind.vrm, file.path),
+          backends: <ModelKind, ModelBackend>{ModelKind.vrm: backend},
         );
         expect(backend.optionsUpdates, isEmpty);
 
@@ -666,77 +667,43 @@ void main() {
       },
     );
 
-    testWidgets(
-      'settingsChanged for mmd live-forwards updated options',
-      (tester) async {
-        final backend = RecordingModelBackend(ModelKind.mmd);
-        final client = _SettingsClient(<String, Map<String, dynamic>>{
-          'mmd': <String, dynamic>{'mmdRenderScale': 1.0},
-        });
-        addTearDown(client.dispose);
+    testWidgets('settingsChanged for positioning refreshes placement for VRM', (
+      tester,
+    ) async {
+      final backend = RecordingModelBackend(ModelKind.vrm);
+      final client = _SettingsClient(<String, Map<String, dynamic>>{
+        'positioning': <String, dynamic>{
+          'models': <String, dynamic>{
+            'hero': <String, dynamic>{'x': 1, 'y': 1, 'scale': 1},
+          },
+        },
+      });
+      addTearDown(client.dispose);
 
-        await pumpSurface(
-          tester,
-          client: client,
-          model: _model(ModelKind.mmd, file.path),
-          backends: <ModelKind, ModelBackend>{ModelKind.mmd: backend},
-        );
+      await pumpSurface(
+        tester,
+        client: client,
+        model: _model(ModelKind.vrm, file.path),
+        backends: <ModelKind, ModelBackend>{ModelKind.vrm: backend},
+      );
 
-        client.sections['mmd'] = <String, dynamic>{
-          'mmdRenderScale': 3.0,
-          'mmdIdleAnimationEnabled': false,
-        };
-        client.emitEvent(
-          const GatewayEventFrame(
-            topic: EventTopic.settingsChanged,
-            rawTopic: 'settings.changed',
-            data: <String, dynamic>{'section': 'mmd'},
-          ),
-        );
-        await settle(tester);
+      client.sections['positioning'] = <String, dynamic>{
+        'models': <String, dynamic>{
+          'hero': <String, dynamic>{'x': 21, 'y': 4, 'scale': 1.0},
+        },
+      };
+      client.emitEvent(
+        const GatewayEventFrame(
+          topic: EventTopic.settingsChanged,
+          rawTopic: 'settings.changed',
+          data: <String, dynamic>{'section': 'positioning'},
+        ),
+      );
+      await settle(tester);
 
-        expect(backend.optionsUpdates, hasLength(1));
-        expect(backend.optionsUpdates.single, <String, dynamic>{
-          'mmdIdleAnimationEnabled': false,
-          'mmdRenderScale': 3.0,
-        });
-      },
-    );
-
-    testWidgets(
-      'settingsChanged for live2d live-forwards updated options',
-      (tester) async {
-        final backend = RecordingModelBackend(ModelKind.live2d);
-        final client = _SettingsClient(<String, Map<String, dynamic>>{
-          'live2d': <String, dynamic>{'live2dMaxFps': 30},
-        });
-        addTearDown(client.dispose);
-
-        await pumpSurface(
-          tester,
-          client: client,
-          model: _model(ModelKind.live2d, file.path),
-          backends: <ModelKind, ModelBackend>{ModelKind.live2d: backend},
-        );
-
-        client.sections['live2d'] = <String, dynamic>{
-          'live2dMaxFps': 90,
-          'live2dFollowSpeed': 0.9,
-        };
-        client.emitEvent(
-          const GatewayEventFrame(
-            topic: EventTopic.settingsChanged,
-            rawTopic: 'settings.changed',
-            data: <String, dynamic>{'section': 'live2d'},
-          ),
-        );
-        await settle(tester);
-
-        expect(backend.optionsUpdates, hasLength(1));
-        expect(backend.optionsUpdates.single['live2dMaxFps'], 90);
-        expect(backend.optionsUpdates.single['live2dFollowSpeed'], 0.9);
-      },
-    );
+      expect(backend.optionsUpdates, hasLength(1));
+      expect(hasTransformAtX(tester, 21), isTrue);
+    });
 
     testWidgets(
       'StageRenderState.paused stops ambient ticks; unpausing resumes monotonically',
@@ -771,14 +738,8 @@ void main() {
         render.setPaused(false);
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 50));
-        expect(
-          backend.ambientPhases.length,
-          greaterThan(countBeforePause),
-        );
-        expect(
-          render.ambientElapsed,
-          greaterThan(elapsedBeforePause),
-        );
+        expect(backend.ambientPhases.length, greaterThan(countBeforePause));
+        expect(render.ambientElapsed, greaterThan(elapsedBeforePause));
       },
     );
   });

@@ -930,8 +930,8 @@ fn fixed_body_is_independent_of_personality_until_follow_starter_is_requested() 
     );
     choose(&mut ui, "setup-model-default");
     let fixed = ui.accessibility_json();
-    shows(&fixed, "setup-selected-model", "ReLU · Live2D");
-    shows(&fixed, "setup-vessel", "preset-live2d-2");
+    shows(&fixed, "setup-selected-model", "ReLU · VRM");
+    shows(&fixed, "setup-vessel", "preset-vrm-1");
     shows(
         &fixed,
         "setup-step-vessel",

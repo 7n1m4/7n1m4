@@ -1116,21 +1116,16 @@ fn ambient_phase_clamps_and_shutdown_with_live_model_then_reload() {
         assert!(phase.abs() < 1e-6, "ambient clamped low {phase}");
     }
     // Shutdown with a live model: destroys the Rust renderer and nulls the
-    // slot. The C++ model table entry remains, so sink calls now fail in
-    // the driver (rc 1, no "unknown handle" message) while dispose still
-    // succeeds (table-only). then a fresh load re-creates the renderer.
+    // C++ model slots, so sink calls now fail at the model-table guard
+    // (rc 1, "unknown handle") while the stale entry still allows dispose.
+    // Then a fresh load re-creates the renderer.
     unsafe {
         airi_vrm_shutdown(guard.backend);
         assert_eq!(airi_vrm_set_lip_sync(guard.backend, handle, 0.5), 1);
-        // Failure came from forwarding into a null plugin (driver error),
-        // not `vrmFail`'s table guard, which would have recorded the
-        // handle message: C++ `vrmFail` was never called on this path, so
-        // lastError keeps the pre-shutdown value. Assert only that it is
-        // not the table-guard message.
-        assert_ne!(
+        assert_eq!(
             guard.last_error(),
             "airi_vrm_set_lip_sync: unknown handle",
-            "post-shutdown failure must come from the driver, not the table guard"
+            "post-shutdown failure must come from the table guard"
         );
         assert_eq!(airi_vrm_dispose(guard.backend, handle), 0);
     }

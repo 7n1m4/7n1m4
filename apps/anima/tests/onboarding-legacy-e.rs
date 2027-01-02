@@ -167,7 +167,7 @@ async fn snappy_thinking_is_enabled_in_the_saved_relu_card() {
 async fn starter_catalog_commits_known_personas_and_falls_back_for_unknown_ids() {
     let mut vessels = Vec::new();
     for (starter, name, vessel) in [
-        ("default", "ReLU", "preset-live2d-2"),
+        ("default", "ReLU", "preset-vrm-1"),
         ("aria", "Dr. Aria", "preset-vrm-1"),
         ("lupin", "Lupin", "preset-vrm-2"),
     ] {
@@ -206,7 +206,7 @@ async fn starter_catalog_commits_known_personas_and_falls_back_for_unknown_ids()
     }
     vessels.sort_unstable();
     vessels.dedup();
-    assert_eq!(vessels.len(), 3);
+    assert_eq!(vessels.len(), 2);
 
     for unknown in [
         "unknown",
@@ -239,7 +239,7 @@ async fn starter_catalog_commits_known_personas_and_falls_back_for_unknown_ids()
             "starter={unknown:?}"
         );
         assert_eq!(
-            document["data"]["extensions"]["airi"]["modules"]["displayModelId"], "preset-live2d-2",
+            document["data"]["extensions"]["airi"]["modules"]["displayModelId"], "preset-vrm-1",
             "starter={unknown:?}"
         );
     }
@@ -303,8 +303,8 @@ async fn unknown_starter_uses_relu_with_trimmed_user_and_saved_provider() {
         );
         assert_eq!(airi["generation"]["provider"], "prov-9");
         assert_eq!(airi["generation"]["model"], "model-9");
-        assert_eq!(airi["modules"]["displayModelId"], "preset-live2d-2");
-        assert_eq!(airi["active_state"]["displayModelId"], "preset-live2d-2");
+        assert_eq!(airi["modules"]["displayModelId"], "preset-vrm-1");
+        assert_eq!(airi["active_state"]["displayModelId"], "preset-vrm-1");
     }
 }
 

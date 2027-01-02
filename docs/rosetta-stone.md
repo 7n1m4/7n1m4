@@ -21,7 +21,7 @@ Start at the [project skill catalog](./project-specialized-skills.md). All views
 | First run and starter choices | `onboarding.rs`, `onboarding/pages.rs`, `onboarding/guidance.rs`, `onboarding/vessel.rs`, `onboarding/tools.rs` | `settings.rs`, `onboarding.rs`, `onboarding/selection.rs`, `onboarding/starters.rs`, `provider_tools.rs` |
 | Setup listening check and speech sample | `onboarding/hearing.rs`, `onboarding/speech.rs` | `engines.rs`, `voice.rs` |
 | [Card documents](../.agents/skills/anima-card-schema-editor/SKILL.md), [outfit defaults](../.agents/skills/anima-modular-outfits-system/SKILL.md) and story | `library.rs`, `story.rs` | `cards.rs` (`select_outfit_document`), `story.rs` |
-| [Character rendering and Live2D](../.agents/skills/anima-stage-rendering/SKILL.md), backgrounds | `stage/mod.rs`, `stage/worker.rs` | `scenes.rs`; renderer in `crates/anima-render` |
+| [Character rendering](../.agents/skills/anima-stage-rendering/SKILL.md) (VRM, Inochi2D, Tachie), backgrounds | `stage/mod.rs`, `stage/worker.rs` | `scenes.rs`; renderer in `crates/anima-render` |
 | Captions and control strip | `stage/captions.rs`, `stage/caption_settings.rs`, `stage/strip.rs` | `chat.rs`, `voice.rs`, `settings.rs`, `settings/caption_preferences.rs` |
 | Model controls and stickers | `stage/customizer.rs`, `stage/stickers.rs` | `models.rs`, `stickers.rs` |
 | User profile | `settings/profile.rs` | `settings.rs`; profile text is consumed by `chat.rs` |
@@ -117,10 +117,10 @@ Architecture-only Markdown policy: this index and `docs/` keep architecture, dec
 | **Whisperbox (Input)** | RETIRED — `packages/stage-ui/src/components/scenarios/chat/WhisperDock.vue` (web-death C3). Live: Flutter chat composer (`chat_composer_controller.dart`). |
 | **Resource Island** | `apps/flutter/lib/features/stage/resource_status_island.dart` |
 | **VRM Character** | `apps/flutter/lib/ui/model_stage.dart` + `packages/flutter_anima_render` (native VRM backend); legacy `stage-ui-three` RETIRED (web-death C3) |
-| **Live2D Character** | RETIRED with JS toolchain (waves 55–58); DSL VM RETIRED w7387 (Rust VM deleted); rendering stays license-gated with no native channel; legacy `stage-ui-live2d` RETIRED (web-death C3) |
+| **Live2D Character** | RETIRED — backend purged from the active tree; `stage-ui-live2d` RETIRED (web-death C3); DSL VM RETIRED w7387. Replaced by [Inochi2D](./design-vrm-only-build.md) |
 | **Live2D DSL Playground** | RETIRED — `apps/stage-web/src/pages/playground/live2d.vue` (web-death C1). Former harness `crates/anima-core/src/live2d_dsl/tests_harness.rs` RETIRED w7387. |
-| **Spine Character** | `packages/flutter_anima_render` (native Spine channel, Linux), see [stage rendering](../.agents/skills/anima-stage-rendering/SKILL.md); legacy `stage-ui-spine` RETIRED (web-death C3) |
-| **MMD Character** | `packages/flutter_anima_render` (native MMD channel, Linux); legacy `stage-ui-mmd` RETIRED (web-death C3) |
+| **Spine Character** | RETIRED — Spine C++ runtime purged from the tree; `stage-ui-spine` RETIRED (web-death C3) |
+| **MMD Character** | RETIRED — `crates/anima-mmd` deleted with the MMD backend; `stage-ui-mmd` RETIRED (web-death C3) |
 | **Gemini Panel** | RETIRED — `apps/stage-tamagotchi/src/renderer/pages/notice/gemini.vue` + `live-session.ts` (web-death C1/C3). No current session controller. |
 | **System Tray** | RETIRED — `apps/stage-tamagotchi/src/main/tray/index.ts`. No live equivalent (Flutter host tray TBD). |
 | **Caption Overlay** | `apps/anima/src/stage/captions.rs`; Flutter comparison: `apps/flutter/lib/legacy/captions/stage_caption_overlay.dart` and `apps/flutter/lib/features/stage/head_tethered_caption.dart` |
@@ -196,7 +196,7 @@ The canonical reference for every storage key, type, and sync behavior is **[`do
 | Asset | Key Pattern | Store File |
 | :--- | :--- | :--- |
 | Background images | `bg-{nanoid}` | RETIRED — `packages/stage-ui/src/stores/background.ts` (web-death C3); live: Flutter `features/stage/stage_scene_manager.dart` builtin scenes |
-| Display models (VRM/Live2D/Spine/MMD) | `display-model-{nanoid}` | RETIRED — `packages/stage-ui/src/stores/display-models.ts` (web-death C3); live: daemon `display-model.resolve` + Flutter `model_asset_resolver.dart` |
+| Display models (VRM/Inochi2D) | `display-model-{nanoid}` | RETIRED — `packages/stage-ui/src/stores/display-models.ts` (web-death C3); live catalog `CatalogFormat { Vrm, Inochi2d }` in `crates/anima-types/src/lib.rs` |
 | Stickers | `sticker-data-{id}` | RETIRED — `packages/stage-ui/src/stores/stickers.ts` (web-death C3); Rune: `apps/anima/src/stage/stickers.rs`; Flutter: `apps/flutter/lib/legacy/stickers/` |
 | Custom VRM animations | `custom-vrma-animation-{id}` | RETIRED — `packages/stage-ui-three/src/stores/custom-vrm-animations.ts` (web-death C3); live: Flutter model stage (no custom-VRMA store) |
 
@@ -489,8 +489,8 @@ Canonical contract (upstream-aligned, historical):
 | **Control Island State** | RETIRED — `packages/stage-ui/src/stores/settings/controls-island.ts` (web-death C3) + `apps/stage-tamagotchi/src/renderer/stores/controls-island.ts` (T3-5a); live: daemon `settings/control-strip` + Flutter `stage_control_strip_state.dart` |
 | **VRM Animations** | RETIRED — `packages/stage-ui-three/src/assets/vrm/animations/index.ts` + `packages/stage-ui-three/src/stores/model-store.ts` (web-death C3); live: `packages/flutter_anima_render` + Flutter `ui/model_stage.dart` |
 | **Custom VRM Animations** | RETIRED — `packages/stage-ui-three/src/stores/custom-vrm-animations.ts` (web-death C3); no live equivalent (Flutter model stage has no custom-VRMA store) |
-| **Spine Store** | RETIRED — `packages/stage-ui-spine/src/stores/spine.ts` (web-death C3); live: `crates/anima-render/src/spine/` + `packages/flutter_anima_render` |
-| **MMD Store** | RETIRED — `packages/stage-ui-mmd/src/stores/mmd.ts` (web-death C3); live: `crates/anima-render/src/mmd_native/` + `packages/flutter_anima_render` |
+| **Spine Store** | RETIRED — `packages/stage-ui-spine/src/stores/spine.ts` (web-death C3); Spine backend purged from the renderer |
+| **MMD Store** | RETIRED — `packages/stage-ui-mmd/src/stores/mmd.ts` (web-death C3); MMD backend purged from the renderer |
 | **Character Artistry DNA** | RETIRED — `packages/stage-ui/src/constants/prompts/character-defaults.ts` (web-death C3); native starter data: `crates/anima-runtime/src/onboarding/starters.rs`; Flutter reference: `apps/flutter/lib/legacy/onboarding/starter_cards.dart` |
 | **STT / Microphone** | RETIRED — `apps/stage-tamagotchi/src/renderer/pages/index.vue` (T3-5a) + `apps/stage-web/src/pages/index.vue` (web-death C1); native: `apps/anima/src/voice.rs` + `crates/anima-runtime/src/device.rs` |
 | **Gemini Live (Bidi WebSocket)** | RETIRED — `packages/stage-ui/src/stores/modules/live-session.ts` (web-death C3); no current relay or direct session |
@@ -514,7 +514,7 @@ The "system prompt builder" is the composition layer that templates all the movi
 
 ### Dating Sim Engine — RETIRED as TS store/UI (web-death C3 `f40c2d277` + C1 `c2abbdff3`); live: pure core `crates/anima-core/src/dating_sim.rs` + `dating_sim_choices.rs` + Flutter `features/dating_sim/dating_screen.dart` (no daemon verb)
 
-A game layer on top of the Actor Stage with deep Live2D integration. Implements Amagami-inspired mechanics (intimacy, tension, action points, time-of-day) with branching choices, storyline presets, and mood-driven character reactions.
+A game layer on top of the Actor Stage. Implements Amagami-inspired mechanics (intimacy, tension, action points, time-of-day) with branching choices, storyline presets, and mood-driven character reactions.
 
 | Concept | Path |
 | :--- | :--- |
@@ -639,7 +639,7 @@ Cross-window communication historically relied on named `BroadcastChannel` insta
 | `packages/stream-kit/` | RETIRED with the JS toolchain (waves 55–58) — was: streaming utilities |
 | `packages/electron-eventa/` | RETIRED as active surface — Electron Eventa bindings (deleted waves 55–58; Electrobun app deleted web-death C1–C3) |
 | `packages/font-*` | RETIRED with the JS toolchain (waves 55–58) — was: allseto, departure-mono, xiaolai font packages |
-| `packages/flutter_anima_render` | Live — native render plugin (VRM/Spine/MMD channels, Linux) linking `crates/anima-render` |
+| `packages/flutter_anima_render` | Legacy reference — native render plugin (VRM channel, Linux) linking `crates/anima-render`; the Rune stage renders VRM and Inochi2D in-process |
 | `apps/flutter` | Flutter — primary and sole active renderer on desktop and mobile (`lib/daemon_client/`, `lib/speech/`, `lib/features/`, `lib/ui/`); full stage surface including native character/model rendering. Holds view state and client-local audio only. |
 | `godot/` | ❌ Retired 2026-11-25 — Godot purged from the active architecture by user decision; not a maintained surface or parity target. The Godot renderer research is historical and retired. |
 | `apps/stage-tamagotchi` | RETIRED — Electrobun app (main + renderer) deleted T3-5a `7c945b5d4` (web-death). Was: behaviour reference for the Flutter port. |

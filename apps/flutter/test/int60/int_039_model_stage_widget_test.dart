@@ -99,24 +99,23 @@ void main() {
       await _settle(tester);
     }
 
-    testWidgets('renders the placeholder with no card id and never errors',
-        (tester) async {
+    testWidgets('renders the placeholder with no card id and never errors', (
+      tester,
+    ) async {
       await pumpModelStage(tester, cardId: null);
 
       expect(find.text('No display model'), findsOneWidget);
       expect(find.byIcon(Icons.error_outline), findsNothing);
     });
 
-    testWidgets('renders a native VRM surface for a valid local file asset',
-        (tester) async {
+    testWidgets('renders a native VRM surface for a valid local file asset', (
+      tester,
+    ) async {
       await pumpModelStage(
         tester,
         cardId: 'card-1',
         card: _cardWith(<String, dynamic>{
-          'vrm': <String, dynamic>{
-            'source': 'file',
-            'file': vrmAsset.path,
-          },
+          'vrm': <String, dynamic>{'source': 'file', 'file': vrmAsset.path},
         }),
         backends: ModelBackendRegistry(<ModelKind, ModelBackend>{
           ModelKind.vrm: vrmBackend,
@@ -134,8 +133,9 @@ void main() {
       expect(find.text('No display model'), findsNothing);
     });
 
-    testWidgets('a missing local asset fails inside the native surface',
-        (tester) async {
+    testWidgets('a missing local asset fails inside the native surface', (
+      tester,
+    ) async {
       await pumpModelStage(
         tester,
         cardId: 'card-1',
@@ -160,20 +160,17 @@ void main() {
       );
     });
 
-    testWidgets('an unavailable Live2D (Cubism license) fails loudly', (tester) async {
+    testWidgets('an unavailable VRM renderer fails loudly', (tester) async {
       await pumpModelStage(
         tester,
         cardId: 'card-1',
         card: _cardWith(<String, dynamic>{
-          'live2d': <String, dynamic>{
-            'source': 'file',
-            'file': vrmAsset.path,
-          },
+          'vrm': <String, dynamic>{'source': 'file', 'file': vrmAsset.path},
         }),
         backends: ModelBackendRegistry(<ModelKind, ModelBackend>{
-          ModelKind.live2d: const UnavailableModelBackend(
-            ModelKind.live2d,
-            ModelRuntimeBlocker.cubismLicense,
+          ModelKind.vrm: const UnavailableModelBackend(
+            ModelKind.vrm,
+            ModelRuntimeBlocker.missingRuntime,
           ),
         }),
         resolver: ModelAssetResolver(cacheDirectory: temp),
@@ -181,19 +178,21 @@ void main() {
 
       expect(find.byType(NativeModelSurface), findsOneWidget);
       expect(
-        find.textContaining('Live2D needs a user-fetched Cubism Core'),
+        find.textContaining(
+          'The native renderer for vrm is not available in this build.',
+        ),
         findsOneWidget,
       );
       expect(find.text('No display model'), findsNothing);
     });
 
-    testWidgets('an id-only unknown model kind is a loud unresolved error', (tester) async {
+    testWidgets('an id-only unknown model kind is a loud unresolved error', (
+      tester,
+    ) async {
       await pumpModelStage(
         tester,
         cardId: 'card-1',
-        card: _cardWith(<String, dynamic>{
-          'displayModelId': 'live2d-test',
-        }),
+        card: _cardWith(<String, dynamic>{'displayModelId': 'live2d-test'}),
         backends: ModelBackendRegistry(<ModelKind, ModelBackend>{
           ModelKind.vrm: vrmBackend,
         }),
@@ -206,42 +205,46 @@ void main() {
       expect(find.text('No display model'), findsNothing);
     });
 
-    testWidgets('expression cues from daemon emotion.tag update the cue badge', (tester) async {
-      await pumpModelStage(
-        tester,
-        cardId: 'card-1',
-        card: _cardWith(<String, dynamic>{
-          'vrm': <String, dynamic>{
-            'source': 'file',
-            'file': vrmAsset.path,
-          },
-        }),
-        backends: ModelBackendRegistry(<ModelKind, ModelBackend>{
-          ModelKind.vrm: vrmBackend,
-        }),
-        resolver: ModelAssetResolver(cacheDirectory: temp),
-      );
+    testWidgets(
+      'expression cues from daemon emotion.tag update the cue badge',
+      (tester) async {
+        await pumpModelStage(
+          tester,
+          cardId: 'card-1',
+          card: _cardWith(<String, dynamic>{
+            'vrm': <String, dynamic>{'source': 'file', 'file': vrmAsset.path},
+          }),
+          backends: ModelBackendRegistry(<ModelKind, ModelBackend>{
+            ModelKind.vrm: vrmBackend,
+          }),
+          resolver: ModelAssetResolver(cacheDirectory: temp),
+        );
 
-      client.emitEvent(const GatewayEventFrame(
-        topic: EventTopic.emotionTag,
-        rawTopic: 'emotion.tag',
-        data: <String, dynamic>{
-          'tag': 'happy',
-          'kind': 'emotion',
-          'intensity': 0.9,
-          'actor_id': null,
-          'seq': 1,
-          'ts_ms': 1700000000000,
-        },
-      ));
-      await _settle(tester);
+        client.emitEvent(
+          const GatewayEventFrame(
+            topic: EventTopic.emotionTag,
+            rawTopic: 'emotion.tag',
+            data: <String, dynamic>{
+              'tag': 'happy',
+              'kind': 'emotion',
+              'intensity': 0.9,
+              'actor_id': null,
+              'seq': 1,
+              'ts_ms': 1700000000000,
+            },
+          ),
+        );
+        await _settle(tester);
 
-      expect(find.text('emotion happy'), findsOneWidget);
-      expect(vrmBackend.emotions, hasLength(1));
-      expect(vrmBackend.emotions.single.tag, 'happy');
-    });
+        expect(find.text('emotion happy'), findsOneWidget);
+        expect(vrmBackend.emotions, hasLength(1));
+        expect(vrmBackend.emotions.single.tag, 'happy');
+      },
+    );
 
-    testWidgets('real lip-sync frames update the backend weight', (tester) async {
+    testWidgets('real lip-sync frames update the backend weight', (
+      tester,
+    ) async {
       final frames = StreamController<LipSyncRmsData>.broadcast();
       addTearDown(frames.close);
 
@@ -249,10 +252,7 @@ void main() {
         tester,
         cardId: 'card-1',
         card: _cardWith(<String, dynamic>{
-          'vrm': <String, dynamic>{
-            'source': 'file',
-            'file': vrmAsset.path,
-          },
+          'vrm': <String, dynamic>{'source': 'file', 'file': vrmAsset.path},
         }),
         backends: ModelBackendRegistry(<ModelKind, ModelBackend>{
           ModelKind.vrm: vrmBackend,
@@ -261,27 +261,28 @@ void main() {
         frames: frames.stream,
       );
 
-      frames.add(const LipSyncRmsData(
-        actorId: 'character-7',
-        level: 0.6,
-        seq: 3,
-        tsMs: 1700000000100,
-      ));
+      frames.add(
+        const LipSyncRmsData(
+          actorId: 'character-7',
+          level: 0.6,
+          seq: 3,
+          tsMs: 1700000000100,
+        ),
+      );
       await _settle(tester);
 
       expect(vrmBackend.lipSyncWeights, hasLength(1));
       expect(vrmBackend.lipSyncWeights.single, 0.6);
     });
 
-    testWidgets('changing the card id rebuilds the routed surface', (tester) async {
+    testWidgets('changing the card id rebuilds the routed surface', (
+      tester,
+    ) async {
       await pumpModelStage(
         tester,
         cardId: 'card-a',
         card: _cardWith(<String, dynamic>{
-          'vrm': <String, dynamic>{
-            'source': 'file',
-            'file': vrmAsset.path,
-          },
+          'vrm': <String, dynamic>{'source': 'file', 'file': vrmAsset.path},
         }),
         backends: ModelBackendRegistry(<ModelKind, ModelBackend>{
           ModelKind.vrm: vrmBackend,
@@ -303,15 +304,14 @@ void main() {
       expect(find.text('No display model'), findsOneWidget);
     });
 
-    testWidgets('disposal releases the native backend and event listener', (tester) async {
+    testWidgets('disposal releases the native backend and event listener', (
+      tester,
+    ) async {
       await pumpModelStage(
         tester,
         cardId: 'card-1',
         card: _cardWith(<String, dynamic>{
-          'vrm': <String, dynamic>{
-            'source': 'file',
-            'file': vrmAsset.path,
-          },
+          'vrm': <String, dynamic>{'source': 'file', 'file': vrmAsset.path},
         }),
         backends: ModelBackendRegistry(<ModelKind, ModelBackend>{
           ModelKind.vrm: vrmBackend,

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! ZIP extraction for Spine and MMD. Rune supplies the owning profile's
+//! ZIP extraction for model bundles. Rune supplies the owning profile's
 //! cache per load. Legacy callers without a profile use the platform cache.
 //!
 //! The cache key is `sha256` of the canonical (as-read) zip bytes plus a
@@ -56,32 +56,6 @@ struct ManifestEntry {
 const MARKER: &str = ".complete";
 const MANIFEST: &str = "manifest.json";
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Layout {
-    Flat,
-    // PMX texture references and companion motions are relative to the model.
-    MmdTree,
-}
-
-/// A missing root is the legacy ABI. A scoped load must never fall back to
-/// platform storage, even when creating or opening its directory fails.
-pub(crate) fn load_cache_root(root: Option<&Path>) -> anyhow::Result<PathBuf> {
-    let Some(root) = root else {
-        return model_cache_root();
-    };
-    if root.as_os_str().is_empty()
-        || root
-            .components()
-            .any(|c| c == std::path::Component::ParentDir)
-        || root.is_symlink()
-        || root.parent().is_some_and(Path::is_symlink)
-    {
-        bail!("invalid model extraction directory");
-    }
-    fs::create_dir_all(root).context("create profile model cache")?;
-    root.canonicalize().context("resolve profile model cache")
-}
-
 impl ModelBundle {
     /// Open a model bundle zip: hash it, reuse the extraction cache when
     /// present, otherwise extract into a fresh cache directory and mark it
@@ -103,37 +77,25 @@ impl ModelBundle {
         Self::open_bytes_with_root(bytes, name, &cache_root)
     }
 
-    /// Extract a Spine bundle into an explicit cache root.
+    /// Extract a bundle into an explicit cache root.
     pub fn open_bytes_with_root(
         bytes: &[u8],
         name: &str,
         cache_root: &Path,
     ) -> anyhow::Result<Self> {
-        Self::extract(bytes, name, cache_root, Layout::Flat)
+        Self::extract(bytes, name, cache_root)
     }
 
-    pub(crate) fn open_mmd(bytes: &[u8], cache_root: &Path) -> anyhow::Result<Self> {
-        Self::extract(bytes, "mmd", cache_root, Layout::MmdTree)
-    }
-
-    fn extract(
-        bytes: &[u8],
-        name: &str,
-        cache_root: &Path,
-        layout: Layout,
-    ) -> anyhow::Result<Self> {
+    fn extract(bytes: &[u8], name: &str, cache_root: &Path) -> anyhow::Result<Self> {
         let hash = hex_sha256(bytes);
-        let key = match layout {
-            Layout::Flat => format!("{}-{}", slugify(name), &hash[..16]),
-            Layout::MmdTree => format!("mmd.{}", &hash[..16]),
-        };
+        let key = format!("{}-{}", slugify(name), &hash[..16]);
         let dest = cache_root.join(key);
         if dest.is_symlink() {
             bail!("model cache entry is a symlink");
         }
         if dest.is_dir() {
             if dest.join(MARKER).is_file() {
-                if let Ok(bundle) = Self::from_cache(&dest, &hash, layout) {
+                if let Ok(bundle) = Self::from_cache(&dest, &hash) {
                     return Ok(bundle);
                 }
             }
@@ -141,7 +103,7 @@ impl ModelBundle {
             fs::remove_dir_all(&dest).context("discard incomplete model cache entry")?;
         }
 
-        let entries = extract_to_temp_then_rename(bytes, cache_root, &dest, &hash, name, layout)?;
+        let entries = extract_to_temp_then_rename(bytes, cache_root, &dest, &hash, name)?;
         Ok(ModelBundle {
             root: dest,
             entries,
@@ -150,7 +112,7 @@ impl ModelBundle {
         })
     }
 
-    fn from_cache(dest: &Path, hash: &str, layout: Layout) -> anyhow::Result<Self> {
+    fn from_cache(dest: &Path, hash: &str) -> anyhow::Result<Self> {
         if dest.is_symlink() || dest.join(MANIFEST).is_symlink() || dest.join(MARKER).is_symlink() {
             bail!("redirected model cache metadata");
         }
@@ -165,12 +127,7 @@ impl ModelBundle {
         }
         let mut entries = Vec::with_capacity(manifest.entries.len());
         for entry in manifest.entries {
-            let extracted = match layout {
-                Layout::Flat => safe_join(dest, &entry.file_name),
-                Layout::MmdTree => sanitize_zip_path(&entry.zip_path)
-                    .filter(|name| name == &entry.zip_path && !name.contains('\\'))
-                    .map(|name| dest.join(name)),
-            }
+            let extracted = safe_join(dest, &entry.file_name)
             .ok_or_else(|| anyhow!("manifest entry escapes cache dir: {}", entry.file_name))?;
             if extracted
                 .ancestors()
@@ -222,85 +179,12 @@ impl ModelBundle {
     }
 }
 
-/// Spine-specific view over a [`ModelBundle`]: locates the skeleton, atlas
-/// and texture pages that the Spine runtime consumes.
-#[derive(Debug, Clone)]
-pub struct SpineBundleLayout {
-    /// Path of the skeleton file inside the bundle.
-    pub skeleton_zip_path: String,
-    /// Whether the skeleton is binary (`.skel`) or JSON (`.json`).
-    pub skeleton_binary: bool,
-    /// Path of the atlas file inside the bundle.
-    pub atlas_zip_path: String,
-    /// Full classification of texture pages (zip paths), as located in the bundle.
-    pub texture_zip_paths: Vec<String>,
-}
-
-impl ModelBundle {
-    /// Locate the spine entry points (`*.atlas`, `*.json`|`*.skel`, textures).
-    ///
-    /// When multiple skeletons exist (multi-variant zips) the first one in
-    /// sorted zip order is picked; variant selection is a UI concern, not the
-    /// loader's.
-    pub fn spine_layout(&self) -> Option<SpineBundleLayout> {
-        let atlas = self.find_first("atlas").or_else(|| {
-            self.entries
-                .iter()
-                .find(|e| e.zip_path.to_lowercase().ends_with(".atlas.txt"))
-        })?;
-
-        let skeleton_json = self
-            .entries
-            .iter()
-            .filter(|e| e.zip_path.to_lowercase().ends_with(".json"))
-            .find(|e| !is_manifest_json(&e.zip_path));
-        let skeleton_skel = self.find_first("skel");
-
-        // Prefer .skel when both exist (matches editor exports containing
-        // both), otherwise fall back to the JSON skeleton.
-        let (skeleton_zip_path, skeleton_binary) = match (skeleton_skel, skeleton_json) {
-            (Some(skel), _) => (skel.zip_path.clone(), true),
-            (None, Some(json)) => (json.zip_path.clone(), false),
-            (None, None) => return None,
-        };
-
-        let textures: Vec<String> = self
-            .entries
-            .iter()
-            .filter(|e| {
-                let lower = e.zip_path.to_lowercase();
-                [".png", ".webp", ".jpg", ".jpeg"]
-                    .iter()
-                    .any(|ext| lower.ends_with(ext))
-            })
-            .map(|e| e.zip_path.clone())
-            .collect();
-
-        Some(SpineBundleLayout {
-            skeleton_zip_path,
-            skeleton_binary,
-            atlas_zip_path: atlas.zip_path.clone(),
-            texture_zip_paths: textures,
-        })
-    }
-}
-
-fn is_manifest_json(zip_path: &str) -> bool {
-    let lower = zip_path.to_lowercase();
-    let base = lower.rsplit('/').next().unwrap_or(&lower);
-    matches!(
-        base,
-        "model0.json" | "package.json" | "index.json" | "manifest.json" | "spine.project.json"
-    )
-}
-
 fn extract_to_temp_then_rename(
     bytes: &[u8],
     cache_root: &Path,
     dest: &Path,
     hash: &str,
     source_name: &str,
-    layout: Layout,
 ) -> anyhow::Result<Vec<BundleEntry>> {
     fs::create_dir_all(cache_root).context("create model-cache root")?;
 
@@ -341,14 +225,8 @@ fn extract_to_temp_then_rename(
             let Some(zip_path) = sanitize_zip_path(&raw_name) else {
                 continue;
             };
-            let relative = match layout {
-                Layout::Flat => flatten_name(&zip_path, &mut used_names),
-                Layout::MmdTree => zip_path.clone(),
-            };
+            let relative = flatten_name(&zip_path, &mut used_names);
             let target = tmp.join(&relative);
-            if layout == Layout::MmdTree {
-                fs::create_dir_all(target.parent().context("missing model member parent")?)?;
-            }
             let mut out = fs::File::create(&target)
                 .with_context(|| format!("create {}", target.display()))?;
             let len = std::io::copy(&mut member, &mut out).context("extract zip member")?;
@@ -391,7 +269,7 @@ fn extract_to_temp_then_rename(
                 Ok(()) => Ok(entries),
                 Err(_) if dest.join(MARKER).is_file() => {
                     let _ = fs::remove_dir_all(&tmp);
-                    ModelBundle::from_cache(dest, hash, layout).map(|b| b.entries)
+                    ModelBundle::from_cache(dest, hash).map(|b| b.entries)
                 }
                 Err(error) => {
                     let _ = fs::remove_dir_all(&tmp);
@@ -525,30 +403,10 @@ mod tests {
 
     fn synthetic_zip() -> Vec<u8> {
         build_zip(&[
-            ("dummy.atlas", b"spineboy.png\nsize:64,64\nformat:RGBA8888\nfilter:Linear,Linear\n\nbody\nbounds:2,2,60,60\nrotate:0\n"),
-            ("skeleton.json", br#"{"skeleton":{"spine":"4.2.18"},"bones":[{"name":"root"}],"animations":{"idle":{"bones":{}}}}"#),
+            ("scene.bin", b"atlas.png\n"),
+            ("avatar.gltf", br#"{"asset":{"version":"2.0"},"scenes":[{"nodes":[0]}]}"#),
             ("tex.png", &[]),
         ])
-    }
-
-    #[test]
-    fn bundle_extracts_and_locations_entries() {
-        let zip = synthetic_zip();
-        let bundle =
-            ModelBundle::open_bytes_with_root(&zip, "synthetic-test", &test_root("extract"))
-                .expect("open bundle");
-        assert!(!bundle.cache_hit);
-        let atlas = bundle.find_first("atlas").expect("atlas entry");
-        assert_eq!(atlas.zip_path, "dummy.atlas");
-        let skel = bundle.find_first("json").expect("skeleton entry");
-        assert_eq!(skel.zip_path, "skeleton.json");
-        let png = bundle.find_first("png").expect("png entry");
-        assert_eq!(png.zip_path, "tex.png");
-        assert!(bundle.root.join("dummy.atlas").is_file());
-        let layout = bundle.spine_layout().expect("spine layout");
-        assert_eq!(layout.skeleton_zip_path, "skeleton.json");
-        assert!(!layout.skeleton_binary);
-        assert_eq!(layout.texture_zip_paths, vec!["tex.png".to_string()]);
     }
 
     #[test]
@@ -667,37 +525,6 @@ mod tests {
     }
 
     #[test]
-    fn empty_zip_archive_opens_with_no_entries_and_no_spine_layout() {
-        let zip = build_zip(&[]);
-        let bundle = ModelBundle::open_bytes_with_root(&zip, "empty-test", &test_root("empty"))
-            .expect("an empty zip is a readable archive");
-        assert!(!bundle.cache_hit);
-        assert!(bundle.entries.is_empty(), "empty zip must yield no entries");
-        assert!(bundle.find_first("atlas").is_none());
-        assert!(bundle.spine_layout().is_none());
-    }
-
-    #[test]
-    fn zip_with_only_a_traversal_member_extracts_to_no_entries() {
-        // `zip_slip_members_are_rejected` covers a traversal member beside a
-        // good one; here the traversal member is the ONLY member, so the
-        // bundle opens with zero entries and nothing escapes the cache root.
-        let zip = build_zip(&[("../outside.json", br#"{"escaped":true}"#)]);
-        let cache_root = test_root("only-traversal");
-        let bundle = ModelBundle::open_bytes_with_root(&zip, "only-traversal", &cache_root)
-            .expect("open traversal-only zip");
-        assert!(
-            bundle.entries.is_empty(),
-            "the traversal member must be skipped, not extracted"
-        );
-        assert!(bundle.spine_layout().is_none());
-        assert!(
-            !cache_root.join("outside.json").exists(),
-            "nothing may be written outside the extraction dir"
-        );
-    }
-
-    #[test]
     fn garbage_bytes_error_cleanly_without_leaving_a_cache_entry() {
         // `corrupt_zip_errors_cleanly` covers non-zip text; this one feeds
         // binary garbage (no zip signatures anywhere) and asserts the failed
@@ -721,100 +548,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn spine_layout_is_none_without_an_atlas() {
-        // Skeleton + texture but NO .atlas: spine_layout() must be None.
-        let zip = build_zip(&[
-            ("skeleton.json", br#"{"skeleton":{"spine":"4.2.18"}}"#),
-            ("tex.png", &[]),
-        ]);
-        let bundle = ModelBundle::open_bytes_with_root(&zip, "no-atlas", &test_root("no-atlas"))
-            .expect("open bundle without atlas");
-        assert!(bundle.find_first("atlas").is_none());
-        assert!(
-            bundle.spine_layout().is_none(),
-            "a bundle without .atlas has no spine layout"
-        );
-    }
-
-    #[test]
-    fn spine_layout_is_none_without_a_skeleton() {
-        // Atlas + texture but neither .json (non-manifest) nor .skel.
-        let zip = build_zip(&[("dummy.atlas", b"page.png\nsize:1,1\n"), ("tex.png", &[])]);
-        let bundle =
-            ModelBundle::open_bytes_with_root(&zip, "no-skeleton", &test_root("no-skeleton"))
-                .expect("open bundle without skeleton");
-        assert!(bundle.find_first("atlas").is_some());
-        assert!(
-            bundle.spine_layout().is_none(),
-            "a bundle without a skeleton has no spine layout"
-        );
-    }
-
-    #[test]
-    fn multi_page_spine_zip_lists_all_texture_pages_in_zip_order() {
-        let zip = build_zip(&[
-            ("model.atlas", b"page_a.png\nsize:8,8\nformat:RGBA8888\nfilter:Linear,Linear\nbody\nbounds:0,0,8,8\npage_b.png\nsize:8,8\nformat:RGBA8888\nfilter:Linear,Linear\nbody2\nbounds:0,0,8,8\n"),
-            ("skeleton.json", br#"{"skeleton":{"spine":"4.2.18"}}"#),
-            ("page_a.png", &[0u8; 8]),
-            ("page_b.webp", &[0u8; 4]),
-            ("page_c.jpg", &[0u8; 2]),
-            ("notes.txt", b"not a texture"),
-        ]);
-        let bundle =
-            ModelBundle::open_bytes_with_root(&zip, "multi-page", &test_root("multi-page"))
-                .expect("open multi-page bundle");
-        let layout = bundle.spine_layout().expect("spine layout");
-        assert_eq!(layout.atlas_zip_path, "model.atlas");
-        assert_eq!(layout.skeleton_zip_path, "skeleton.json");
-        assert!(!layout.skeleton_binary);
-        // Every image member in archive order; the .txt member is excluded.
-        assert_eq!(
-            layout.texture_zip_paths,
-            vec![
-                "page_a.png".to_string(),
-                "page_b.webp".to_string(),
-                "page_c.jpg".to_string(),
-            ]
-        );
-    }
-
-    #[test]
-    fn binary_skel_skeleton_is_preferred_and_flagged_binary() {
-        // Editor exports can carry both .json and .skel; .skel wins and is
-        // flagged binary.
-        let zip = build_zip(&[
-            ("model.atlas", b"page.png\nsize:8,8\n"),
-            ("skeleton.json", br#"{"skeleton":{"spine":"4.2.18"}}"#),
-            ("skeleton.skel", &[0xDE, 0xAD, 0xBE, 0xEF]),
-            ("page.png", &[0u8; 8]),
-        ]);
-        let bundle =
-            ModelBundle::open_bytes_with_root(&zip, "binary-skel", &test_root("binary-skel"))
-                .expect("open binary-skel bundle");
-        let layout = bundle.spine_layout().expect("spine layout");
-        assert_eq!(layout.skeleton_zip_path, "skeleton.skel");
-        assert!(
-            layout.skeleton_binary,
-            ".skel skeletons must be flagged binary"
-        );
-        assert_eq!(layout.texture_zip_paths, vec!["page.png".to_string()]);
-    }
-
-    #[test]
-    fn binary_skel_only_skeleton_is_flagged_binary() {
-        // .skel with no .json sibling at all also reports binary=true.
-        let zip = build_zip(&[
-            ("model.atlas", b"page.png\nsize:8,8\n"),
-            ("skeleton.skel", &[0x01, 0x02, 0x03]),
-            ("page.png", &[0u8; 8]),
-        ]);
-        let bundle = ModelBundle::open_bytes_with_root(&zip, "skel-only", &test_root("skel-only"))
-            .expect("open skel-only bundle");
-        let layout = bundle.spine_layout().expect("spine layout");
-        assert_eq!(layout.skeleton_zip_path, "skeleton.skel");
-        assert!(layout.skeleton_binary);
-    }
 }
 
 #[cfg(test)]
@@ -923,30 +656,6 @@ mod tdd_w147_tests {
         );
         assert_eq!(hex_sha256(b"abc").len(), 64);
         assert_ne!(hex_sha256(b"abc"), hex_sha256(b"abd"));
-    }
-
-    #[test]
-    fn is_manifest_json_matches_only_listed_basenames_case_insensitively() {
-        for path in [
-            "manifest.json",
-            "Dir/MANIFEST.JSON",
-            "a/b/model0.json",
-            "package.json",
-            "index.json",
-            "shared/spine.project.json",
-        ] {
-            assert!(is_manifest_json(path), "{path} should be a manifest");
-        }
-        for path in [
-            "skeleton.json",
-            "manifest.json.bak",
-            "mymanifest.json",
-            "dir/manifest.json/extra.txt",
-            "tex.png",
-            "",
-        ] {
-            assert!(!is_manifest_json(path), "{path} should not be a manifest");
-        }
     }
 
     #[test]

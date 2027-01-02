@@ -185,10 +185,10 @@ async fn close(runtime: Runtime) {
 #[test]
 fn starter_catalog_commits_ordered_personas_and_unknown_ids_fall_back_to_relu() {
     for (id, name, tag, vessel) in [
-        ("default", "ReLU", "default", "preset-live2d-2"),
+        ("default", "ReLU", "default", "preset-vrm-1"),
         ("aria", "Dr. Aria", "aria", "preset-vrm-1"),
         ("lupin", "Lupin", "lupin", "preset-vrm-2"),
-        ("unknown", "ReLU", "default", "preset-live2d-2"),
+        ("unknown", "ReLU", "default", "preset-vrm-1"),
     ] {
         let (_directory, paths) = profile();
         let executor = tokio::runtime::Runtime::new().unwrap();
@@ -479,7 +479,7 @@ fn restored_picker_order_titles_and_voices_survive_review_and_launch() {
             "default",
             "default",
             "ReLU",
-            "preset-live2d-2",
+            "preset-vrm-1",
             false,
             "af_bella",
         ),
@@ -487,7 +487,7 @@ fn restored_picker_order_titles_and_voices_survive_review_and_launch() {
             " aria",
             "default",
             "ReLU",
-            "preset-live2d-2",
+            "preset-vrm-1",
             false,
             "af_bella",
         ),

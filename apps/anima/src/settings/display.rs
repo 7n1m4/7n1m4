@@ -565,7 +565,7 @@ mod tests {
         let store = SettingsRepo::new(Database::open(&paths.data.join("airi.sqlite")).unwrap());
         store.set(StageModelSettings::KEY, &json!({"modelId":"first", "catalog":[
             {"id":"first","name":"First","format":"vrm","source":"file","file":"first.vrm","url":""},
-            {"id":"second","name":"Late Model","format":"live2d-zip","source":"file","file":"private.zip","url":""}
+            {"id":"second","name":"Late Model","format":"inochi2d","source":"file","file":"private.inp","url":""}
         ]})).unwrap();
         drop(store);
         let mut ui = crate::test_app_with_runtime("settings", size, profile)

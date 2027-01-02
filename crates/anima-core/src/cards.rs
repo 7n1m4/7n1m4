@@ -31,7 +31,7 @@
 
 use std::collections::BTreeMap;
 
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 use base64::Engine;
 use serde::{Deserialize, Serialize};
 
@@ -639,27 +639,6 @@ pub struct AiriVrmModelRef {
     pub url: Option<String>,
 }
 
-/// Live2D display model reference with visual state.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AiriLive2dModelRef {
-    /// Source kind.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub source: Option<AiriModelSource>,
-    /// File name/path when `source = file`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub file: Option<String>,
-    /// URL when `source = url`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub url: Option<String>,
-    /// Active expression weights keyed by expression id.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub active_expressions: Option<BTreeMap<String, f64>>,
-    /// Model parameter overrides keyed by parameter id.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub model_parameters: Option<BTreeMap<String, f64>>,
-}
-
 /// AIRI module assignments (`extensions.airi.modules`).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -673,15 +652,12 @@ pub struct AiriModules {
     /// Speech (TTS) module.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub speech: Option<AiriSpeechModule>,
-    /// Active display model id (e.g. VRM/Live2D catalog id).
+    /// Active display model id (e.g. a VRM catalog id).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display_model_id: Option<String>,
     /// VRM model reference.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vrm: Option<AiriVrmModelRef>,
-    /// Live2D model reference.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub live2d: Option<AiriLive2dModelRef>,
     /// Preferred background id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preferred_background_id: Option<String>,
@@ -2364,11 +2340,13 @@ mod tests {
         let reparsed: AiriCard = serde_json::from_str(&json).unwrap();
         assert_eq!(reparsed, doc);
         assert_eq!(reparsed.extensions.as_ref().unwrap().extra["vendor"], 1);
-        assert!(reparsed
-            .airi_extension()
-            .unwrap()
-            .grounding_enabled
-            .unwrap());
+        assert!(
+            reparsed
+                .airi_extension()
+                .unwrap()
+                .grounding_enabled
+                .unwrap()
+        );
     }
 
     // --- PNG fixtures --------------------------------------------------
@@ -2648,12 +2626,6 @@ mod wire_format_tests {
             0.7
         );
         assert_eq!(modules.speech.as_ref().unwrap().voice_id, "nova");
-        let live2d = modules.live2d.as_ref().unwrap();
-        assert_eq!(live2d.active_expressions.as_ref().unwrap()["smile"], 0.8);
-        assert_eq!(
-            live2d.model_parameters.as_ref().unwrap()["ParamEyeBallX"],
-            1.0
-        );
 
         let dream = airi.dream_state.as_ref().unwrap();
         assert_eq!(
@@ -2698,12 +2670,14 @@ mod wire_format_tests {
         assert_eq!(pacing.k_fast, Some(0.5));
         assert_eq!(pacing.pacing_profile, Some(AiriPacingProfile::Snappy));
         assert!(pacing.visual_typing.as_ref().unwrap().enabled);
-        assert!(acting
-            .cadence
-            .as_ref()
-            .unwrap()
-            .multi_bubble_enabled
-            .unwrap());
+        assert!(
+            acting
+                .cadence
+                .as_ref()
+                .unwrap()
+                .multi_bubble_enabled
+                .unwrap()
+        );
         let allowlist = acting.cue_allowlist.as_ref().unwrap();
         assert_eq!(allowlist.version, 1);
         assert_eq!(allowlist.emotions.as_ref().unwrap()["smile"].raw_key, "joy");
@@ -2771,7 +2745,6 @@ mod wire_format_tests {
         let value = serde_json::to_value(&card).unwrap();
         let airi = &value["data"]["extensions"]["airi"];
         assert_eq!(airi["modules"]["displayModelId"], "live2d-test");
-        assert_eq!(airi["modules"]["live2d"]["activeExpressions"]["smile"], 0.8);
         assert_eq!(airi["dreamState"]["journalingThreshold"], "balanced");
         assert_eq!(airi["visual_assets"]["base"]["textColor"], "#fff");
         assert_eq!(airi["visual_assets"]["base"]["isBase"], true);

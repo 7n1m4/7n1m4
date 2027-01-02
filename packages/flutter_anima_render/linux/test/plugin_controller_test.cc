@@ -32,7 +32,7 @@ namespace {
 int g_checks = 0;
 int g_failures = 0;
 
-void CheckImpl(bool cond, const char* expr, const char* file, int line) {
+void CheckImpl(bool cond, const char *expr, const char *file, int line) {
   ++g_checks;
   if (!cond) {
     ++g_failures;
@@ -44,7 +44,7 @@ void CheckImpl(bool cond, const char* expr, const char* file, int line) {
 // --- Deterministic in-memory fake backend (zero GPU/GTK/GLib) ---------------
 
 class FakeBackend : public anima::IRenderBackend {
- public:
+public:
   bool available = true;
   bool failLoad = false;
   std::string loadError = "fake load boom";
@@ -61,44 +61,50 @@ class FakeBackend : public anima::IRenderBackend {
 
   bool IsAvailable() override { return available; }
 
-  bool Load(const std::string& path, const std::string& optionsJson,
-            uint64_t* outId, uint32_t* outTextureId,
-            std::vector<uint32_t>* outPages, std::string* outError) override {
+  bool Load(const std::string &path, const std::string &optionsJson,
+            uint64_t *outId, uint32_t *outTextureId,
+            std::vector<uint32_t> *outPages, std::string *outError) override {
     loadedPaths.push_back(path);
     lastOptions = optionsJson;
     if (failLoad) {
-      if (outError != nullptr) *outError = loadError;
+      if (outError != nullptr)
+        *outError = loadError;
       return false;
     }
     const uint64_t id = nextId++;
     const uint32_t tex = nextTexture;
-    nextTexture += 2;  // base page + shaded output page.
-    if (outId != nullptr) *outId = id;
-    if (outTextureId != nullptr) *outTextureId = tex;
-    if (outPages != nullptr) *outPages = {tex, tex + 1};
+    nextTexture += 2; // base page + shaded output page.
+    if (outId != nullptr)
+      *outId = id;
+    if (outTextureId != nullptr)
+      *outTextureId = tex;
+    if (outPages != nullptr)
+      *outPages = {tex, tex + 1};
     return true;
   }
 
   bool SetOptions(uint64_t id, uint32_t textureId,
-                  const std::string& optionsJson,
-                  std::string* outError) override {
+                  const std::string &optionsJson,
+                  std::string *outError) override {
     lastTextureId = textureId;
     lastOptionsId = id;
     lastOptions = optionsJson;
     if (failSetOptions) {
-      if (outError != nullptr) *outError = "fake options boom";
+      if (outError != nullptr)
+        *outError = "fake options boom";
       return false;
     }
     return true;
   }
 
   bool SetLipSync(uint64_t id, uint32_t textureId, float weight,
-                  std::string* outError) override {
+                  std::string *outError) override {
     lastTextureId = textureId;
     lastWeight = weight;
     lastLipSyncId = id;
     if (failSetLipSync) {
-      if (outError != nullptr) *outError = "fake lipsync boom";
+      if (outError != nullptr)
+        *outError = "fake lipsync boom";
       return false;
     }
     return true;
@@ -106,13 +112,14 @@ class FakeBackend : public anima::IRenderBackend {
   float lastWeight = -1.0f;
   uint64_t lastLipSyncId = 0;
 
-  bool SetVisemes(uint64_t id, uint32_t textureId, float aa, float ih,
-                  float ou, float ee, float oh, std::string* outError) override {
+  bool SetVisemes(uint64_t id, uint32_t textureId, float aa, float ih, float ou,
+                  float ee, float oh, std::string *outError) override {
     lastTextureId = textureId;
     lastLipSyncId = id;
     lastVisemes = {aa, ih, ou, ee, oh};
     if (failSetVisemes) {
-      if (outError != nullptr) *outError = "fake visemes boom";
+      if (outError != nullptr)
+        *outError = "fake visemes boom";
       return false;
     }
     return true;
@@ -120,9 +127,9 @@ class FakeBackend : public anima::IRenderBackend {
   bool failSetVisemes = false;
   std::vector<float> lastVisemes;
 
-  bool SetEmotion(uint64_t id, uint32_t textureId, const std::string& tag,
-                  const std::string& kind, float intensity, uint64_t seq,
-                  int64_t tsMs, std::string* outError) override {
+  bool SetEmotion(uint64_t id, uint32_t textureId, const std::string &tag,
+                  const std::string &kind, float intensity, uint64_t seq,
+                  int64_t tsMs, std::string *outError) override {
     lastTextureId = textureId;
     lastTag = tag;
     lastKind = kind;
@@ -131,7 +138,8 @@ class FakeBackend : public anima::IRenderBackend {
     lastTsMs = tsMs;
     lastEmotionId = id;
     if (failSetEmotion) {
-      if (outError != nullptr) *outError = "fake emotion boom";
+      if (outError != nullptr)
+        *outError = "fake emotion boom";
       return false;
     }
     return true;
@@ -144,12 +152,13 @@ class FakeBackend : public anima::IRenderBackend {
   uint64_t lastEmotionId = 0;
 
   bool SetAmbientPhase(uint64_t id, uint32_t textureId, float phase,
-                       std::string* outError) override {
+                       std::string *outError) override {
     lastTextureId = textureId;
     lastPhase = phase;
     lastPhaseId = id;
     if (failSetAmbientPhase) {
-      if (outError != nullptr) *outError = "fake phase boom";
+      if (outError != nullptr)
+        *outError = "fake phase boom";
       return false;
     }
     return true;
@@ -165,31 +174,35 @@ class FakeBackend : public anima::IRenderBackend {
   int32_t motionLoop = -1;
   float motionFade = 0.0f;
   float motionSpeed = 0.0f;
-  bool LoadMotion(uint64_t id, uint32_t textureId, const std::string& name,
-                  const std::string& path, std::string* error) {
+  bool LoadMotion(uint64_t id, uint32_t textureId, const std::string &name,
+                  const std::string &path, std::string *error) {
     lastOptionsId = id;
     lastTextureId = textureId;
     motionName = name;
     motionPath = path;
-    if (failMotion && error) *error = "bad clip";
+    if (failMotion && error)
+      *error = "bad clip";
     return !failMotion;
   }
-  bool PlayMotion(uint64_t id, uint32_t textureId, const std::string& name,
-                  int32_t loop, float fade, float speed, std::string* error) {
+  bool PlayMotion(uint64_t id, uint32_t textureId, const std::string &name,
+                  int32_t loop, float fade, float speed, std::string *error) {
     lastOptionsId = id;
     lastTextureId = textureId;
     motionName = name;
     motionLoop = loop;
     motionFade = fade;
     motionSpeed = speed;
-    if (failMotion && error) *error = "unknown clip";
+    if (failMotion && error)
+      *error = "unknown clip";
     return !failMotion;
   }
-  bool StopMotion(uint64_t id, uint32_t textureId, float fade, std::string* error) {
+  bool StopMotion(uint64_t id, uint32_t textureId, float fade,
+                  std::string *error) {
     lastOptionsId = id;
     lastTextureId = textureId;
     motionFade = fade;
-    if (failMotion && error) *error = "stop rejected";
+    if (failMotion && error)
+      *error = "stop rejected";
     return !failMotion;
   }
 
@@ -202,7 +215,7 @@ class FakeBackend : public anima::IRenderBackend {
 int64_t g_now = 1000000;
 int64_t TestClock() { return g_now; }
 
-anima::CallArgs ArgsWithHandle(const std::string& handle) {
+anima::CallArgs ArgsWithHandle(const std::string &handle) {
   anima::CallArgs args;
   args.handle = handle;
   return args;
@@ -211,10 +224,10 @@ anima::CallArgs ArgsWithHandle(const std::string& handle) {
 void TestKindParsing() {
   anima::ModelKind kind = anima::ModelKind::kVrm;
   CHECK(anima::ParseKind("vrm", &kind) && kind == anima::ModelKind::kVrm);
-  CHECK(anima::ParseKind("spine", &kind) && kind == anima::ModelKind::kSpine);
-  CHECK(anima::ParseKind("mmd", &kind) && kind == anima::ModelKind::kMmd);
-  CHECK(anima::ParseKind("live2d", &kind) &&
-        kind == anima::ModelKind::kLive2d);
+  // Retired kinds (wire indices 1-3) are reserved and never parse/register.
+  CHECK(!anima::ParseKind("spine", nullptr));
+  CHECK(!anima::ParseKind("mmd", nullptr));
+  CHECK(!anima::ParseKind("live2d", nullptr));
   CHECK(!anima::ParseKind("", nullptr));
   CHECK(!anima::ParseKind("VRM", nullptr));
   CHECK(!anima::ParseKind("Vrm", nullptr));
@@ -225,45 +238,29 @@ void TestKindParsing() {
   CHECK(!anima::ParseKind("live 2d", nullptr));
   CHECK(!anima::ParseKind("cubism", nullptr));
   // Null out-param still validates.
-  CHECK(anima::ParseKind("mmd", nullptr));
+  CHECK(anima::ParseKind("vrm", nullptr));
 
   CHECK(anima::KindName(anima::ModelKind::kVrm) == "vrm");
-  CHECK(anima::KindName(anima::ModelKind::kSpine) == "spine");
-  CHECK(anima::KindName(anima::ModelKind::kMmd) == "mmd");
-  CHECK(anima::KindName(anima::ModelKind::kLive2d) == "live2d");
-
   CHECK(anima::ChannelNameForKind(anima::ModelKind::kVrm) ==
         "org.moeru.airi/anima/model/vrm");
-  CHECK(anima::ChannelNameForKind(anima::ModelKind::kSpine) ==
-        "org.moeru.airi/anima/model/spine");
-  CHECK(anima::ChannelNameForKind(anima::ModelKind::kMmd) ==
-        "org.moeru.airi/anima/model/mmd");
-  CHECK(anima::ChannelNameForKind(anima::ModelKind::kLive2d) ==
-        "org.moeru.airi/anima/model/live2d");
 
   CHECK(anima::KindFromChannel("org.moeru.airi/anima/model/vrm", &kind) &&
         kind == anima::ModelKind::kVrm);
-  CHECK(anima::KindFromChannel("org.moeru.airi/anima/model/spine", &kind) &&
-        kind == anima::ModelKind::kSpine);
-  CHECK(anima::KindFromChannel("org.moeru.airi/anima/model/mmd", &kind) &&
-        kind == anima::ModelKind::kMmd);
-  CHECK(anima::KindFromChannel("org.moeru.airi/anima/model/live2d", &kind) &&
-        kind == anima::ModelKind::kLive2d);
+  CHECK(!anima::KindFromChannel("org.moeru.airi/anima/model/spine", nullptr));
+  CHECK(!anima::KindFromChannel("org.moeru.airi/anima/model/mmd", nullptr));
+  CHECK(!anima::KindFromChannel("org.moeru.airi/anima/model/live2d", nullptr));
   CHECK(!anima::KindFromChannel("", nullptr));
   CHECK(!anima::KindFromChannel("org.moeru.airi/anima/model/", nullptr));
   CHECK(!anima::KindFromChannel("org.moeru.airi/anima/model/VRM", nullptr));
   CHECK(!anima::KindFromChannel("org.moeru.airi/anima/model/vrm/", nullptr));
   CHECK(!anima::KindFromChannel("org.moeru.airi/anima/vrm", nullptr));
   CHECK(!anima::KindFromChannel("vrm", nullptr));
-  CHECK(!anima::KindFromChannel("org.moeru.airi/anima/model/bogus",
-                                nullptr));
-  // Round trip through every kind.
-  for (int i = 0; i <= 3; ++i) {
-    const auto want = static_cast<anima::ModelKind>(i);
-    anima::ModelKind got = anima::ModelKind::kVrm;
-    CHECK(anima::KindFromChannel(anima::ChannelNameForKind(want), &got) &&
-          got == want);
-  }
+  CHECK(!anima::KindFromChannel("org.moeru.airi/anima/model/bogus", nullptr));
+  // Round trip through the one registered kind.
+  anima::ModelKind got = anima::ModelKind::kVrm;
+  CHECK(anima::KindFromChannel(
+            anima::ChannelNameForKind(anima::ModelKind::kVrm), &got) &&
+        got == anima::ModelKind::kVrm);
 }
 
 void TestMaxFpsClamp() {
@@ -324,9 +321,9 @@ void TestPacingMath() {
 
   CHECK(anima::ComputeDt(9999999, 0) == 1.0f / 30.0f);
   CHECK(anima::ComputeDt(1016000, 1000000) == 0.016f);
-  CHECK(anima::ComputeDt(1000100, 1000000) == 0.001f);  // clamped up.
-  CHECK(anima::ComputeDt(6000000, 1000000) == 0.1f);    // clamped down.
-  CHECK(anima::ComputeDt(999000, 1000000) == 0.001f);   // clock skew.
+  CHECK(anima::ComputeDt(1000100, 1000000) == 0.001f); // clamped up.
+  CHECK(anima::ComputeDt(6000000, 1000000) == 0.1f);   // clamped down.
+  CHECK(anima::ComputeDt(999000, 1000000) == 0.001f);  // clock skew.
 }
 
 void TestHandleParsing() {
@@ -400,7 +397,7 @@ void TestLoad() {
   CHECK(r.textureId == 100u);
   CHECK(r.HandleString() == "1");
   CHECK(controller.ModelCount() == 1u);
-  const anima::ModelRecord* rec = controller.Find(1);
+  const anima::ModelRecord *rec = controller.Find(1);
   CHECK(rec != nullptr);
   CHECK(rec->pageTextures.size() == 2u);
   CHECK(rec->pageTextures[0] == 100u && rec->pageTextures[1] == 101u);
@@ -410,11 +407,11 @@ void TestLoad() {
   CHECK(backend.lastOptions == "{\"a\":1}");
 
   // maxFps clamping on load: huge saturates, negative/absent mean default.
-  auto r2 = controller.Load("m2.spine", "", true, 999);
+  auto r2 = controller.Load("m2.vrm", "", true, 999);
   CHECK(r2.ok && controller.Find(r2.handleId)->maxFps == 120u);
-  auto r3 = controller.Load("m3.mmd", "", true, -5);
+  auto r3 = controller.Load("m3.vrm", "", true, -5);
   CHECK(r3.ok && controller.Find(r3.handleId)->maxFps == 0u);
-  auto r4 = controller.Load("m4.live2d", "", false, 0);
+  auto r4 = controller.Load("m4.vrm", "", false, 0);
   CHECK(r4.ok && controller.Find(r4.handleId)->maxFps == 0u);
   CHECK(controller.ModelCount() == 4u);
   CHECK(controller.Find(999) == nullptr);
@@ -443,7 +440,7 @@ void TestMultiModelLifecycle() {
 
   controller.Shutdown();
   CHECK(controller.ModelCount() == 0u);
-  CHECK(backend.disposeCalls == 3);  // 1 dispose + 2 remaining via shutdown.
+  CHECK(backend.disposeCalls == 3); // 1 dispose + 2 remaining via shutdown.
 }
 
 void TestDoubleDispose() {
@@ -569,7 +566,8 @@ void TestVisemes() {
   args.oh = 1.0;
   auto result = controller.Dispatch("setVisemes", args);
   CHECK(result.ok);
-  CHECK((backend.lastVisemes == std::vector<float>{0.2f, 0.4f, 0.6f, 0.8f, 1.0f}));
+  CHECK((backend.lastVisemes ==
+         std::vector<float>{0.2f, 0.4f, 0.6f, 0.8f, 1.0f}));
   CHECK(backend.lastLipSyncId == model.handleId);
   CHECK(backend.lastTextureId == model.textureId);
   args.aa = std::numeric_limits<double>::quiet_NaN();
@@ -643,8 +641,8 @@ void TestDispatch() {
   CHECK(controller.Dispatch("setAmbientPhase", amb).ok);
 
   CHECK(controller.Dispatch("dispose", live).ok);
-  CHECK(!controller.Dispatch("dispose", live).ok);  // idempotent-safe.
-  CHECK(controller.ModelCount() == 1u);             // dispatch-loaded lives.
+  CHECK(!controller.Dispatch("dispose", live).ok); // idempotent-safe.
+  CHECK(controller.ModelCount() == 1u);            // dispatch-loaded lives.
 }
 
 void TestNamedMotions() {
@@ -663,7 +661,7 @@ void TestNamedMotions() {
   CHECK(controller.Dispatch("playMotion", args).ok);
   CHECK(backend.motionLoop == -1);
   CHECK(backend.motionName == args.name);
-  CHECK(backend.motionFade == -1.0f);  // native renderer chooses format default
+  CHECK(backend.motionFade == -1.0f); // native renderer chooses format default
   CHECK(backend.motionSpeed == 1.0f);
   args.crossfadeSeconds = 0.0;
   args.timeScale = 0.0;
@@ -671,18 +669,23 @@ void TestNamedMotions() {
   CHECK(controller.Dispatch("playMotion", args).ok);
   CHECK(backend.motionFade == 0.0f && backend.motionSpeed == 0.0f);
   args.loopMode = 2;
-  CHECK(controller.Dispatch("playMotion", args).errorCode == "invalid-argument");
+  CHECK(controller.Dispatch("playMotion", args).errorCode ==
+        "invalid-argument");
   args.loopMode = 1;
   backend.failMotion = true;
-  CHECK(controller.Dispatch("loadMotion", args).errorCode == "loadMotion-failed");
-  CHECK(controller.Dispatch("playMotion", args).errorCode == "playMotion-failed");
-  CHECK(controller.Dispatch("stopMotion", args).errorCode == "stopMotion-failed");
+  CHECK(controller.Dispatch("loadMotion", args).errorCode ==
+        "loadMotion-failed");
+  CHECK(controller.Dispatch("playMotion", args).errorCode ==
+        "playMotion-failed");
+  CHECK(controller.Dispatch("stopMotion", args).errorCode ==
+        "stopMotion-failed");
   backend.failMotion = false;
   args.fadeSeconds = std::numeric_limits<double>::quiet_NaN();
   CHECK(controller.Dispatch("stopMotion", args).ok);
   CHECK(backend.motionFade == 0.3f);
   args.assetPath.clear();
-  CHECK(controller.Dispatch("loadMotion", args).errorCode == "invalid-argument");
+  CHECK(controller.Dispatch("loadMotion", args).errorCode ==
+        "invalid-argument");
   args.handle = "unknown";
   CHECK(controller.Dispatch("loadMotion", args).errorCode == "invalid-handle");
   CHECK(controller.Dispatch("playMotion", args).errorCode == "invalid-handle");
@@ -699,8 +702,8 @@ void TestPacingState() {
   float dt = -1.0f;
   // Just loaded at t=2000000: an immediate tick is not due at 60 Hz.
   CHECK(!controller.NoteRenderedIfDue(id, 2000000, &dt));
-  CHECK(dt == -1.0f);  // untouched when skipped.
-  CHECK(!controller.NoteRenderedIfDue(9999, 3000000, &dt));  // unknown id.
+  CHECK(dt == -1.0f); // untouched when skipped.
+  CHECK(!controller.NoteRenderedIfDue(9999, 3000000, &dt)); // unknown id.
   // After one interval the frame renders and stamps the clock.
   CHECK(controller.NoteRenderedIfDue(id, 2000000 + 16666, &dt));
   CHECK(dt > 0.016f && dt < 0.018f);
@@ -738,7 +741,7 @@ void TestShutdown() {
   CHECK(backend.disposeCalls == 2);
 }
 
-}  // namespace
+} // namespace
 
 int main() {
   TestKindParsing();

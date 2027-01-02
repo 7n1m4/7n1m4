@@ -87,7 +87,7 @@ async fn selected_personas_preferences_and_active_identity_survive_reopen() {
         (
             "default",
             "ReLU",
-            "preset-live2d-2",
+            "preset-vrm-1",
             "playful, energetic, and slightly clumsy kitten-girl",
             "Good morning, Ada! Nya~ I've been waiting for the screen to light up. Did you sleep well?",
         ),
@@ -965,7 +965,7 @@ async fn factory_defaults_custom_names_and_quiet_no_vessel_are_effective() {
             json!({"userName": "Ada"}),
             "Nova",
             "Good morning, Ada!",
-            "preset-live2d-2",
+            "preset-vrm-1",
         ),
         (
             "default",
@@ -973,7 +973,7 @@ async fn factory_defaults_custom_names_and_quiet_no_vessel_are_effective() {
             json!({}),
             "ReLU",
             "Good morning, Richy!",
-            "preset-live2d-2",
+            "preset-vrm-1",
         ),
         (
             "default",
@@ -981,7 +981,7 @@ async fn factory_defaults_custom_names_and_quiet_no_vessel_are_effective() {
             json!({}),
             "ReLU",
             "Good morning, Richy!",
-            "preset-live2d-2",
+            "preset-vrm-1",
         ),
         (
             "aria",
@@ -1005,7 +1005,7 @@ async fn factory_defaults_custom_names_and_quiet_no_vessel_are_effective() {
             json!({}),
             "ReLU",
             "Good morning, Richy!",
-            "preset-live2d-2",
+            "preset-vrm-1",
         ),
         (
             "",
@@ -1013,7 +1013,7 @@ async fn factory_defaults_custom_names_and_quiet_no_vessel_are_effective() {
             json!({}),
             "ReLU",
             "Good morning, Richy!",
-            "preset-live2d-2",
+            "preset-vrm-1",
         ),
     ] {
         let (_directory, paths) = profile();

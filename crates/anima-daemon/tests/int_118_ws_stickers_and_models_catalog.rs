@@ -260,7 +260,7 @@ async fn int_ws_display_model_list_empty_then_seeded_via_settings() {
                 "settings": {
                     "catalog": [
                         catalog_descriptor("vrm-int118", "Int118 VRM", "vrm", "/tmp/int118.vrm"),
-                        catalog_descriptor("l2d-int118", "Int118 Live2D", "live2d-zip", "/tmp/int118.zip")
+                        catalog_descriptor("l2d-int118", "Int118 Inochi2D", "inochi2d", "/tmp/int118.inp")
                     ]
                 }
             }),
@@ -273,7 +273,7 @@ async fn int_ws_display_model_list_empty_then_seeded_via_settings() {
     assert_eq!(models[0]["id"], "vrm-int118");
     assert_eq!(models[0]["format"], "vrm");
     assert_eq!(models[1]["id"], "l2d-int118");
-    assert_eq!(models[1]["format"], "live2d-zip");
+    assert_eq!(models[1]["format"], "inochi2d");
 
     // The persisted section round-trips the same catalog.
     let section = parsed_section(
@@ -351,7 +351,7 @@ async fn int_ws_display_model_catalog_patch_replaces_and_clears() {
                 "settings": {
                     "catalog": [
                         catalog_descriptor("m-one", "One", "vrm", "/tmp/one.vrm"),
-                        catalog_descriptor("m-two", "Two", "pmx-zip", "/tmp/two.zip")
+                        catalog_descriptor("m-two", "Two", "inochi2d", "/tmp/two.inp")
                     ]
                 }
             }),
@@ -367,7 +367,7 @@ async fn int_ws_display_model_catalog_patch_replaces_and_clears() {
             "settings.set",
             json!({
                 "section": "stage-model",
-                "settings": { "catalog": [catalog_descriptor("m-only", "Only", "spine-zip", "/tmp/only.zip")] }
+                "settings": { "catalog": [catalog_descriptor("m-only", "Only", "vrm", "/tmp/only.vrm")] }
             }),
         )
         .await;
@@ -375,7 +375,7 @@ async fn int_ws_display_model_catalog_patch_replaces_and_clears() {
     let models = after["models"].as_array().unwrap();
     assert_eq!(models.len(), 1);
     assert_eq!(models[0]["id"], "m-only");
-    assert_eq!(models[0]["format"], "spine-zip");
+    assert_eq!(models[0]["format"], "vrm");
 
     // Clearing the catalog empties the list.
     client

@@ -1083,12 +1083,12 @@ fn stage_model_selection_updates_id_and_preserves_unknown_keys() {
     let runtime = open(&paths);
     let saved = executor()
         .block_on(runtime.handle().update::<StageModelSettings>(|models| {
-            models.model_id = "preset-live2d-1".into();
+            models.model_id = "preset-vrm-2".into();
         }))
         .unwrap();
-    assert_eq!(saved.model_id, "preset-live2d-1");
+    assert_eq!(saved.model_id, "preset-vrm-2");
     let persisted = stored(&paths, StageModelSettings::KEY);
-    assert_eq!(persisted["modelId"], "preset-live2d-1");
+    assert_eq!(persisted["modelId"], "preset-vrm-2");
     assert_eq!(persisted["extra"], "keep-me");
     assert_eq!(persisted["scale"], 1.5);
     executor().block_on(runtime.shutdown()).unwrap();

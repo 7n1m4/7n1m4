@@ -162,7 +162,7 @@ fn local_check_reads_current_counts_and_timing_privately_without_notifying() {
     assert!(node(&retry, "about-health-error").is_none());
 
     press(&mut ui, "about-notices");
-    assert!(node(&ui.accessibility_json(), "about-distribution").is_some());
+    assert!(node(&ui.accessibility_json(), "about-inochi2d").is_some());
     ui.click("settings-back");
     assert_idle(&ui);
     check(&mut ui, "about-health-result");

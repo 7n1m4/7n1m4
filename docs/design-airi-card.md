@@ -39,15 +39,15 @@ background bindings), `cognition`, `heartbeats`, `dreamState`,
   (CCv3 via `exportToJSON`) + `models/` + optional `voices/`, `states/`,
   `memories/`. v1 (`format: "airi-character-card"`) stays clean CCv3 for
   upstream; v2 (`format: "airi-card-package"`) is fork-only multi-model. Built
-  with `jszip`. MMD and Tachie are **not** bundled (MMD split storage; Tachie
-  unsupported in this fork).
-- **Live snapshot**: PNG export composites a live VRM/Live2D preview into a
+  with `jszip`. Tachie portraits are **not** bundled. Live2D, Spine and MMD are
+  not avatars any more; see the [Open Avatar Stage](./design-vrm-only-build.md).
+- **Live snapshot**: PNG export composites a live VRM or Inochi2D preview into a
   fixed framed canvas.
 
 ## Related
 
 - Modular outfits & accessories: [`design-modular-outfits-system.md`](./design-modular-outfits-system.md)
-- Spine models: [`design-spine-model.md`](./design-spine-model.md)
+- Avatar formats: [`design-vrm-only-build.md`](./design-vrm-only-build.md)
 - Image journal storage: [`design-image-journal-storage.md`](./design-image-journal-storage.md)
 - Storage layer detail: [`data-catalog.md`](./data-catalog.md)
 

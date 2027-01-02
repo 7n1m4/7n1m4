@@ -9,8 +9,8 @@
 use anima_core::settings::{
     AudioDeviceSettings, CaptionsSettings, CardsSettings, ChatProviderSettings, ChatSettings,
     ConsciousnessSettings, ControlStripSettings, DatingSimSettings, FactorioSettings,
-    GeneralSettings, HearingSettings, Live2dSettings, MmdSettings, OnboardingSettings,
-    PositioningSettings, SettingsSection, SpeechSettings, SpineSettings, StageModelSettings,
+    GeneralSettings, HearingSettings, OnboardingSettings, PositioningSettings, SettingsSection,
+    SpeechSettings, StageModelSettings,
     StageWindowSettings, ThemeSettings, UserProfileSettings, VisionSettings,
 };
 use anima_core::SettingsStore;
@@ -115,9 +115,6 @@ public_sections!(
     StageModelSettings,
     StageWindowSettings,
     PositioningSettings,
-    SpineSettings,
-    MmdSettings,
-    Live2dSettings,
     AudioDeviceSettings,
     UserProfileSettings,
     ConsciousnessSettings,

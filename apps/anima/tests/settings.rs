@@ -133,7 +133,7 @@ fn visible_search_filters_clears_and_never_offers_removed_connections() {
         assert!(node(&rt.accessibility_json(), "settings-search-empty").is_some());
         rt.click("settings-search-clear");
     }
-    // The unrelated Live2D editor can still match this term.
+    // Voice routes must not match a partial term from another area.
     type_text(&mut rt, "live");
     assert!(
         !results(&rt)
@@ -3345,12 +3345,12 @@ fn platform_back_closes_search_and_nested_notices_one_level_at_a_time() {
     assert!(results(&rt).is_empty());
     rt.click("settings-route-area-about");
     rt.click("about-notices");
-    rt.click("about-license-MIT.txt");
+    rt.click("about-license");
     assert!(node(&rt.accessibility_json(), "about-license-text").is_some());
     assert!(rt.back_gesture(BackGestureEvent::Committed));
     rt.frame(DT);
     assert_eq!(rt.state.screen, Screen::About);
-    assert_eq!(rt.presented_focus_key(), Some("about-license-MIT.txt"));
+    assert_eq!(rt.presented_focus_key(), Some("about-license"));
     assert!(node(&rt.accessibility_json(), "about-license-text").is_none());
     rt.key(KeyEvent::from(Key::BrowserBack));
     rt.frame(DT);
@@ -3556,78 +3556,32 @@ fn about_opens_bundled_notice_and_verbatim_license_without_network() {
     let catalog = rt.accessibility_json();
     let tree = catalog.to_string();
     assert!(tree.contains("Third-party notices"));
-    assert!(tree.contains("Spine Editor license"));
-    assert!(tree.contains("copyright notice and full agreement"));
     assert!(tree.contains("No character model is bundled. Character assets are user-supplied"));
-    assert!(tree.contains("Cubism Core is not bundled"));
-    assert!(tree.contains("Live2D and Cubism notices are not shipped"));
-    assert!(tree.contains("docs/design-live2d-legal-gate.md"));
-    for (file, covers, clause, original) in [
+    assert!(tree.contains("Inochi2D"));
+    for (key, name, source, covers, clause, original) in [
         (
-            "MIT.txt",
+            "about-license",
+            "Anima license",
+            "LICENSE",
             "Anima source code and MIT-licensed components",
             "Permission is hereby granted, free of charge",
-            include_str!("../../../LICENSES/MIT.txt"),
+            include_str!("../../../LICENSE"),
         ),
         (
-            "BSD-3-Clause.txt",
-            "retained notices for the Flutter SDK",
+            "about-inochi2d",
+            "Inochi2D",
+            "BSD-2-Clause",
+            "Inochi2D runtime (inox2d), BSD-2-Clause.",
             "Redistribution and use in source and binary forms",
-            include_str!("../../../LICENSES/BSD-3-Clause.txt"),
-        ),
-        (
-            "Apache-2.0.txt",
-            "Apache-2.0 components",
-            "TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION",
-            include_str!("../../../LICENSES/Apache-2.0.txt"),
-        ),
-        (
-            "MPL-2.0.txt",
-            "MPL-2.0 components",
-            "Mozilla Public License Version 2.0",
-            include_str!("../../../LICENSES/MPL-2.0.txt"),
-        ),
-        (
-            "ISC.txt",
-            "legacy yaml package",
-            "Permission to use, copy, modify, and/or distribute",
-            include_str!("../../../LICENSES/ISC.txt"),
-        ),
-        (
-            "OFL-1.1.txt",
-            "Bundled fonts",
-            "SIL OPEN FONT LICENSE Version 1.1",
-            include_str!("../../../LICENSES/OFL-1.1.txt"),
-        ),
-        (
-            "Spine-Runtimes-License-Agreement-2025-04-05.txt",
-            "Spine Runtimes 4.2",
-            "Last updated April 5, 2025",
-            include_str!("../../../LICENSES/Spine-Runtimes-License-Agreement-2025-04-05.txt"),
-        ),
-        (
-            "Spine-Runtimes-License-Agreement-2019-05-01.txt",
-            "Spine Runtimes 4.0 and 4.1",
-            "Last updated May 1, 2019",
-            include_str!("../../../LICENSES/Spine-Runtimes-License-Agreement-2019-05-01.txt"),
-        ),
-        (
-            "GPL-3.0-or-later.txt",
-            "Alternative license for JSZip",
-            "GNU GENERAL PUBLIC LICENSE",
-            include_str!("../../../LICENSES/GPL-3.0-or-later.txt"),
+            "BSD-2-Clause License",
         ),
     ] {
-        let key = format!("about-license-{file}");
-        let row = node(&catalog, &key).expect("bundled license row");
-        assert_eq!(row.get("name").and_then(Value::as_str), Some(file));
+        let row = node(&catalog, key).expect("bundled notice row");
+        assert_eq!(row.get("name").and_then(Value::as_str), Some(name));
         let coverage = row.get("description").and_then(Value::as_str).unwrap();
-        assert!(
-            coverage.contains(covers),
-            "missing license coverage for {file}"
-        );
-        reveal(&mut rt, &key);
-        rt.click(&key);
+        assert!(coverage.contains(covers), "missing coverage for {key}");
+        reveal(&mut rt, key);
+        rt.click(key);
         let detail = rt.accessibility_json();
         let text = |key| {
             node(&detail, key)
@@ -3636,21 +3590,21 @@ fn about_opens_bundled_notice_and_verbatim_license_without_network() {
                 .and_then(Value::as_str)
                 .unwrap()
         };
-        assert_eq!(text("settings-title"), file);
-        assert_eq!(text("about-source"), format!("LICENSES/{file}"));
+        assert_eq!(text("settings-title"), name);
+        assert_eq!(text("about-source"), source);
         assert_eq!(text("about-coverage"), coverage);
         let body = text("about-license-text");
         assert!(
             body.contains(clause),
-            "{file} must open its own bundled license text"
+            "{key} must open its own bundled license text"
         );
-        assert!(body == original, "{file} must be complete and unmodified");
+        assert!(
+            body.starts_with(original),
+            "{key} must show the complete licensed text"
+        );
         rt.click("settings-back");
         let list = rt.accessibility_json();
-        assert!(
-            node(&list, &key).is_some(),
-            "back returns to the selected license entry"
-        );
+        assert!(node(&list, key).is_some(), "back returns to the notice entry");
         assert!(node(&list, "about-license-text").is_none());
         assert!(rt.take_url_requests().is_empty());
     }

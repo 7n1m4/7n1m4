@@ -522,9 +522,6 @@ settings_sections!(
     ("captions", anima_core::settings::CaptionsSettings),
     ("stage-window", anima_core::settings::StageWindowSettings),
     ("positioning", anima_core::settings::PositioningSettings),
-    ("spine", anima_core::settings::SpineSettings),
-    ("mmd", anima_core::settings::MmdSettings),
-    ("live2d", anima_core::settings::Live2dSettings),
     ("audio-device", anima_core::settings::AudioDeviceSettings),
     ("user-profile", anima_core::settings::UserProfileSettings),
     // B-H1 (wave60): no `local-llm` row. The core lane gates
@@ -4481,9 +4478,6 @@ mod tests {
             "captions",
             "stage-window",
             "positioning",
-            "spine",
-            "mmd",
-            "live2d",
             "audio-device",
             "user-profile",
             // No "local-llm": see the section-table comment (B-H1).

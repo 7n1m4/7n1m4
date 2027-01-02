@@ -15,7 +15,6 @@ members = [
   "crates/anima-speech",
   "crates/anima-local-llm",
   "crates/anima-mcp",
-  "crates/anima-mmd",
   "crates/anima-acp",
   "crates/anima-jsonrpc",
   "crates/anima-channel",
@@ -93,6 +92,7 @@ image = { version = "0.25", features = [
   "webp"
 ] }
 png = "0.17"
+inox2d = { git = "https://github.com/Inochi2D/inox2d", rev = "d4dd9dd7f16b775042cbda44370570abf9a8cf81" }
 
 # ONNX Runtime (anima-speech)
 ort = "2.0.0-rc.15"

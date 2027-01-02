@@ -75,7 +75,8 @@ void main() {
 
   setUp(() async {
     temp = await Directory.systemTemp.createTemp('w237-runtime-');
-    assetFile = File('${temp.path}/model.vrm')..writeAsBytesSync(<int>[1, 2, 3]);
+    assetFile = File('${temp.path}/model.vrm')
+      ..writeAsBytesSync(<int>[1, 2, 3]);
     backend = RecordingModelBackend(ModelKind.vrm);
     snapshots = <ModelStageSnapshot>[];
     runtime = makeRuntime();
@@ -105,19 +106,18 @@ void main() {
     // Default runtime was built with snapshots.add; swapping must detach it.
     runtime.setOnChanged(first.add);
     await runtime.load(DisplayModel.none);
-    expect(first.map((s) => s.status), <ModelStageStatus>[ModelStageStatus.none]);
+    expect(first.map((s) => s.status), <ModelStageStatus>[
+      ModelStageStatus.none,
+    ]);
     expect(snapshots, isEmpty);
 
     runtime.setOnChanged(second.add);
     await runtime.load(_vrm(assetFile.path));
-    expect(
-      second.map((s) => s.status),
-      <ModelStageStatus>[
-        ModelStageStatus.resolving,
-        ModelStageStatus.loading,
-        ModelStageStatus.ready,
-      ],
-    );
+    expect(second.map((s) => s.status), <ModelStageStatus>[
+      ModelStageStatus.resolving,
+      ModelStageStatus.loading,
+      ModelStageStatus.ready,
+    ]);
     expect(first, hasLength(1), reason: 'replaced callback must go silent');
 
     runtime.setOnChanged(null);
@@ -126,18 +126,27 @@ void main() {
     expect(runtime.snapshot.status, ModelStageStatus.none);
   });
 
-  test('loading ModelKind.none disposes the old handle, no resolving/backend', () async {
-    await runtime.load(_vrm(assetFile.path));
-    snapshots.clear();
+  test(
+    'loading ModelKind.none disposes the old handle, no resolving/backend',
+    () async {
+      await runtime.load(_vrm(assetFile.path));
+      snapshots.clear();
 
-    await runtime.load(DisplayModel.none);
+      await runtime.load(DisplayModel.none);
 
-    expect(snapshots.map((s) => s.status), <ModelStageStatus>[ModelStageStatus.none]);
-    expect(backend.disposed, hasLength(1));
-    expect(backend.loaded, hasLength(1), reason: 'none must not reach a backend');
-    expect(runtime.snapshot.handle, isNull);
-    expect(runtime.snapshot.asset, isNull);
-  });
+      expect(snapshots.map((s) => s.status), <ModelStageStatus>[
+        ModelStageStatus.none,
+      ]);
+      expect(backend.disposed, hasLength(1));
+      expect(
+        backend.loaded,
+        hasLength(1),
+        reason: 'none must not reach a backend',
+      );
+      expect(runtime.snapshot.handle, isNull);
+      expect(runtime.snapshot.asset, isNull);
+    },
+  );
 
   test('superseded during resolve: late asset never reaches backend', () async {
     final resolver = _GatedResolver(dir: temp)
@@ -162,11 +171,10 @@ void main() {
     expect(backend.loaded, isEmpty);
     expect(backend.disposed, isEmpty);
     expect(gated.snapshot.status, ModelStageStatus.none);
-    expect(
-      snapshots.map((s) => s.status),
-      <ModelStageStatus>[ModelStageStatus.resolving, ModelStageStatus.none],
-      reason: 'stale resolve must not publish loading/ready',
-    );
+    expect(snapshots.map((s) => s.status), <ModelStageStatus>[
+      ModelStageStatus.resolving,
+      ModelStageStatus.none,
+    ], reason: 'stale resolve must not publish loading/ready');
   });
 
   test('superseded resolver error does not publish failed', () async {
@@ -188,29 +196,32 @@ void main() {
     );
   });
 
-  test('sinks before ready are no-ops and consume no seq/elapsed state', () async {
-    // Nothing loaded yet: every sink must drop silently.
-    await runtime.lipSync(_frame(5));
-    await runtime.emotion(_cue(5));
-    await runtime.ambient(0.9, elapsed: const Duration(milliseconds: 100));
-    await runtime.setOptions(<String, dynamic>{'scale': 2});
+  test(
+    'sinks before ready are no-ops and consume no seq/elapsed state',
+    () async {
+      // Nothing loaded yet: every sink must drop silently.
+      await runtime.lipSync(_frame(5));
+      await runtime.emotion(_cue(5));
+      await runtime.ambient(0.9, elapsed: const Duration(milliseconds: 100));
+      await runtime.setOptions(<String, dynamic>{'scale': 2});
 
-    expect(backend.lipSyncWeights, isEmpty);
-    expect(backend.emotions, isEmpty);
-    expect(backend.ambientPhases, isEmpty);
-    expect(backend.optionsUpdates, isEmpty);
-    expect(runtime.snapshot.status, ModelStageStatus.none);
+      expect(backend.lipSyncWeights, isEmpty);
+      expect(backend.emotions, isEmpty);
+      expect(backend.ambientPhases, isEmpty);
+      expect(backend.optionsUpdates, isEmpty);
+      expect(runtime.snapshot.status, ModelStageStatus.none);
 
-    await runtime.load(_vrm(assetFile.path));
+      await runtime.load(_vrm(assetFile.path));
 
-    // Same seq/elapsed values are accepted now: they were not consumed above.
-    await runtime.lipSync(_frame(5));
-    await runtime.emotion(_cue(5));
-    await runtime.ambient(0.25, elapsed: const Duration(milliseconds: 16));
-    expect(backend.lipSyncWeights, hasLength(1));
-    expect(backend.emotions, hasLength(1));
-    expect(backend.ambientPhases, <double>[0.25]);
-  });
+      // Same seq/elapsed values are accepted now: they were not consumed above.
+      await runtime.lipSync(_frame(5));
+      await runtime.emotion(_cue(5));
+      await runtime.ambient(0.25, elapsed: const Duration(milliseconds: 16));
+      expect(backend.lipSyncWeights, hasLength(1));
+      expect(backend.emotions, hasLength(1));
+      expect(backend.ambientPhases, <double>[0.25]);
+    },
+  );
 
   test('sinks during gated load (loading, handle null) are dropped', () async {
     final entered = Completer<void>();
@@ -261,25 +272,28 @@ void main() {
     expect(runtime.snapshot.status, ModelStageStatus.none);
   });
 
-  test('ambient: same phase with larger elapsed is dropped, elapsed not consumed', () async {
-    await runtime.load(_vrm(assetFile.path));
+  test(
+    'ambient: same phase with larger elapsed is dropped, elapsed not consumed',
+    () async {
+      await runtime.load(_vrm(assetFile.path));
 
-    await runtime.ambient(0.25, elapsed: const Duration(milliseconds: 16));
-    // Phase unchanged: dropped even though elapsed advanced.
-    await runtime.ambient(0.25, elapsed: const Duration(milliseconds: 32));
-    expect(backend.ambientPhases, <double>[0.25]);
-    expect(runtime.snapshot.ambientElapsed, const Duration(milliseconds: 16));
+      await runtime.ambient(0.25, elapsed: const Duration(milliseconds: 16));
+      // Phase unchanged: dropped even though elapsed advanced.
+      await runtime.ambient(0.25, elapsed: const Duration(milliseconds: 32));
+      expect(backend.ambientPhases, <double>[0.25]);
+      expect(runtime.snapshot.ambientElapsed, const Duration(milliseconds: 16));
 
-    // Elapsed 24 > consumed 16, so a changed phase at 24ms is accepted.
-    await runtime.ambient(0.5, elapsed: const Duration(milliseconds: 24));
-    expect(backend.ambientPhases, <double>[0.25, 0.5]);
-    expect(runtime.snapshot.ambientElapsed, const Duration(milliseconds: 24));
+      // Elapsed 24 > consumed 16, so a changed phase at 24ms is accepted.
+      await runtime.ambient(0.5, elapsed: const Duration(milliseconds: 24));
+      expect(backend.ambientPhases, <double>[0.25, 0.5]);
+      expect(runtime.snapshot.ambientElapsed, const Duration(milliseconds: 24));
 
-    // Non-advancing elapsed is dropped even for a new phase.
-    await runtime.ambient(0.75, elapsed: const Duration(milliseconds: 24));
-    await runtime.ambient(0.75, elapsed: const Duration(milliseconds: 8));
-    expect(backend.ambientPhases, <double>[0.25, 0.5]);
-  });
+      // Non-advancing elapsed is dropped even for a new phase.
+      await runtime.ambient(0.75, elapsed: const Duration(milliseconds: 24));
+      await runtime.ambient(0.75, elapsed: const Duration(milliseconds: 8));
+      expect(backend.ambientPhases, <double>[0.25, 0.5]);
+    },
+  );
 
   test('wrong-actor lipSync does not consume its seq', () async {
     await runtime.load(_vrm(assetFile.path));
@@ -337,88 +351,102 @@ void main() {
     expect(backend.emotions.last.tag, 'surprised');
   });
 
+  test(
+    'load options forwarded verbatim; setOptions only while ready',
+    () async {
+      final opts = <String, dynamic>{'scale': 1.5, 'flipX': true};
+      await runtime.load(_vrm(assetFile.path), options: opts);
+      expect(backend.lastLoadOptions, same(opts));
 
-  test('load options forwarded verbatim; setOptions only while ready', () async {
-    final opts = <String, dynamic>{'scale': 1.5, 'flipX': true};
-    await runtime.load(_vrm(assetFile.path), options: opts);
-    expect(backend.lastLoadOptions, same(opts));
+      final update = <String, dynamic>{'scale': 2.0};
+      await runtime.setOptions(update);
+      expect(backend.optionsUpdates, hasLength(1));
+      expect(backend.optionsUpdates.single, same(update));
 
-    final update = <String, dynamic>{'scale': 2.0};
-    await runtime.setOptions(update);
-    expect(backend.optionsUpdates, hasLength(1));
-    expect(backend.optionsUpdates.single, same(update));
+      await runtime.clear();
+      await runtime.setOptions(<String, dynamic>{'scale': 3.0});
+      expect(
+        backend.optionsUpdates,
+        hasLength(1),
+        reason: 'cleared runtime must not forward',
+      );
+    },
+  );
 
-    await runtime.clear();
-    await runtime.setOptions(<String, dynamic>{'scale': 3.0});
-    expect(backend.optionsUpdates, hasLength(1), reason: 'cleared runtime must not forward');
-  });
+  test(
+    'backend throw publishes failed with the original error, then recovers',
+    () async {
+      backend.onLoad = (_) async => throw StateError('native boom');
+      await runtime.load(_vrm(assetFile.path));
 
-  test('backend throw publishes failed with the original error, then recovers', () async {
-    backend.onLoad = (_) async => throw StateError('native boom');
-    await runtime.load(_vrm(assetFile.path));
-
-    expect(
-      snapshots.map((s) => s.status),
-      <ModelStageStatus>[
+      expect(snapshots.map((s) => s.status), <ModelStageStatus>[
         ModelStageStatus.resolving,
         ModelStageStatus.loading,
         ModelStageStatus.failed,
-      ],
-    );
-    expect(runtime.snapshot.error, isA<StateError>());
-    expect((runtime.snapshot.error as StateError).message, 'native boom');
-    expect(runtime.snapshot.handle, isNull);
-    expect(backend.loaded, isEmpty);
+      ]);
+      expect(runtime.snapshot.error, isA<StateError>());
+      expect((runtime.snapshot.error as StateError).message, 'native boom');
+      expect(runtime.snapshot.handle, isNull);
+      expect(backend.loaded, isEmpty);
 
-    backend.onLoad = null;
-    snapshots.clear();
-    await runtime.load(_vrm(assetFile.path));
-    expect(runtime.snapshot.status, ModelStageStatus.ready);
-    expect(runtime.snapshot.error, isNull);
-  });
+      backend.onLoad = null;
+      snapshots.clear();
+      await runtime.load(_vrm(assetFile.path));
+      expect(runtime.snapshot.status, ModelStageStatus.ready);
+      expect(runtime.snapshot.error, isNull);
+    },
+  );
 
-  test('unregistered kind fails as unknown-kind after loading snapshot', () async {
-    final mmd = DisplayModel(
-      kind: ModelKind.mmd,
-      asset: ModelAssetRef(
-        kind: ModelKind.mmd,
-        source: 'file',
-        value: assetFile.path,
-      ),
-    );
-    await runtime.load(mmd);
+  test(
+    'unregistered kind fails as unknown-kind after loading snapshot',
+    () async {
+      final empty = makeRuntime(
+        backends: ModelBackendRegistry(<ModelKind, ModelBackend>{}),
+        onChanged: snapshots.add,
+      );
+      addTearDown(empty.dispose);
+      final vrm = DisplayModel(
+        kind: ModelKind.vrm,
+        asset: ModelAssetRef(
+          kind: ModelKind.vrm,
+          source: 'file',
+          value: assetFile.path,
+        ),
+      );
+      await empty.load(vrm);
 
-    expect(
-      snapshots.map((s) => s.status),
-      <ModelStageStatus>[
+      expect(snapshots.map((s) => s.status), <ModelStageStatus>[
         ModelStageStatus.resolving,
         ModelStageStatus.loading,
         ModelStageStatus.failed,
-      ],
-    );
-    final error = runtime.snapshot.error;
-    expect(error, isA<ModelBackendException>());
-    expect((error as ModelBackendException).code, 'unknown-kind');
-    expect(error.message, contains('mmd'));
-    expect(runtime.snapshot.handle, isNull);
-  });
+      ]);
+      final error = empty.snapshot.error;
+      expect(error, isA<ModelBackendException>());
+      expect((error as ModelBackendException).code, 'unknown-kind');
+      expect(error.message, contains('vrm'));
+      expect(empty.snapshot.handle, isNull);
+    },
+  );
 
-  test('lipSync preserves emotion and emotion preserves lipSyncWeight', () async {
-    await runtime.load(_vrm(assetFile.path));
-    final cue = _cue(3);
-    await runtime.emotion(cue);
-    await runtime.lipSync(_frame(3, level: 0.6));
+  test(
+    'lipSync preserves emotion and emotion preserves lipSyncWeight',
+    () async {
+      await runtime.load(_vrm(assetFile.path));
+      final cue = _cue(3);
+      await runtime.emotion(cue);
+      await runtime.lipSync(_frame(3, level: 0.6));
 
-    expect(runtime.snapshot.emotion, cue);
-    expect(runtime.snapshot.lipSyncWeight, 0.6);
-    expect(runtime.snapshot.asset, isNotNull);
-    expect(runtime.snapshot.handle, isNotNull);
+      expect(runtime.snapshot.emotion, cue);
+      expect(runtime.snapshot.lipSyncWeight, 0.6);
+      expect(runtime.snapshot.asset, isNotNull);
+      expect(runtime.snapshot.handle, isNotNull);
 
-    final cue2 = _cue(4, 'sad');
-    await runtime.emotion(cue2);
-    expect(runtime.snapshot.emotion, cue2);
-    expect(runtime.snapshot.lipSyncWeight, 0.6);
-  });
+      final cue2 = _cue(4, 'sad');
+      await runtime.emotion(cue2);
+      expect(runtime.snapshot.emotion, cue2);
+      expect(runtime.snapshot.lipSyncWeight, 0.6);
+    },
+  );
 
   test('dispose clears like clear and is idempotent', () async {
     await runtime.load(_vrm(assetFile.path));
@@ -427,7 +455,11 @@ void main() {
     expect(backend.disposed, hasLength(1));
 
     await runtime.dispose();
-    expect(backend.disposed, hasLength(1), reason: 'second dispose must not re-dispose');
+    expect(
+      backend.disposed,
+      hasLength(1),
+      reason: 'second dispose must not re-dispose',
+    );
 
     await runtime.lipSync(_frame(1));
     expect(backend.lipSyncWeights, isEmpty);

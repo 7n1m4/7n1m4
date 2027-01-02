@@ -26,7 +26,7 @@ _CPP_TEST = re.compile(r"(?:Test\w*|test_\w+)")
 # absorb replacement crates into the legacy denominator as the app evolves.
 _RUST_BASELINE_CRATES = (
     "anima-store", "anima-llm", "anima-core", "anima-render", "anima-stt",
-    "anima-speech", "anima-local-llm", "anima-mcp", "anima-mmd", "anima-acp",
+    "anima-speech", "anima-local-llm", "anima-mcp", "anima-acp",
     "anima-jsonrpc", "anima-channel", "anima-daemon", "anima-a11y",
 )
 # The provider validation tests followed their shared values out of anima-channel.

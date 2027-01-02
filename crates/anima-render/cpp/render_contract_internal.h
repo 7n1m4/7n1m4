@@ -16,33 +16,11 @@
 #include <unordered_map>
 #include <vector>
 
-struct airi_spine_session;
-
-// Owned by the session. The draw view lasts until the next collection and
-// reuses its storage as animated attachments appear and disappear.
-struct SpineFrame {
-    std::vector<airi_render_vertex> vertices;
-    std::vector<uint32_t> indices;
-    std::vector<airi_render_draw> draws;
-};
-const SpineFrame &collectSpineFrame(airi_spine_session *session);
-
-int32_t airi_live2d_output(airi_render_backend *backend, airi_render_handle handle,
-                           float delta_seconds, airi_render_page *out_page);
-
-/// One loaded model's slot. Exactly one of `session` (Spine) or `vrm` (VRM) is
-/// populated, chosen by the backend's kind; the sink fields are shared because
-/// the frozen getters read them for every kind.
+/// One loaded model's slot. The `vrm` pointer is the per-model bookkeeping the
+/// VRM backend owns; the sink fields are shared because the frozen getters
+/// read them back.
 struct ModelEntry {
-    airi_spine_session *session = nullptr;
     void *vrm = nullptr;
-    /// Rust-side MMD renderer instance (kind == AIRI_RENDER_KIND_MMD).
-    void *mmd = nullptr;
-    /// CPU Spine rasterizer output (Rust `AnimaSpineRaster *`, Spine only).
-    void *spine_raster = nullptr;
-    float spine_render_scale = 1.0f;
-    bool spine_idle_enabled = true;
-    std::string spine_page_name;
     /// Platform texture ids: one per page, in page order.
     std::vector<uint32_t> texture_ids;
     std::string motion_name;
@@ -67,8 +45,6 @@ struct airi_render_backend {
     void (*release_texture)(void *, uint32_t) = nullptr;
     void *ctx = nullptr;
     void *vrm = nullptr;
-    /// Rust-side MMD renderer instance (kind == AIRI_RENDER_KIND_MMD).
-    void *mmd = nullptr;
     std::string lastError;
     uint64_t nextId = 1;
     std::unordered_map<uint64_t, ModelEntry> models;

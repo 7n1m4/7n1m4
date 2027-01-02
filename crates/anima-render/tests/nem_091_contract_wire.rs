@@ -184,7 +184,7 @@ fn contract_json_has_no_unknown_methods_or_args() {
 /// The channel prefix builds each frozen per-kind channel name.
 #[test]
 fn channel_prefix_builds_frozen_channels_for_each_kind() {
-    for kind in ["vrm", "spine", "mmd", "live2d"] {
+    for kind in ["vrm", "inochi2d"] {
         let channel = format!("{}{kind}", wire::CHANNEL_PREFIX);
         assert_eq!(
             channel,

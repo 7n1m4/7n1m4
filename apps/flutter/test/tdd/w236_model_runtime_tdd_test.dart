@@ -24,8 +24,8 @@ void main() {
     test('each non-null blocker is unavailable', () {
       for (final blocker in ModelRuntimeBlocker.values) {
         final info = ModelRuntimeInfo(
-          kind: ModelKind.live2d,
-          channelName: 'chan/live2d',
+          kind: ModelKind.vrm,
+          channelName: 'chan/vrm',
           licenseNote: 'note',
           blocker: blocker,
         );
@@ -34,24 +34,19 @@ void main() {
       }
     });
 
-    test('blocker enum has exactly the two shipped values in order', () {
-      expect(
-        ModelRuntimeBlocker.values.map((b) => b.name).toList(),
-        <String>['missingRuntime', 'cubismLicense'],
-      );
+    test('blocker enum has exactly the one shipped value', () {
+      expect(ModelRuntimeBlocker.values.map((b) => b.name).toList(), <String>[
+        'missingRuntime',
+      ]);
     });
   });
 
   group('kModelRuntimes registry', () {
-    test('contains the four renderable kinds once each, in declared order', () {
+    test('contains the one renderable kind, VRM', () {
       expect(kModelRuntimes.map((i) => i.kind).toList(), <ModelKind>[
         ModelKind.vrm,
-        ModelKind.spine,
-        ModelKind.mmd,
-        ModelKind.live2d,
       ]);
-      expect(kModelRuntimes, hasLength(4));
-      expect(kModelRuntimes.map((i) => i.kind).toSet(), hasLength(4));
+      expect(kModelRuntimes, hasLength(1));
       expect(
         kModelRuntimes.map((i) => i.kind),
         isNot(contains(ModelKind.none)),
@@ -61,9 +56,6 @@ void main() {
     test('channel names are the frozen native contract per kind', () {
       const expected = <ModelKind, String>{
         ModelKind.vrm: 'org.moeru.airi/anima/model/vrm',
-        ModelKind.spine: 'org.moeru.airi/anima/model/spine',
-        ModelKind.mmd: 'org.moeru.airi/anima/model/mmd',
-        ModelKind.live2d: 'org.moeru.airi/anima/model/live2d',
       };
       for (final entry in expected.entries) {
         expect(runtimeFor(entry.key).channelName, entry.value);
@@ -81,17 +73,10 @@ void main() {
         expect(info.isAvailable, isTrue, reason: info.kind.name);
         expect(info.licenseNote, isNotEmpty, reason: info.kind.name);
       }
-      expect(runtimeFor(ModelKind.vrm).licenseNote,
-          contains('no model is bundled'));
-      expect(runtimeFor(ModelKind.spine).licenseNote,
-          contains('Spine Runtimes License'));
-      expect(runtimeFor(ModelKind.spine).licenseNote,
-          contains('must match the editor export'));
-      expect(runtimeFor(ModelKind.mmd).licenseNote,
-          contains('redistribution-restricted'));
-      final live2d = runtimeFor(ModelKind.live2d).licenseNote;
-      expect(live2d, contains('user-fetched C++ Cubism SDK'));
-      expect(live2d, contains('never committed or bundled'));
+      expect(
+        runtimeFor(ModelKind.vrm).licenseNote,
+        contains('no model is bundled'),
+      );
     });
 
     test('registry list is const / not growable by callers', () {
@@ -115,25 +100,10 @@ void main() {
     });
   });
 
-  group('kLive2DLegalGateNote', () {
-    test('states maintainer, terms, and never-committed clauses', () {
-      const note = kLive2DLegalGateNote;
-      expect(note, contains('maintainer records legal/release approval'));
-      expect(note, contains('3D ships first'));
-      expect(note, contains('user fetches the Cubism Core from Live2D'));
-      expect(note, contains('after accepting the terms'));
-      expect(note, contains('never committed'));
-      expect(note, contains('never committed or bundled'));
-    });
-  });
-
   group('supportedModelKinds defaults by platform', () {
-    test('linux default lists all four in registry order', () {
+    test('linux default lists only VRM', () {
       expect(supportedModelKinds(TargetPlatform.linux), <ModelKind>[
         ModelKind.vrm,
-        ModelKind.spine,
-        ModelKind.mmd,
-        ModelKind.live2d,
       ]);
     });
 
@@ -150,28 +120,23 @@ void main() {
           isEmpty,
           reason: '${platform.name} registers no native renderer',
         );
-        for (final kind in <ModelKind>[
-          ModelKind.vrm,
-          ModelKind.spine,
-          ModelKind.mmd,
-          ModelKind.live2d,
-          ModelKind.none,
-        ]) {
-          expect(modelKindSupported(platform, kind), isFalse,
-              reason: '${platform.name}/${kind.name}');
+        for (final kind in <ModelKind>[ModelKind.vrm, ModelKind.none]) {
+          expect(
+            modelKindSupported(platform, kind),
+            isFalse,
+            reason: '${platform.name}/${kind.name}',
+          );
         }
       }
     });
 
-    test('linux supports each renderable kind but never none', () {
-      for (final kind in <ModelKind>[
-        ModelKind.vrm,
-        ModelKind.spine,
-        ModelKind.mmd,
-        ModelKind.live2d,
-      ]) {
-        expect(modelKindSupported(TargetPlatform.linux, kind), isTrue,
-            reason: kind.name);
+    test('linux supports VRM but never none', () {
+      for (final kind in <ModelKind>[ModelKind.vrm]) {
+        expect(
+          modelKindSupported(TargetPlatform.linux, kind),
+          isTrue,
+          reason: kind.name,
+        );
       }
       expect(modelKindSupported(TargetPlatform.linux, ModelKind.none), isFalse);
     });
@@ -179,40 +144,45 @@ void main() {
 
   group('supportedModelKinds registeredKinds override', () {
     test('override wins over platform default on any platform', () {
-      const onlySpine = <ModelKind>{ModelKind.spine};
       expect(
-        supportedModelKinds(TargetPlatform.android,
-            registeredKinds: onlySpine),
-        <ModelKind>[ModelKind.spine],
+        supportedModelKinds(
+          TargetPlatform.android,
+          registeredKinds: const <ModelKind>{ModelKind.vrm},
+        ),
+        <ModelKind>[ModelKind.vrm],
       );
       expect(
-        supportedModelKinds(TargetPlatform.linux,
-            registeredKinds: const <ModelKind>{}),
+        supportedModelKinds(
+          TargetPlatform.linux,
+          registeredKinds: const <ModelKind>{},
+        ),
         isEmpty,
       );
       expect(
-        modelKindSupported(TargetPlatform.windows, ModelKind.mmd,
-            registeredKinds: const <ModelKind>{ModelKind.mmd}),
+        modelKindSupported(
+          TargetPlatform.windows,
+          ModelKind.vrm,
+          registeredKinds: const <ModelKind>{ModelKind.vrm},
+        ),
         isTrue,
       );
       expect(
-        modelKindSupported(TargetPlatform.linux, ModelKind.vrm,
-            registeredKinds: const <ModelKind>{ModelKind.spine}),
+        modelKindSupported(
+          TargetPlatform.linux,
+          ModelKind.vrm,
+          registeredKinds: const <ModelKind>{ModelKind.tachie},
+        ),
         isFalse,
       );
     });
 
-    test('result follows registry order, not the override set order', () {
-      // Set literal inserts live2d first; registry order emits vrm first.
+    test('a kind with no runtime entry never surfaces from an override', () {
       expect(
         supportedModelKinds(
           TargetPlatform.linux,
-          registeredKinds: const <ModelKind>{
-            ModelKind.live2d,
-            ModelKind.vrm,
-          },
+          registeredKinds: const <ModelKind>{ModelKind.tachie, ModelKind.vrm},
         ),
-        <ModelKind>[ModelKind.vrm, ModelKind.live2d],
+        <ModelKind>[ModelKind.vrm],
       );
     });
 
@@ -234,23 +204,13 @@ void main() {
       );
     });
 
-    test('override with all kinds preserves full registry order', () {
+    test('override with all kinds still surfaces only VRM', () {
       expect(
         supportedModelKinds(
           TargetPlatform.iOS,
-          registeredKinds: const <ModelKind>{
-            ModelKind.live2d,
-            ModelKind.mmd,
-            ModelKind.spine,
-            ModelKind.vrm,
-          },
+          registeredKinds: const <ModelKind>{ModelKind.tachie, ModelKind.vrm},
         ),
-        <ModelKind>[
-          ModelKind.vrm,
-          ModelKind.spine,
-          ModelKind.mmd,
-          ModelKind.live2d,
-        ],
+        <ModelKind>[ModelKind.vrm],
       );
     });
 
@@ -266,8 +226,11 @@ void main() {
     test('empty override on linux hides even available kinds', () {
       for (final kind in ModelKind.values) {
         expect(
-          modelKindSupported(TargetPlatform.linux, kind,
-              registeredKinds: const <ModelKind>{}),
+          modelKindSupported(
+            TargetPlatform.linux,
+            kind,
+            registeredKinds: const <ModelKind>{},
+          ),
           isFalse,
           reason: kind.name,
         );

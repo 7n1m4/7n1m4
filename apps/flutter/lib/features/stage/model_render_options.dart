@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 
 // Pure, fail-soft parsers for the daemon-backed model render settings
-// (`settings/spine`, `settings/mmd`, `settings/live2d`,
-// `settings/positioning`). Defaults and clamps mirror
+// (`settings/positioning`; the retired `settings/spine`, `settings/mmd` and
+// `settings/live2d` sections are gone). Defaults and clamps mirror
 // `AvatarModelSettingsEditor` and the `anima-core` settings structs; any
 // missing or wrongly-typed value falls back to the daemon default instead
 // of failing the load.
@@ -65,18 +65,14 @@ class ModelRenderConfig {
   final ModelPlacement placement;
 
   /// Frame-rate cap (`0` = unlimited); also carried inside [nativeOptions]
-  /// under `maxFps`/`live2dMaxFps` for the method-channel backend.
+  /// under `maxFps` for the method-channel backend.
   final int maxFps;
 }
 
 /// The `settingsGet` section holding [kind]'s render options, or null for
-/// kinds without one (VRM placement still comes from `positioning`).
-String? settingsSectionForKind(ModelKind kind) => switch (kind) {
-  ModelKind.spine => 'spine',
-  ModelKind.mmd => 'mmd',
-  ModelKind.live2d => 'live2d',
-  _ => null,
-};
+/// kinds without one. VRM has no render section; its placement comes from
+/// `positioning`.
+String? settingsSectionForKind(ModelKind kind) => null;
 
 Object? _positioningRaw(
   Map<String, dynamic>? positioningJson,
@@ -92,91 +88,6 @@ Object? _positioningRaw(
 ModelPlacement _parsePlacement(Map<String, dynamic>? json, String? modelKey) =>
     ModelPlacement.parse(_positioningRaw(json, modelKey));
 
-/// Parse `settings/spine` + `settings/positioning` for [modelKey].
-///
-/// Placement precedence (R3): `positioning.models[modelKey]` wins, then
-/// Spine's own `scalePos`, then identity.
-ModelRenderConfig parseSpineOptions(
-  Map<String, dynamic>? spineJson,
-  Map<String, dynamic>? positioningJson, {
-  String? modelKey,
-}) {
-  final maxFps = _clampInt(spineJson?['maxFps'], 0, 120, 0);
-  final placementRaw =
-      _positioningRaw(positioningJson, modelKey) ?? spineJson?['scalePos'];
-  return ModelRenderConfig(
-    nativeOptions: <String, dynamic>{
-      'maxFps': maxFps,
-      'renderScale': _clampDouble(spineJson?['renderScale'], 0.1, 4.0, 1.0),
-      'mixDuration': _clampDouble(spineJson?['mixDuration'], 0.0, 60.0, 0.2),
-      'animationSpeed': _clampDouble(
-        spineJson?['animationSpeed'],
-        0.0,
-        16.0,
-        1.0,
-      ),
-      'idleAnimationEnabled': _boolOr(spineJson?['idleAnimationEnabled'], true),
-    },
-    placement: ModelPlacement.parse(placementRaw),
-    maxFps: maxFps,
-  );
-}
-
-/// Parse `settings/mmd` + `settings/positioning` for [modelKey].
-ModelRenderConfig parseMmdOptions(
-  Map<String, dynamic>? mmdJson,
-  Map<String, dynamic>? positioningJson, {
-  String? modelKey,
-}) {
-  return ModelRenderConfig(
-    nativeOptions: <String, dynamic>{
-      'mmdIdleAnimationEnabled': _boolOr(
-        mmdJson?['mmdIdleAnimationEnabled'],
-        true,
-      ),
-      'mmdRenderScale': _clampDouble(mmdJson?['mmdRenderScale'], 0.1, 4.0, 1.0),
-    },
-    placement: _parsePlacement(positioningJson, modelKey),
-    maxFps: 0,
-  );
-}
-
-/// Parse `settings/live2d` + `settings/positioning` for [modelKey].
-ModelRenderConfig parseLive2dOptions(
-  Map<String, dynamic>? live2dJson,
-  Map<String, dynamic>? positioningJson, {
-  String? modelKey,
-}) {
-  final maxFps = _clampInt(live2dJson?['live2dMaxFps'], 0, 120, 0);
-  return ModelRenderConfig(
-    nativeOptions: <String, dynamic>{
-      'live2dDisableFocus': _boolOr(live2dJson?['live2dDisableFocus'], false),
-      'live2dFollowSpeed': _clampDouble(
-        live2dJson?['live2dFollowSpeed'],
-        0.0,
-        1.0,
-        0.5,
-      ),
-      'live2dIdleAnimationEnabled': _boolOr(
-        live2dJson?['live2dIdleAnimationEnabled'],
-        true,
-      ),
-      'live2dAutoBlinkEnabled': _boolOr(
-        live2dJson?['live2dAutoBlinkEnabled'],
-        true,
-      ),
-      'live2dForceAutoBlinkEnabled': _boolOr(
-        live2dJson?['live2dForceAutoBlinkEnabled'],
-        false,
-      ),
-      'live2dShadowEnabled': _boolOr(live2dJson?['live2dShadowEnabled'], true),
-      'live2dMaxFps': maxFps,
-    },
-    placement: _parsePlacement(positioningJson, modelKey),
-    maxFps: maxFps,
-  );
-}
-
 /// Placement from `settings/positioning` alone (VRM has no render section
 /// but still respects `positioning.models[modelKey]`).
 ModelPlacement parseVrmPlacement(
@@ -190,10 +101,3 @@ double _clampDouble(Object? value, double min, double max, double fallback) {
   }
   return fallback;
 }
-
-int _clampInt(Object? value, int min, int max, int fallback) {
-  if (value is num && value.isFinite) return value.toInt().clamp(min, max);
-  return fallback;
-}
-
-bool _boolOr(Object? value, bool fallback) => value is bool ? value : fallback;

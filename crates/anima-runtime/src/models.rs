@@ -51,11 +51,8 @@ pub enum ModelImportError {
     /// The originating user action was dismissed before committing.
     #[error("The model selection was cancelled.")]
     Cancelled,
-    /// A single provider grant cannot supply neighbouring model files.
-    #[error("This file needs companion assets. Choose a self-contained model ZIP or a single portrait image instead.")]
-    BundleRequired,
     /// The file extension does not match the requested display format.
-    #[error("Choose a matching VRM, model ZIP or portrait image.")]
+    #[error("Choose a matching VRM, Inochi2D or portrait image.")]
     Unsupported,
     /// The provider advertised or delivered too many bytes.
     #[error("This file is too large. Choose an image up to 64 MiB or a model up to 256 MiB.")]
@@ -76,19 +73,25 @@ impl From<RuntimeError> for ModelImportError {
 
 fn limit(kind: &str, extension: &str) -> Result<u64, ModelImportError> {
     match (kind, extension) {
-        ("vrm", "vrm") | ("live2d" | "spine" | "mmd", "zip") => Ok(256 * 1024 * 1024),
+        ("vrm", "vrm") | ("inochi2d", "inp" | "inx") => Ok(256 * 1024 * 1024),
         ("tachie", "png" | "jpg" | "jpeg" | "webp") => Ok(64 * 1024 * 1024),
-        (_, "json" | "pmx" | "pmd") => Err(ModelImportError::BundleRequired),
         _ => Err(ModelImportError::Unsupported),
+    }
+}
+
+/// Retired Live2D preset IDs resolve to the VRM preset on read. Storage keeps
+/// the authored value until an explicit save.
+pub(crate) fn canonical_model_id(id: &str) -> &str {
+    match id {
+        "preset-live2d-1" | "preset-live2d-2" => "preset-vrm-1",
+        _ => id,
     }
 }
 
 fn catalog_format(kind: &str) -> Result<CatalogFormat, ModelImportError> {
     match kind {
         "vrm" => Ok(CatalogFormat::Vrm),
-        "live2d" => Ok(CatalogFormat::Live2dZip),
-        "spine" => Ok(CatalogFormat::SpineZip),
-        "mmd" => Ok(CatalogFormat::PmxZip),
+        "inochi2d" => Ok(CatalogFormat::Inochi2d),
         _ => Err(ModelImportError::Unsupported),
     }
 }
@@ -324,7 +327,7 @@ fn imported_path(support: &Path, name: &str, max: u64) -> Result<PathBuf, Runtim
 const MISSING_FILE: &str = "The model file does not exist on this device.";
 const OFFLINE_MODEL: &str = "This model is not available offline. Choose a local model file.";
 const INVALID_MODEL: &str =
-    "The selected model is not valid. Choose a VRM, Live2D, Spine, MMD or portrait file.";
+    "The selected model is not valid. Choose a VRM, Inochi2D or portrait file.";
 
 /// A remote reference is only a cache identity. It never authorizes a download.
 pub fn valid_remote(value: &str) -> bool {
@@ -498,17 +501,13 @@ pub struct ModelEntry {
 
 impl ModelEntry {
     /// Format families for browsing the local catalog.
-    pub const FORMAT_LABELS: [&'static str; 4] = ["VRM", "Live2D", "Spine", "MMD"];
+    pub const FORMAT_LABELS: [&'static str; 2] = ["VRM", "Inochi2D"];
 
-    /// Family shown in the catalog, including directory and archive variants.
+    /// Family shown in the catalog.
     pub fn format_label(&self) -> &'static str {
         match self.format {
             CatalogFormat::Vrm => Self::FORMAT_LABELS[0],
-            CatalogFormat::Live2dZip | CatalogFormat::Live2dDirectory => Self::FORMAT_LABELS[1],
-            CatalogFormat::SpineZip => Self::FORMAT_LABELS[2],
-            CatalogFormat::PmxZip | CatalogFormat::PmxDirectory | CatalogFormat::Pmd => {
-                Self::FORMAT_LABELS[3]
-            }
+            CatalogFormat::Inochi2d => Self::FORMAT_LABELS[1],
         }
     }
 }
@@ -541,15 +540,9 @@ impl ModelTarget {
         self.format == CatalogFormat::Vrm
     }
 
-    /// Whether this VRM or MMD descriptor can store editable aura bindings.
+    /// Whether this VRM or Inochi2D descriptor can store editable aura bindings.
     pub fn supports_vfx(&self) -> bool {
-        matches!(
-            self.format,
-            CatalogFormat::Vrm
-                | CatalogFormat::PmxZip
-                | CatalogFormat::PmxDirectory
-                | CatalogFormat::Pmd
-        )
+        matches!(self.format, CatalogFormat::Vrm | CatalogFormat::Inochi2d)
     }
 }
 
@@ -946,9 +939,7 @@ fn availability(paths: &crate::ProfilePaths, model: &CatalogDescriptor) -> Model
     } else if file.starts_with(MODEL_ASSET_PREFIX) {
         let kind = match model.format {
             CatalogFormat::Vrm => "vrm",
-            CatalogFormat::Live2dZip | CatalogFormat::Live2dDirectory => "live2d",
-            CatalogFormat::SpineZip => "spine",
-            CatalogFormat::PmxZip | CatalogFormat::PmxDirectory | CatalogFormat::Pmd => "mmd",
+            CatalogFormat::Inochi2d => "inochi2d",
         };
         if imported_reference(kind, file)
             .and_then(|(name, max)| imported_path(&paths.support, name, max))
@@ -1535,7 +1526,7 @@ mod tests {
         let handle = h.clone();
         let import = tokio::spawn(async move {
             handle
-                .import_card_model(target, "spine", "zip", op, move || {
+                .import_card_model(target, "inochi2d", "inp", op, move || {
                     let zip = include_bytes!("../../../assets/test-models/synthetic/synthetic.zip");
                     Ok((None, Document(std::io::Cursor::new(&zip[..]), Some(staged))))
                 })
@@ -1571,8 +1562,8 @@ mod tests {
         let zip = include_bytes!("../../../assets/test-models/synthetic/synthetic.zip");
         h.import_card_model(
             card.id.clone(),
-            "spine",
-            "ZIP",
+            "inochi2d",
+            "INP",
             ModelImport::default(),
             move || Ok((None, &zip[..])),
         )
@@ -1583,21 +1574,21 @@ mod tests {
         let h = reopened.handle();
         let saved: serde_json::Value =
             serde_json::from_str(&h.export_card(&card.id).await.unwrap()).unwrap();
-        let reference = saved["extensions"]["airi"]["spine"]["file"]
+        let reference = saved["extensions"]["airi"]["inochi2d"]["file"]
             .as_str()
             .unwrap();
-        let path = h.model_asset_path("spine", reference).await.unwrap();
+        let path = h.model_asset_path("inochi2d", reference).await.unwrap();
         assert_eq!(path.parent(), Some(root.as_path()));
         assert_eq!(fs::read(&path).unwrap(), zip.as_slice());
         assert!(h.model_asset_path("tachie", reference).await.is_err());
         let redirected = reference.replace(MODEL_ASSET_PREFIX, "model-asset:../models/");
-        assert!(h.model_asset_path("spine", &redirected).await.is_err());
+        assert!(h.model_asset_path("inochi2d", &redirected).await.is_err());
         #[cfg(unix)]
         {
-            let outside = temp.path().join("redirect.zip");
+            let outside = temp.path().join("redirect.inp");
             fs::rename(&path, &outside).unwrap();
             std::os::unix::fs::symlink(&outside, &path).unwrap();
-            assert!(h.model_asset_path("spine", reference).await.is_err());
+            assert!(h.model_asset_path("inochi2d", reference).await.is_err());
         }
         reopened.shutdown().await.unwrap();
     }

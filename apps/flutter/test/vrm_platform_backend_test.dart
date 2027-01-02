@@ -56,7 +56,8 @@ Map<String, String> _declaredPluginClasses() {
   for (var i = 0; i < lines.length; i++) {
     final os = RegExp(r'^ {6}(linux|windows|macos):\s*$').firstMatch(lines[i]);
     if (os == null) continue;
-    final pluginClass = RegExp(r'^\s*pluginClass:\s*(\S+)').firstMatch(lines[i + 1]);
+    final pluginClass = RegExp(r'^\s*pluginClass:\s*(\S+)')
+        .firstMatch(lines[i + 1]);
     if (pluginClass == null) continue;
     declared[os.group(1)!] = pluginClass.group(1)!;
   }
@@ -70,7 +71,7 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   test('every stage kind has exactly one channel under the frozen prefix', () {
-    const kinds = <String>['vrm', 'spine', 'mmd', 'live2d'];
+    const kinds = <String>['vrm'];
     final channels = kinds
         .map((kind) => '$kAnimaRenderChannelPrefix$kind')
         .toList();
@@ -90,35 +91,44 @@ void main() {
     }
   });
 
-  test('the Linux host reaches the plugin through the generated registrant', () {
-    final pubspec = _read('packages/flutter_anima_render/pubspec.yaml');
-    final registrant = _read('apps/flutter/linux/flutter/generated_plugin_registrant.cc');
-    final pluginClass = _declaredPluginClasses()['linux'];
-    expect(pluginClass, isNotNull);
-    expect(
-      registrant,
-      contains('#include <flutter_anima_render/flutter_anima_render_plugin.h>'),
-    );
-    expect(registrant, contains('flutter_anima_render_plugin_register_with_registrar'));
-    expect(pubspec, contains('linux:\n        pluginClass: $pluginClass'));
-  });
+  test(
+    'the Linux host reaches the plugin through the generated registrant',
+    () {
+      final pubspec = _read('packages/flutter_anima_render/pubspec.yaml');
+      final registrant = _read(
+        'apps/flutter/linux/flutter/generated_plugin_registrant.cc',
+      );
+      final pluginClass = _declaredPluginClasses()['linux'];
+      expect(pluginClass, isNotNull);
+      expect(
+        registrant,
+        contains(
+          '#include <flutter_anima_render/flutter_anima_render_plugin.h>',
+        ),
+      );
+      expect(
+        registrant,
+        contains('flutter_anima_render_plugin_register_with_registrar'),
+      );
+      expect(pubspec, contains('linux:\n        pluginClass: $pluginClass'));
+    },
+  );
 
   test('hosts without the plugin are not advertised as model renderers', () {
     final declared = _declaredPluginClasses();
     expect(declared.keys.toSet(), <String>{'linux'});
 
-    final windowsPlugin = _read('apps/flutter/windows/flutter/generated_plugins.cmake');
+    final windowsPlugin = _read(
+      'apps/flutter/windows/flutter/generated_plugins.cmake',
+    );
     expect(windowsPlugin, isNot(contains('flutter_anima_render')));
 
-    final macosRegistrant = _read('apps/flutter/macos/Flutter/GeneratedPluginRegistrant.swift');
+    final macosRegistrant = _read(
+      'apps/flutter/macos/Flutter/GeneratedPluginRegistrant.swift',
+    );
     expect(macosRegistrant, isNot(contains('FlutterAnimaRenderPlugin')));
 
-    for (final kind in <ModelKind>[
-      ModelKind.vrm,
-      ModelKind.live2d,
-      ModelKind.mmd,
-      ModelKind.spine,
-    ]) {
+    for (final kind in ModelKind.values) {
       expect(
         modelKindSupported(TargetPlatform.macOS, kind),
         isFalse,
@@ -152,8 +162,11 @@ void main() {
     await expectLater(
       backend.load(asset),
       throwsA(
-        isA<ModelBackendException>()
-            .having((e) => e.code, 'code', 'runtime-unavailable'),
+        isA<ModelBackendException>().having(
+          (e) => e.code,
+          'code',
+          'runtime-unavailable',
+        ),
       ),
     );
   });
@@ -169,7 +182,10 @@ void main() {
     // registered by the GTK plugin shell, and answered by the frozen method set.
     expect(controllerSource, contains('"org.moeru.airi/anima/model/"'));
     expect(controllerSource, contains('return "vrm";'));
-    expect(pluginSource, contains('register_kind(self, anima::ModelKind::kVrm)'));
+    expect(
+      pluginSource,
+      contains('register_kind(self, anima::ModelKind::kVrm)'),
+    );
     for (final method in <String>[
       'load',
       'setLipSync',
@@ -207,22 +223,9 @@ void main() {
   });
 
   test('only kinds with a registered platform backend are advertised', () {
-    const linuxChannels = <String>{
-      'org.moeru.airi/anima/model/vrm',
-      'org.moeru.airi/anima/model/spine',
-      'org.moeru.airi/anima/model/mmd',
-      'org.moeru.airi/anima/model/live2d',
-    };
+    const linuxChannels = <String>{'org.moeru.airi/anima/model/vrm'};
     final advertised = supportedModelKinds(TargetPlatform.linux);
-    expect(
-      advertised.toSet(),
-      <ModelKind>{
-        ModelKind.vrm,
-        ModelKind.spine,
-        ModelKind.mmd,
-        ModelKind.live2d,
-      },
-    );
+    expect(advertised.toSet(), <ModelKind>{ModelKind.vrm});
 
     for (final kind in advertised) {
       expect(linuxChannels, contains(runtimeFor(kind).channelName));
@@ -230,87 +233,93 @@ void main() {
     }
   });
 
-  test('a platform that mints the output id hands it to the stage handle', () async {
-    const channelName = '${kAnimaRenderChannelPrefix}vrm-minted';
-    const channel = MethodChannel(channelName);
-    final minted = <int>[];
-    final released = <int>[];
-    var nextTexture = 100;
-    final messenger = TestWidgetsFlutterBinding.instance.defaultBinaryMessenger;
-    messenger.setMockMethodCallHandler(channel, (call) async {
-      if (call.method == 'load') {
-        // `load` mints one id per decoded page plus one for the output
-        // surface the stage paints; every id comes from the platform.
-        final textureId = nextTexture;
-        nextTexture += 17;
-        minted.add(textureId);
-        return <String, dynamic>{'handle': 'vrm-1', 'textureId': textureId};
-      }
-      if (call.method == 'dispose') {
-        released.add(minted.removeLast());
-      }
-      return null;
-    });
-    addTearDown(() {
-      messenger.setMockMethodCallHandler(channel, null);
-      channel.setMethodCallHandler(null);
-    });
+  test(
+    'a platform that mints the output id hands it to the stage handle',
+    () async {
+      const channelName = '${kAnimaRenderChannelPrefix}vrm-minted';
+      const channel = MethodChannel(channelName);
+      final minted = <int>[];
+      final released = <int>[];
+      var nextTexture = 100;
+      final messenger =
+          TestWidgetsFlutterBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'load') {
+          // `load` mints one id per decoded page plus one for the output
+          // surface the stage paints; every id comes from the platform.
+          final textureId = nextTexture;
+          nextTexture += 17;
+          minted.add(textureId);
+          return <String, dynamic>{'handle': 'vrm-1', 'textureId': textureId};
+        }
+        if (call.method == 'dispose') {
+          released.add(minted.removeLast());
+        }
+        return null;
+      });
+      addTearDown(() {
+        messenger.setMockMethodCallHandler(channel, null);
+        channel.setMethodCallHandler(null);
+      });
 
-    final backend = MethodChannelModelBackend(
-      ModelKind.vrm,
-      channelName,
-      channel: channel,
-    );
-    const asset = ResolvedModelAsset(
-      path: '/models/AvatarSample_A.vrm',
-      source: 'file',
-      originalValue: '/models/AvatarSample_A.vrm',
-      fingerprint: 'synthetic',
-      byteLength: 1,
-    );
-    final handle = await backend.load(asset);
-    expect(minted, <int>[100]);
-    expect(handle.textureId, 100);
-    await backend.dispose(handle);
-    expect(minted, isEmpty);
-    expect(released, <int>[100]);
-  });
+      final backend = MethodChannelModelBackend(
+        ModelKind.vrm,
+        channelName,
+        channel: channel,
+      );
+      const asset = ResolvedModelAsset(
+        path: '/models/AvatarSample_A.vrm',
+        source: 'file',
+        originalValue: '/models/AvatarSample_A.vrm',
+        fingerprint: 'synthetic',
+        byteLength: 1,
+      );
+      final handle = await backend.load(asset);
+      expect(minted, <int>[100]);
+      expect(handle.textureId, 100);
+      await backend.dispose(handle);
+      expect(minted, isEmpty);
+      expect(released, <int>[100]);
+    },
+  );
 
-  test('platform onLoadProgress calls reach the backend loadProgress stream', () async {
-    const channelName = '${kAnimaRenderChannelPrefix}vrm';
-    final backend = MethodChannelModelBackend(
-      ModelKind.vrm,
-      channelName,
-      channel: const MethodChannel(channelName),
-    );
-    final events = <ModelLoadProgress>[];
-    final sub = backend.loadProgress.listen(events.add);
-    addTearDown(sub.cancel);
+  test(
+    'platform onLoadProgress calls reach the backend loadProgress stream',
+    () async {
+      const channelName = '${kAnimaRenderChannelPrefix}vrm';
+      final backend = MethodChannelModelBackend(
+        ModelKind.vrm,
+        channelName,
+        channel: const MethodChannel(channelName),
+      );
+      final events = <ModelLoadProgress>[];
+      final sub = backend.loadProgress.listen(events.add);
+      addTearDown(sub.cancel);
 
-    final messenger =
-        TestWidgetsFlutterBinding.instance.defaultBinaryMessenger;
-    await messenger.handlePlatformMessage(
-      channelName,
-      const StandardMethodCodec().encodeMethodCall(
-        const MethodCall('onLoadProgress', <String, dynamic>{
-          'path': '/models/AvatarSample_A.vrm',
-          'stage': 'texture',
-          'detail': '512x1024',
-        }),
-      ),
-      (_) {},
-    );
-    await Future<void>.delayed(Duration.zero);
+      final messenger =
+          TestWidgetsFlutterBinding.instance.defaultBinaryMessenger;
+      await messenger.handlePlatformMessage(
+        channelName,
+        const StandardMethodCodec().encodeMethodCall(
+          const MethodCall('onLoadProgress', <String, dynamic>{
+            'path': '/models/AvatarSample_A.vrm',
+            'stage': 'texture',
+            'detail': '512x1024',
+          }),
+        ),
+        (_) {},
+      );
+      await Future<void>.delayed(Duration.zero);
 
-    expect(events, hasLength(1));
-    expect(events.single.label, 'AvatarSample_A.vrm · texture 512x1024');
-  });
+      expect(events, hasLength(1));
+      expect(events.single.label, 'AvatarSample_A.vrm · texture 512x1024');
+    },
+  );
 
   test('backend load rejects a platform reply with no usable handle', () async {
     const channelName = '${kAnimaRenderChannelPrefix}vrm-invalid-handle';
     const channel = MethodChannel(channelName);
-    final messenger =
-        TestWidgetsFlutterBinding.instance.defaultBinaryMessenger;
+    final messenger = TestWidgetsFlutterBinding.instance.defaultBinaryMessenger;
     addTearDown(() async {
       messenger.setMockMethodCallHandler(channel, null);
       channel.setMethodCallHandler(null);
@@ -334,15 +343,15 @@ void main() {
       <String, dynamic>{'handle': '', 'textureId': 7},
       <String, dynamic>{'handle': 7, 'textureId': 7},
     ]) {
-      messenger.setMockMethodCallHandler(
-        channel,
-        (call) async => reply,
-      );
+      messenger.setMockMethodCallHandler(channel, (call) async => reply);
       await expectLater(
         backend.load(asset),
         throwsA(
-          isA<ModelBackendException>()
-              .having((e) => e.code, 'code', 'invalid-handle'),
+          isA<ModelBackendException>().having(
+            (e) => e.code,
+            'code',
+            'invalid-handle',
+          ),
         ),
       );
     }
@@ -354,20 +363,17 @@ void main() {
       <String, dynamic>{'handle': 'vrm-1'},
       <String, dynamic>{'handle': 'vrm-1', 'textureId': null},
       <String, dynamic>{'handle': 'vrm-1', 'textureId': '7'},
-      <String, dynamic>{
-        'handle': 'vrm-1',
-        'textureId': kAnimaRenderNoTexture,
-      },
+      <String, dynamic>{'handle': 'vrm-1', 'textureId': kAnimaRenderNoTexture},
     ]) {
-      messenger.setMockMethodCallHandler(
-        channel,
-        (call) async => reply,
-      );
+      messenger.setMockMethodCallHandler(channel, (call) async => reply);
       await expectLater(
         backend.load(asset),
         throwsA(
-          isA<ModelBackendException>()
-              .having((e) => e.code, 'code', 'invalid-texture'),
+          isA<ModelBackendException>().having(
+            (e) => e.code,
+            'code',
+            'invalid-texture',
+          ),
         ),
       );
     }

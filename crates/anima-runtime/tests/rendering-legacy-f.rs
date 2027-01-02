@@ -260,12 +260,13 @@ async fn catalog_entries_keep_format_aliases_and_fields() {
         }))
         .unwrap(),
         serde_json::from_value(json!({
-            "id": "live2d-2", "name": "Live2 Two", "format": "live2d-zip",
+            "id": "inochi-2", "name": "Inochi Two", "format": "inochi2d",
             "source": "url", "file": "", "url": "https://example.invalid/l2"
         }))
         .unwrap(),
+        // A retired renderer format still reads as VRM, never as an error.
         serde_json::from_value(json!({
-            "id": "pmd-3", "name": "Pmd Three", "format": "pmd",
+            "id": "legacy-3", "name": "Legacy Three", "format": "pmd",
             "source": "file", "file": "/models/pmd-3.pmd", "url": ""
         }))
         .unwrap(),
@@ -273,7 +274,7 @@ async fn catalog_entries_keep_format_aliases_and_fields() {
 
     handle
         .update::<StageModelSettings>(move |models| {
-            models.model_id = "live2d-2".into();
+            models.model_id = "inochi-2".into();
             models.catalog = entries;
         })
         .await
@@ -282,8 +283,8 @@ async fn catalog_entries_keep_format_aliases_and_fields() {
     let saved = handle.settings::<StageModelSettings>().await.unwrap();
     assert_eq!(saved.catalog.len(), 3);
     assert_eq!(saved.catalog[0].format, CatalogFormat::Vrm);
-    assert_eq!(saved.catalog[1].format, CatalogFormat::Live2dZip);
-    assert_eq!(saved.catalog[2].format, CatalogFormat::Pmd);
+    assert_eq!(saved.catalog[1].format, CatalogFormat::Inochi2d);
+    assert_eq!(saved.catalog[2].format, CatalogFormat::Vrm);
 
     // Filtering by format keeps only matching entries (the runtime keeps the
     // whole catalog; the client owns the filter UI).
@@ -292,8 +293,9 @@ async fn catalog_entries_keep_format_aliases_and_fields() {
         .iter()
         .filter(|entry| entry.format == CatalogFormat::Vrm)
         .collect();
-    assert_eq!(vrm_only.len(), 1);
+    assert_eq!(vrm_only.len(), 2);
     assert_eq!(vrm_only[0].id, "vrm-1");
+    assert_eq!(vrm_only[1].id, "legacy-3");
     runtime.shutdown().await.unwrap();
 }
 

@@ -19,18 +19,15 @@ use super::frame::RenderFrame;
 /// Which model format a backend renders.
 ///
 /// The numeric values are the frozen wire `ModelKind` indices used by the Dart
-/// side (`vrm == 0`, `spine == 1`, `mmd == 2`, `live2d == 3`); do not reorder.
+/// side (`vrm == 0`, `inochi2d == 4`); indices 1-3 are reserved and never
+/// reused.
 #[repr(i32)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BackendKind {
     /// glTF/VRM 3D.
     Vrm = 0,
-    /// Spine 2D.
-    Spine = 1,
-    /// MMD (PMX/VMD) 3D.
-    Mmd = 2,
-    /// Live2D 2D (behind the Cubism licensing gate).
-    Live2d = 3,
+    /// Inochi2D 2D (Inox2D).
+    Inochi2D = 4,
 }
 
 impl BackendKind {
@@ -39,9 +36,7 @@ impl BackendKind {
     pub fn from_wire(value: i32) -> Option<Self> {
         match value {
             0 => Some(BackendKind::Vrm),
-            1 => Some(BackendKind::Spine),
-            2 => Some(BackendKind::Mmd),
-            3 => Some(BackendKind::Live2d),
+            4 => Some(BackendKind::Inochi2D),
             _ => None,
         }
     }
@@ -248,9 +243,7 @@ mod tdd_w149_tests {
     fn backend_kind_wire_round_trip_for_every_variant() {
         let cases = [
             (BackendKind::Vrm, 0),
-            (BackendKind::Spine, 1),
-            (BackendKind::Mmd, 2),
-            (BackendKind::Live2d, 3),
+            (BackendKind::Inochi2D, 4),
         ];
         for (kind, wire) in cases {
             assert_eq!(kind.to_wire(), wire, "to_wire mismatch for {kind:?}");
@@ -264,19 +257,15 @@ mod tdd_w149_tests {
     }
 
     #[test]
-    fn backend_kind_wire_indices_are_distinct_and_contiguous() {
-        let wires = [
-            BackendKind::Vrm.to_wire(),
-            BackendKind::Spine.to_wire(),
-            BackendKind::Mmd.to_wire(),
-            BackendKind::Live2d.to_wire(),
-        ];
-        assert_eq!(wires, [0, 1, 2, 3]);
+    fn backend_kind_wire_indices_are_distinct_and_keep_reserved_slots() {
+        // 1-3 stay reserved: the wire values are never renumbered or reused.
+        let wires = [BackendKind::Vrm.to_wire(), BackendKind::Inochi2D.to_wire()];
+        assert_eq!(wires, [0, 4]);
     }
 
     #[test]
-    fn backend_kind_from_wire_rejects_negative_and_large_values() {
-        for invalid in [-1, -2, -100, i32::MIN, 4, 5, 100, i32::MAX] {
+    fn backend_kind_from_wire_rejects_reserved_and_unknown_values() {
+        for invalid in [-1, -2, 1, 2, 3, 5, 100, i32::MIN, i32::MAX] {
             assert_eq!(
                 BackendKind::from_wire(invalid),
                 None,
@@ -287,17 +276,17 @@ mod tdd_w149_tests {
 
     #[test]
     fn backend_kind_from_wire_boundary_values() {
-        // Just inside the valid range decodes; just outside does not.
         assert_eq!(BackendKind::from_wire(0), Some(BackendKind::Vrm));
-        assert_eq!(BackendKind::from_wire(3), Some(BackendKind::Live2d));
+        assert_eq!(BackendKind::from_wire(4), Some(BackendKind::Inochi2D));
         assert_eq!(BackendKind::from_wire(-1), None);
-        assert_eq!(BackendKind::from_wire(4), None);
+        assert_eq!(BackendKind::from_wire(3), None);
+        assert_eq!(BackendKind::from_wire(5), None);
     }
 
     #[test]
     fn default_is_available_is_true_and_kind_is_reported() {
-        let backend = StubBackend::new(BackendKind::Mmd);
-        assert_eq!(backend.kind(), BackendKind::Mmd);
+        let backend = StubBackend::new(BackendKind::Inochi2D);
+        assert_eq!(backend.kind(), BackendKind::Inochi2D);
         assert!(backend.is_available());
     }
 
@@ -316,16 +305,16 @@ mod tdd_w149_tests {
 
     #[test]
     fn default_load_with_options_delegates_to_load() {
-        let mut backend = StubBackend::new(BackendKind::Spine);
+        let mut backend = StubBackend::new(BackendKind::Vrm);
         let (loaded, frame) = backend
-            .load_with_options("models/hero.spine", Some("{\"scale\":2}"))
+            .load_with_options("models/hero.vrm", Some("{\"scale\":2}"))
             .expect("default load_with_options must delegate to load");
         assert_eq!(loaded, handle(1));
-        assert_eq!(backend.loaded_paths, ["models/hero.spine"]);
+        assert_eq!(backend.loaded_paths, ["models/hero.vrm"]);
         assert_eq!(frame, RenderFrame::default());
         // None options must also delegate (backend defaults).
         let (second, _) = backend
-            .load_with_options("models/other.spine", None)
+            .load_with_options("models/other.vrm", None)
             .expect("load_with_options(None) must delegate to load");
         assert_eq!(second, handle(2));
         assert_eq!(backend.loaded_paths.len(), 2);
@@ -333,12 +322,12 @@ mod tdd_w149_tests {
 
     #[test]
     fn default_set_options_is_noop_ok() {
-        let mut backend = StubBackend::new(BackendKind::Live2d);
+        let mut backend = StubBackend::new(BackendKind::Vrm);
         backend
             .set_options(handle(3), "{\"anything\":true}")
             .expect("default set_options must be Ok(())");
         assert!(backend.loaded_paths.is_empty());
-        assert_eq!(backend.kind(), BackendKind::Live2d);
+        assert_eq!(backend.kind(), BackendKind::Vrm);
     }
 
     #[test]

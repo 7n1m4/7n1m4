@@ -21,7 +21,7 @@
 
 use anima_store::{Database, SettingsRepo};
 use anyhow::Result;
-use serde::{de::DeserializeOwned, Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, de::DeserializeOwned};
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -1001,7 +1001,7 @@ fn default_head_tethered_caption_follow_strength() -> f64 {
 /// `stores/settings/captions.ts`, which deliberately keeps them outside the
 /// daemon bridge. The Rust section carries them so a client can later own
 /// them without changing the wire shape. Head-tethered *rendering* stays
-/// client-local (native Live2D head tracking); the daemon only persists the
+/// client-local (native VRM head tracking); the daemon only persists the
 /// numbers.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1030,7 +1030,7 @@ pub struct CaptionsSettings {
     /// Monotonic trigger used by clients to reset the caption panel; `0` means none.
     #[serde(default)]
     pub reset_trigger: u64,
-    /// Enable the in-scene head-tethered caption plank (Live2D-only MVP).
+    /// Enable the in-scene head-tethered caption plank (VRM head anchor).
     #[serde(default)]
     pub head_tethered_caption_enabled: bool,
     /// Pixel offset of the head-tethered plank from the head anchor.
@@ -1095,7 +1095,7 @@ impl SettingsSection for StageWindowSettings {
 
 /// Model placement on the stage (`{x, y, scale}`).
 ///
-/// Shared by [`PositioningSettings::models`] and [`SpineSettings::scale_pos`].
+/// Shared by [`PositioningSettings::models`].
 /// `x`/`y` are stage-space offsets; `scale` is a unitless multiplier.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -1107,7 +1107,6 @@ pub struct PositionScale {
     #[serde(default)]
     pub y: f64,
     /// Scale multiplier (1.0 == 100%).
-    #[serde(default = "default_one")]
     pub scale: f64,
 }
 
@@ -1155,10 +1154,6 @@ impl<'de> Deserialize<'de> for PositionScale {
     }
 }
 
-fn default_one() -> f64 {
-    1.0
-}
-
 /// Positioning settings (`settings/positioning`).
 ///
 /// Maps the Electron key `settings/positioning/models` — a map of model id
@@ -1174,150 +1169,6 @@ pub struct PositioningSettings {
 
 impl SettingsSection for PositioningSettings {
     const KEY: &'static str = "settings/positioning";
-}
-
-// ============================================================================
-// Spine
-// ============================================================================
-
-/// Spine settings (`settings/spine`).
-///
-/// Maps the Electron keys `settings/spine/max-fps`, `settings/spine/render-scale`,
-/// `settings/spine/default-mix`, `settings/spine/idle-enabled`. `animation_speed`
-/// and `scale_pos` are persisted here for the desktop port (the Electron app kept
-/// `animationSpeed` in the runtime spine store and placement in the positioning
-/// store; the pages edit them alongside the other spine knobs).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SpineSettings {
-    /// Maximum render frames per second; 0 means unlimited.
-    #[serde(default)]
-    pub max_fps: u32,
-    /// Render scale multiplier (device-pixel-ratio style).
-    #[serde(default = "default_one")]
-    pub render_scale: f64,
-    /// Default mix (crossfade) duration in seconds when switching animations.
-    #[serde(default = "default_spine_mix_duration")]
-    pub mix_duration: f64,
-    /// Playback speed multiplier for animations.
-    #[serde(default = "default_one")]
-    pub animation_speed: f64,
-    /// Whether the idle animation loop is enabled.
-    #[serde(default = "default_true")]
-    pub idle_animation_enabled: bool,
-    /// Placement of the spine model on the stage.
-    #[serde(default)]
-    pub scale_pos: PositionScale,
-}
-
-impl Default for SpineSettings {
-    fn default() -> Self {
-        Self {
-            max_fps: 0,
-            render_scale: 1.0,
-            mix_duration: default_spine_mix_duration(),
-            animation_speed: 1.0,
-            idle_animation_enabled: true,
-            scale_pos: PositionScale::default(),
-        }
-    }
-}
-
-fn default_spine_mix_duration() -> f64 {
-    0.2
-}
-
-impl SettingsSection for SpineSettings {
-    const KEY: &'static str = "settings/spine";
-}
-
-// ============================================================================
-// MMD
-// ============================================================================
-
-/// MMD settings (`settings/mmd`).
-///
-/// Maps the Electron keys `settings/mmd/idle-enabled` and `settings/mmd/render-scale`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct MmdSettings {
-    /// Whether the idle animation loop is enabled.
-    #[serde(default = "default_true")]
-    pub mmd_idle_animation_enabled: bool,
-    /// Render scale multiplier.
-    #[serde(default = "default_one")]
-    pub mmd_render_scale: f64,
-}
-
-impl Default for MmdSettings {
-    fn default() -> Self {
-        Self {
-            mmd_idle_animation_enabled: true,
-            mmd_render_scale: 1.0,
-        }
-    }
-}
-
-impl SettingsSection for MmdSettings {
-    const KEY: &'static str = "settings/mmd";
-}
-
-// ============================================================================
-// Live2D
-// ============================================================================
-
-/// Live2D settings (`settings/live2d`).
-///
-/// Maps the Electron keys `settings/live2d/disable-focus`,
-/// `settings/live2d/follow-speed`, `settings/live2d/idle-animation-enabled`,
-/// `settings/live2d/auto-blink-enabled`, `settings/live2d/force-auto-blink-enabled`,
-/// `settings/live2d/shadow-enabled`, and `settings/live2d/max-fps`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Live2dSettings {
-    /// Disable the focus (eye/head tracking) behavior.
-    #[serde(default)]
-    pub live2d_disable_focus: bool,
-    /// Follow speed for eye/head tracking (0.0–1.0).
-    #[serde(default = "default_live2d_follow_speed")]
-    pub live2d_follow_speed: f64,
-    /// Whether the idle animation loop is enabled.
-    #[serde(default = "default_true")]
-    pub live2d_idle_animation_enabled: bool,
-    /// Whether auto-blink is enabled.
-    #[serde(default = "default_true")]
-    pub live2d_auto_blink_enabled: bool,
-    /// Force auto-blink even when the model ships its own blink motion.
-    #[serde(default)]
-    pub live2d_force_auto_blink_enabled: bool,
-    /// Whether the drop shadow is rendered.
-    #[serde(default = "default_true")]
-    pub live2d_shadow_enabled: bool,
-    /// Maximum render frames per second; 0 means unlimited.
-    #[serde(default)]
-    pub live2d_max_fps: u32,
-}
-
-impl Default for Live2dSettings {
-    fn default() -> Self {
-        Self {
-            live2d_disable_focus: false,
-            live2d_follow_speed: default_live2d_follow_speed(),
-            live2d_idle_animation_enabled: true,
-            live2d_auto_blink_enabled: true,
-            live2d_force_auto_blink_enabled: false,
-            live2d_shadow_enabled: true,
-            live2d_max_fps: 0,
-        }
-    }
-}
-
-fn default_live2d_follow_speed() -> f64 {
-    0.5
-}
-
-impl SettingsSection for Live2dSettings {
-    const KEY: &'static str = "settings/live2d";
 }
 
 // ============================================================================
@@ -2311,6 +2162,13 @@ fn normalize_onboarding_draft(draft: &mut serde_json::Value) {
             map.remove(key);
         }
     }
+    // Retired Live2D vessel presets resolve to the VRM preset in memory; the
+    // saved row keeps the authored ID until an explicit save.
+    if let Some(id) = map.get_mut("vesselDisplayModelId") {
+        if matches!(id.as_str(), Some("preset-live2d-1" | "preset-live2d-2")) {
+            *id = "preset-vrm-1".into();
+        }
+    }
     if !map
         .get("pacingPreset")
         .is_some_and(serde_json::Value::is_string)
@@ -2799,14 +2657,18 @@ mod tests {
         );
 
         assert!(result.is_err());
-        assert!(store
-            .load_opt::<serde_json::Value>("settings/chat")
-            .unwrap()
-            .is_none());
-        assert!(store
-            .load_opt::<serde_json::Value>("settings/theme")
-            .unwrap()
-            .is_none());
+        assert!(
+            store
+                .load_opt::<serde_json::Value>("settings/chat")
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            store
+                .load_opt::<serde_json::Value>("settings/theme")
+                .unwrap()
+                .is_none()
+        );
         assert!(matches!(
             rx.try_recv(),
             Err(broadcast::error::TryRecvError::Empty)
@@ -2832,10 +2694,12 @@ mod tests {
             Ok(CoreEvent::SettingsChanged { key }) => assert_eq!(key, "settings/chat"),
             other => panic!("expected SettingsChanged for settings/chat, got {other:?}"),
         }
-        assert!(store
-            .load_opt::<serde_json::Value>("settings/chat")
-            .unwrap()
-            .is_none());
+        assert!(
+            store
+                .load_opt::<serde_json::Value>("settings/chat")
+                .unwrap()
+                .is_none()
+        );
 
         // Deleting an absent key removes nothing and emits nothing.
         assert!(!store.delete("settings/chat").unwrap());
@@ -2941,18 +2805,24 @@ mod tests {
                 .map(|d| d.id)
                 .collect::<Vec<_>>(),
         );
-        assert!(strip
-            .buttons
-            .iter()
-            .all(|button| !button.id.starts_with("gemini-")));
-        assert!(strip
-            .buttons
-            .iter()
-            .any(|button| button.id == "mic" && button.enabled));
-        assert!(strip
-            .buttons
-            .iter()
-            .any(|button| button.id == "actor-selfies" && !button.enabled));
+        assert!(
+            strip
+                .buttons
+                .iter()
+                .all(|button| !button.id.starts_with("gemini-"))
+        );
+        assert!(
+            strip
+                .buttons
+                .iter()
+                .any(|button| button.id == "mic" && button.enabled)
+        );
+        assert!(
+            strip
+                .buttons
+                .iter()
+                .any(|button| button.id == "actor-selfies" && !button.enabled)
+        );
 
         // Wire format uses the Electron literals.
         let json = serde_json::to_value(&strip).unwrap();
@@ -2968,7 +2838,7 @@ mod tests {
 
     #[test]
     fn damaged_dock_stays_reachable_without_granting_an_editor_write() {
-        use serde_json::{json, Map, Value};
+        use serde_json::{Map, Value, json};
 
         let dir = tempdir().unwrap();
         let (store, _rx) = store_and_rx(open_db(&dir));
@@ -3283,18 +3153,12 @@ mod tests {
         let dir = tempdir().unwrap();
         let (store, _rx) = store_and_rx(open_db(&dir));
         for key in [
-            "settings/spine",
-            "settings/mmd",
-            "settings/live2d",
             "settings/positioning",
             "settings/audio-device",
             "settings/user-profile",
         ] {
             store.save(key, &serde_json::json!({})).unwrap();
         }
-        assert_eq!(SpineSettings::KEY, "settings/spine");
-        assert_eq!(MmdSettings::KEY, "settings/mmd");
-        assert_eq!(Live2dSettings::KEY, "settings/live2d");
         assert_eq!(PositioningSettings::KEY, "settings/positioning");
         assert_eq!(AudioDeviceSettings::KEY, "settings/audio-device");
         assert_eq!(UserProfileSettings::KEY, "settings/user-profile");
@@ -3312,37 +3176,6 @@ mod tests {
             assert_eq!(local_llm.gpu_layers, 0);
             assert_eq!(local_llm.model_path, "");
         }
-
-        let spine = store.load_section::<SpineSettings>().unwrap();
-        assert_eq!(spine, SpineSettings::default());
-        assert_eq!(spine.max_fps, 0);
-        assert_eq!(spine.render_scale, 1.0);
-        assert_eq!(spine.mix_duration, 0.2);
-        assert_eq!(spine.animation_speed, 1.0);
-        assert!(spine.idle_animation_enabled);
-        assert_eq!(
-            spine.scale_pos,
-            PositionScale {
-                x: 0.0,
-                y: 0.0,
-                scale: 1.0
-            }
-        );
-
-        let mmd = store.load_section::<MmdSettings>().unwrap();
-        assert_eq!(mmd, MmdSettings::default());
-        assert!(mmd.mmd_idle_animation_enabled);
-        assert_eq!(mmd.mmd_render_scale, 1.0);
-
-        let live2d = store.load_section::<Live2dSettings>().unwrap();
-        assert_eq!(live2d, Live2dSettings::default());
-        assert!(!live2d.live2d_disable_focus);
-        assert_eq!(live2d.live2d_follow_speed, 0.5);
-        assert!(live2d.live2d_idle_animation_enabled);
-        assert!(live2d.live2d_auto_blink_enabled);
-        assert!(!live2d.live2d_force_auto_blink_enabled);
-        assert!(live2d.live2d_shadow_enabled);
-        assert_eq!(live2d.live2d_max_fps, 0);
 
         let positioning = store.load_section::<PositioningSettings>().unwrap();
         assert_eq!(positioning, PositioningSettings::default());
@@ -3371,20 +3204,6 @@ mod tests {
         let audio = store.load_section::<AudioDeviceSettings>().unwrap();
         assert_eq!(audio.selected_input_device, "mic-1");
         assert!(!audio.input_enabled);
-        store
-            .save(
-                "settings/spine",
-                &serde_json::json!({"scalePos":{"y":-12.0}}),
-            )
-            .unwrap();
-        assert_eq!(
-            store.load_section::<SpineSettings>().unwrap().scale_pos,
-            PositionScale {
-                x: 0.0,
-                y: -12.0,
-                scale: 1.0
-            }
-        );
     }
 
     #[test]
@@ -3419,61 +3238,6 @@ mod tests {
         let dir = tempdir().unwrap();
         let db = open_db(&dir);
         let (store, _rx) = store_and_rx(db);
-
-        let spine = SpineSettings {
-            max_fps: 60,
-            render_scale: 2.0,
-            mix_duration: 0.35,
-            animation_speed: 1.5,
-            idle_animation_enabled: false,
-            scale_pos: PositionScale {
-                x: 10.0,
-                y: -20.0,
-                scale: 1.25,
-            },
-        };
-        check(
-            &store,
-            "settings/spine",
-            &spine,
-            json!({
-                "maxFps":60, "renderScale":2.0, "mixDuration":0.35, "animationSpeed":1.5,
-                "idleAnimationEnabled":false, "scalePos":{"x":10.0,"y":-20.0,"scale":1.25}
-            }),
-        );
-
-        let mmd = MmdSettings {
-            mmd_idle_animation_enabled: false,
-            mmd_render_scale: 2.0,
-        };
-        check(
-            &store,
-            "settings/mmd",
-            &mmd,
-            json!({
-                "mmdIdleAnimationEnabled":false, "mmdRenderScale":2.0
-            }),
-        );
-
-        let live2d = Live2dSettings {
-            live2d_disable_focus: true,
-            live2d_follow_speed: 0.9,
-            live2d_idle_animation_enabled: false,
-            live2d_auto_blink_enabled: false,
-            live2d_force_auto_blink_enabled: true,
-            live2d_shadow_enabled: false,
-            live2d_max_fps: 30,
-        };
-        check(
-            &store,
-            "settings/live2d",
-            &live2d,
-            json!({
-                "live2dDisableFocus":true, "live2dFollowSpeed":0.9, "live2dIdleAnimationEnabled":false,
-                "live2dAutoBlinkEnabled":false, "live2dForceAutoBlinkEnabled":true,
-                "live2dShadowEnabled":false, "live2dMaxFps":30
-            }),
-        );
 
         let positioning = PositioningSettings {
             models: HashMap::from([
@@ -3542,15 +3306,6 @@ mod tests {
         let (store, _rx) = store_and_rx(db);
 
         store
-            .save("settings/spine", &serde_json::json!({ "maxFps": 30 }))
-            .unwrap();
-        let spine = store.load_section::<SpineSettings>().unwrap();
-        assert_eq!(spine.max_fps, 30);
-        assert_eq!(spine.render_scale, 1.0);
-        assert_eq!(spine.mix_duration, 0.2);
-        assert!(spine.idle_animation_enabled);
-
-        store
             .save(
                 "settings/user-profile",
                 &serde_json::json!({ "name": "Grace" }),
@@ -3611,9 +3366,11 @@ mod tests {
         assert!(!vision.witness_enabled);
         assert!(vision.respect_schedule);
         assert!(vision.prompt_shim.contains("vision-capable stand-in"));
-        assert!(vision
-            .prompt_shim_forward
-            .contains("objective image analysis model"));
+        assert!(
+            vision
+                .prompt_shim_forward
+                .contains("objective image analysis model")
+        );
         assert!(vision.witness_prompt.contains("Carefully observe"));
 
         // Wire keys stay camelCase; enum literals match the Vue store values.
@@ -3838,14 +3595,16 @@ mod tests {
         assert!(serde_json::from_value::<VisionSettings>(bad_window).is_err());
 
         // Unknown enum literals are likewise not silently normalized.
-        assert!(serde_json::from_value::<HearingSettings>(
-            serde_json::json!({ "detectionMode": "auto" })
-        )
-        .is_err());
-        assert!(serde_json::from_value::<VisionSettings>(
-            serde_json::json!({ "strategy": "sideways" })
-        )
-        .is_err());
+        assert!(
+            serde_json::from_value::<HearingSettings>(
+                serde_json::json!({ "detectionMode": "auto" })
+            )
+            .is_err()
+        );
+        assert!(
+            serde_json::from_value::<VisionSettings>(serde_json::json!({ "strategy": "sideways" }))
+                .is_err()
+        );
 
         // Ephemeral/runtime keys have no field and are ignored at the typed
         // boundary; they are never written back by a section save.
@@ -3853,10 +3612,12 @@ mod tests {
             serde_json::from_value(serde_json::json!({ "lastHeartbeat": 1234 })).unwrap();
         assert_eq!(vision.strategy, VisionSettings::default().strategy);
         assert!(vision.active_provider.is_empty());
-        assert!(serde_json::to_value(&vision)
-            .unwrap()
-            .get("lastHeartbeat")
-            .is_none());
+        assert!(
+            serde_json::to_value(&vision)
+                .unwrap()
+                .get("lastHeartbeat")
+                .is_none()
+        );
         let hearing: HearingSettings =
             serde_json::from_value(serde_json::json!({ "micOwner": "composer" })).unwrap();
         assert_eq!(
@@ -3864,10 +3625,12 @@ mod tests {
             HearingSettings::default().detection_mode
         );
         assert!(hearing.active_provider.is_empty());
-        assert!(serde_json::to_value(&hearing)
-            .unwrap()
-            .get("micOwner")
-            .is_none());
+        assert!(
+            serde_json::to_value(&hearing)
+                .unwrap()
+                .get("micOwner")
+                .is_none()
+        );
         let saved = serde_json::to_value(&vision).unwrap();
         assert!(saved.get("lastHeartbeat").is_none());
     }
