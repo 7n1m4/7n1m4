@@ -89,7 +89,7 @@ with copies or substantial portions of the software.
 Third-party dependencies, fonts and assets have their own terms. Review the ToS before redistributing a build.
 -->
 <a href="https://visitorbadge.io/status?path=https%3A%2F%2Fgithub.com%2F7n1m4">
-  <img src="https://api.visitorbadge.io/api/visitors?path=https%3A%2F%2Fgithub.com%2F7n1m4&labelColor=%23132136&countColor=%237c3aed" />
+  <img src="https://api.visitorbadge.io/api/visitors?path=https%3A%2F%2Fgithub.com%2F7n1m4&label=my%20little%20clicks%20counter&labelColor=%23132136&countColor=%237c3aed" />
 </a>
 
 ##  Key Performance Indicators
