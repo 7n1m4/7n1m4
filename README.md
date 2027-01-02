@@ -64,7 +64,7 @@ native evidence from earlier Flutter coverage.
 
 ## Development and testing
 
-<img width="1493" height="640" alt="image" src="https://github.com/user-attachments/assets/1bcc3281-86c2-4cd1-abdb-cb87e4147887" />
+<img width="1915" height="821" alt="image" src="https://github.com/user-attachments/assets/c5731ce3-41a4-4a3f-a6bf-5205997e5f65" />
 
 Run checks for the affected component. For broader changes, see
 [AGENTS.md §8](./AGENTS.md#8-proportional-validation) and the
