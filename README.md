@@ -31,7 +31,7 @@ for that task. You don't need to delete the old account.
 
 ## Avatar formats
 
-<img width="1496" height="640" alt="image" src="https://github.com/user-attachments/assets/6426f2a0-eafa-4e9e-9851-8509b35b9401" />
+<img width="1672" height="941" alt="image" src="https://github.com/user-attachments/assets/7add503e-8017-457e-bbd4-83cef626a2a0" />
 
 The stage renders VRM (glTF 2.0), Inochi2D puppets (`.inp`/`.inx`) and layered
 Tachie portraits. Live2D/Cubism, Spine and MMD are not supported. Convert an old
