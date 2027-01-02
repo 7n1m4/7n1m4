@@ -1,20 +1,14 @@
 <img width="1086" height="1448" alt="image" src="https://github.com/user-attachments/assets/16a95f09-0a89-4796-833c-b05610dc6202" />
 
-<img width="1493" height="640" alt="image" src="https://github.com/user-attachments/assets/543333c3-4a81-48e6-8cf9-063580cef1f0" />
+> **PoC under active redesign phase.**  Expect nothing to work, this way disappointment will never hit you :3 
 
-<img width="1493" height="640" alt="image" src="https://github.com/user-attachments/assets/1bcc3281-86c2-4cd1-abdb-cb87e4147887" />
-
-<img width="1344" height="756" alt="image" src="https://github.com/user-attachments/assets/7e57d953-ad8e-42c8-b1dc-f9d02220a5ca" />
-
-<img width="1496" height="640" alt="image" src="https://github.com/user-attachments/assets/6426f2a0-eafa-4e9e-9851-8509b35b9401" />
+# Project AnimA is a cross-platform app for AI characters
 
 <img width="1344" height="756" alt="image" src="https://github.com/user-attachments/assets/f9210873-09da-4c52-b42e-dc5873e5d891" />
 
-<img width="1493" height="640" alt="image" src="https://github.com/user-attachments/assets/1587e0fb-b813-479a-9cb8-75f904826a2d" />
+## Quickstart
 
-> **Under construction.** AnimA is experimental and is not a daily driver.
-
-## Project AnimA is a cross-platform app for AI characters using [Rune](https://github.com/anomalyco/rune).
+<!-- TODO: interactive video demo -->
 
 Use a native Wayland session and an isolated, disposable profile. From the
 workspace root, with Rust, the native build toolchain and audio libraries installed:
@@ -37,6 +31,8 @@ for that task. You don't need to delete the old account.
 
 ## Avatar formats
 
+<img width="1496" height="640" alt="image" src="https://github.com/user-attachments/assets/6426f2a0-eafa-4e9e-9851-8509b35b9401" />
+
 The stage renders VRM (glTF 2.0), Inochi2D puppets (`.inp`/`.inx`) and layered
 Tachie portraits. Live2D/Cubism, Spine and MMD are not supported. Convert an old
 asset with the [Blender VRM Add-on](https://vrm-addon-for-blender.info/) or
@@ -48,75 +44,9 @@ The [architecture](./AGENTS.md#12-repository-and-dependency-direction) defines t
 gates. The [feature checklist](./docs/feature-parity-checklist.md) distinguishes
 native evidence from earlier Flutter coverage.
 
-## Legacy reference: Flutter and the Rust daemon
-
-The earlier build connects Flutter to a separate service over an authenticated
-WebSocket. See the [gateway protocol skill](./.agents/skills/anima-gateway-websocket-protocol/SKILL.md).
-The scope and
-two-terminal instructions below describe that build only.
-
-- **Chat and continuity.** The client can stream replies, cancel a turn and browse
-  sessions. The daemon manages character cards, conversation history and memory.
-- **Configuration.** Flutter provides controls for connections, providers and
-  settings. Generating replies requires a configured model provider.
-- **Character presentation.** Flutter hosts the stage and native rendering plugin.
-  Rendering support varies by platform and model format. Local speech playback
-  and lip sync for completed replies require a Piper setup with `PIPER_MODEL` set.
-
-Use the **Flutter column** in the [feature parity checklist](./docs/feature-parity-checklist.md)
-to check a specific capability. Some rows describe partial implementations or
-stubs. A daemon operation alone does not establish that a user can reach it in Flutter.
-
-## Running the legacy reference on Linux
-
-Use two terminals in the same desktop session. Start each at the repository root.
-
-### Prerequisites
-
-- **Backend** — stable Rust with Cargo, a C/C++ toolchain, `pkg-config`, D-Bus and
-  ALSA development files, and a running user D-Bus session.
-- **Client** — Flutter 3.47.0 or newer with Dart 3.13.0 or newer and below 4.0.0,
-  as specified in the [app manifest](./apps/flutter/pubspec.yaml). Set up Flutter's
-  Linux desktop toolchain, including Clang, CMake, Ninja, GTK 3 and GLib development
-  files. Linux gateway discovery uses `busctl`.
-
-### 1. Start the daemon
-
-In the first terminal, run the daemon in the foreground and leave it running.
-If the daemon already owns the session bus name, use that instance.
-
-```sh
-cargo run -p anima-daemon --locked -- --foreground
-```
-
-The default local endpoint is `ws://127.0.0.1:6121/ws`. Existing configuration can
-change the address or enable TLS.
-
-### 2. Build the native renderer and launch Flutter
-
-In the second terminal, build the Rust library before starting Flutter. The
-[Linux plugin](./packages/flutter_anima_render/linux/CMakeLists.txt) looks for
-`libanima_render.a` and the C++ backend archives under the workspace's `target/`.
-
-```sh
-cargo build --locked -p anima-render --lib
-cd apps/flutter
-flutter pub get
-flutter run -d linux
-```
-
-### 3. Connect to the local gateway
-
-1. Open **Connections** and choose **Detect from daemon** to fill in the endpoint.
-   Discovery deliberately leaves the **Auth token** field alone.
-2. Enter the daemon's `authToken` in that field. The default Linux configuration is
-   `$XDG_DATA_HOME/airi-slint/server-channel/config.json`, with `~/.local/share` as
-   the default data directory. `AIRI_SERVER_CHANNEL_CONFIG` overrides the file path.
-   Keep this file private.
-3. Choose **Connect**. Authentication and permission to perform actions are separate.
-   A connected client can still receive an actions-disabled error.
-
 ## Repository map
+
+<img width="1493" height="640" alt="image" src="https://github.com/user-attachments/assets/1587e0fb-b813-479a-9cb8-75f904826a2d" />
 
 | Path | Responsibility |
 | --- | --- |
@@ -134,6 +64,8 @@ flutter run -d linux
 
 ## Development and testing
 
+<img width="1493" height="640" alt="image" src="https://github.com/user-attachments/assets/1bcc3281-86c2-4cd1-abdb-cb87e4147887" />
+
 Run checks for the affected component. For broader changes, see
 [AGENTS.md §8](./AGENTS.md#8-proportional-validation) and the
 [verification guide](./.agents/skills/anima-codebase-verification/SKILL.md).
@@ -145,42 +77,16 @@ cargo test --locked -p anima-runtime --test chat
 cargo test --locked -p anima-app --features ui-test --test chat
 ```
 
-### Storage and legacy backend checks
-
-From the repository root, select the affected crate or test filter. For example,
-these commands cover storage and daemon gateway tests respectively.
-
-```sh
-cargo test -p anima-store --locked
-cargo test -p anima-daemon --locked gateway
-```
-
-### Flutter checks
-
-From `apps/flutter` after `flutter pub get`, run analysis and the relevant test file.
-Use `flutter test` for the full app suite.
-
-```sh
-flutter analyze
-flutter test test/protocol_test.dart
-```
-
-### Wire changes
-
-Run all three checks against the [shared JSON fixtures](./crates/anima-channel/fixtures/golden/).
-The first checks for stale fixtures, the second checks Rust round trips and the
-third checks the Dart codec.
-
-| Working directory | Command |
-| --- | --- |
-| Repository root | `cargo run -p anima-channel --example export-golden-fixtures --locked -- --check` |
-| Repository root | `cargo test -p anima-channel --locked --test golden_fixtures` |
-| `apps/flutter` | `flutter test test/golden_fixtures_test.dart` |
-
 ## Contributing and security
+
+<img width="1493" height="640" alt="image" src="https://github.com/user-attachments/assets/543333c3-4a81-48e6-8cf9-063580cef1f0" />
 
 - Project AnimA is an open source R&D prototype, no contributions/PRs/issues/bugreports accepted by 7n1m4 labs! Use it at your own risk!
 - Code is licensed under MIT unless stated otherwise, so feel free to tinker in your fork! But do include copyright and permission notices
 with copies or substantial portions of the software.
 
 Third-party dependencies, fonts and assets have their own terms. Review the ToS before redistributing a build.
+
+##  Key Performance Indicators
+
+<img width="1344" height="756" alt="image" src="https://github.com/user-attachments/assets/7e57d953-ad8e-42c8-b1dc-f9d02220a5ca" />
