@@ -171,7 +171,7 @@ third checks the Dart codec.
 
 ## Contributing and security
 
-- Project AnimA is an open source R&D prototype, no contrubutions/PRs/issues/bugreports accepted by 7n1m4 labs! Use it at your own risk!
+- Project AnimA is an open source R&D prototype, no contributions/PRs/issues/bugreports accepted by 7n1m4 labs! Use it at your own risk!
 - Code is licensed under MIT unless stated otherwise, so feel free to tinker in your fork! But do include copyright and permission notices
 with copies or substantial portions of the software.
 
