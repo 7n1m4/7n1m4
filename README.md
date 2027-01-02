@@ -12,8 +12,6 @@
 
 <img width="1344" height="756" alt="image" src="https://github.com/user-attachments/assets/f9210873-09da-4c52-b42e-dc5873e5d891" />
 
-<img width="1493" height="640" alt="image" src="https://github.com/user-attachments/assets/2daa3b69-8c64-4846-85bc-50a669a8e493" />
-
 <img width="1493" height="640" alt="image" src="https://github.com/user-attachments/assets/1587e0fb-b813-479a-9cb8-75f904826a2d" />
 
 > **Under construction.** AnimA is experimental and is not a daily driver.
