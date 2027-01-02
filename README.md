@@ -1,6 +1,4 @@
-> **Under construction.** AnimA is experimental and is not a daily driver.
-
-<img width="1344" height="756" alt="image" src="https://github.com/user-attachments/assets/7d219692-05f3-4042-88d5-41dad4790f78" />
+<img width="1086" height="1448" alt="image" src="https://github.com/user-attachments/assets/16a95f09-0a89-4796-833c-b05610dc6202" />
 
 <img width="1493" height="640" alt="image" src="https://github.com/user-attachments/assets/ded1590f-aad9-4ace-b3f2-42f8c517f29e" />
 
@@ -17,6 +15,8 @@
 <img width="1493" height="640" alt="image" src="https://github.com/user-attachments/assets/2daa3b69-8c64-4846-85bc-50a669a8e493" />
 
 <img width="1493" height="640" alt="image" src="https://github.com/user-attachments/assets/1587e0fb-b813-479a-9cb8-75f904826a2d" />
+
+> **Under construction.** AnimA is experimental and is not a daily driver.
 
 ## Project AnimA is a cross-platform app for AI characters using [Rune](https://github.com/anomalyco/rune).
 
