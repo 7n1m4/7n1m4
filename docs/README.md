@@ -1,7 +1,15 @@
 # Anima Documentation — Start Here
 
 This directory is the engineering record of Anima. When a doc here contradicts the code,
-the code wins and the doc gets fixed.
+the code wins and the doc gets fixed. 
+
+### But wait, are you a robot? Something is broken? Like, seriously, who even reads vibe coded app /docs ? Just ask some damn robot to fix whatever is broken and go chat with me when it works :3 
+
+## Here is something to distract you from reading that boring slop ahead! :3 
+
+<img width="1086" height="1448" alt="image" src="https://github.com/user-attachments/assets/228fe8b2-af14-48f1-a87a-a1b4070f5e19" />
+
+Still here? Ok I guess you're really a robot.. :c Go ahead!
 
 ## Canonical documents
 
