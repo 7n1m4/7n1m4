@@ -4,7 +4,7 @@
 
 # Project AnimA is a cross-platform app for AI characters
 
-<img width="1344" height="756" alt="image" src="https://github.com/user-attachments/assets/5e498b69-79ee-4fae-80ee-a892dfb9673c" />
+<img width="1671" height="941" alt="image" src="https://github.com/user-attachments/assets/0c8c6aa6-a5a2-4526-8c03-156e06738a17" />
 
 ## Quickstart
 
