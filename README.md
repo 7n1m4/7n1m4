@@ -46,7 +46,7 @@ native evidence from earlier Flutter coverage.
 
 ## Repository map
 
-<img width="1493" height="640" alt="image" src="https://github.com/user-attachments/assets/1587e0fb-b813-479a-9cb8-75f904826a2d" />
+<img width="1703" height="924" alt="image" src="https://github.com/user-attachments/assets/2a86597a-d002-443a-88a7-28efae8b4939" />
 
 | Path | Responsibility |
 | --- | --- |
